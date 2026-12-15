@@ -3,6 +3,8 @@ import app.myspoti.host.android.AppLog
 
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -37,6 +39,8 @@ object LocalPlayer {
     /** The queued song playing now (the player then says it plays from the queue). */
     private var playingQueued: LocalTrack? = null
     /** Where the queue comes from (Local Files, Downloaded…). */
+    var localBrowseKey by mutableStateOf<String?>(null)
+        private set
     private var listName: String = ""
     /** The songs of the song radio added after the list (see continueIfLast), and its name. */
     private val radioSongs: MutableSet<LocalTrack> = java.util.Collections.newSetFromMap(java.util.IdentityHashMap())
@@ -534,7 +538,7 @@ object LocalPlayer {
      * queue, it goes on after its last song as Spotify's does (see continueIfLast). [paused]: the song
      * is put there paused (another source picked for it while it was paused), the user's play starts it.
      */
-    fun play(list: List<LocalTrack>, index: Int, shuffle: Boolean = false, context: String? = null, contextUri: String = "", startMs: Long = 0L, continues: Boolean = false, paused: Boolean = false, keepMixedQueue: Boolean = false) {
+    fun play(list: List<LocalTrack>, index: Int, shuffle: Boolean = false, context: String? = null, contextUri: String = "", startMs: Long = 0L, continues: Boolean = false, paused: Boolean = false, keepMixedQueue: Boolean = false, browseKey: String? = null) {
         if (!keepMixedQueue) MixedPlaylistQueue.clear()
         if (list.isEmpty()) return
         // Another song picked: repeat once was for the song left.
@@ -568,6 +572,7 @@ object LocalPlayer {
         val order = if (whole) LocalQueueOrder.shuffledWhole(all, start, isQueued) { it.shuffled() } else all
         if (whole) { tracks.clear(); tracks.addAll(order); unshuffled = all.filterNot(isQueued) }
         listName = context ?: Graph.app.getString(app.myspoti.engine.R.string.local_files_title)
+        localBrowseKey = browseKey
         listUri = contextUri
         active.value = true
         endFade()
@@ -1239,7 +1244,7 @@ object LocalPlayer {
         // jumped back at its end.
         val startSpeed = (run.plan.speedBAt(a.currentPosition / 1000.0) * rate()).toFloat()
         d.playbackParameters = mixParameters(run.plan, startSpeed); run.lastSpeed = startSpeed
-        SongPlayer.onLocalFade(true)
+        SongPlayer.onLocalFade(true, tracks.getOrNull(own))
         com.music.spotui.automix.AutoMix.journal(String.format("mix started (%s), deck %+.0f ms from its place%s", run.plan.style, err, if (run.locked) ", locked" else ""))
         // What a transition of the main player does (not the move to 0:00: the deck starts where the plan says).
         if (skipHidden(d, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)) return
@@ -1657,7 +1662,7 @@ object LocalPlayer {
                 main.seekToNextMediaItem()
                 startingFade = false
                 // After the switch, synchronously: the screens' state still shows the song fading out.
-                SongPlayer.onLocalFade(true)
+                SongPlayer.onLocalFade(true, tracks.getOrNull(index))
                 log("crossfade $length ms")
                 tick.run()
             }

@@ -165,6 +165,7 @@ fun ImmersiveSongRow(
  * @param imageUrl the cover; null/blank draws the placeholder glyph.
  * @param playing bars over the cover and the title in the accent (the playing context).
  * @param onMore opens the item's menu; null hides the button (and the long press).
+ * @param onTitleClick opens the track's album when the title has its own action.
  * @param trailing extra content before the more button (a pin, a download badge, a chevron).
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -178,6 +179,7 @@ fun ImmersiveListRow(
     onMore: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     playing: Boolean = false,
+    onTitleClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val titleColor by animateColorAsState(
@@ -206,6 +208,7 @@ fun ImmersiveListRow(
         trailingText = null,
         trailing = trailing,
         onMore = onMore,
+        onTitleClick = onTitleClick,
     )
 }
 
@@ -223,6 +226,7 @@ private fun RowScaffold(
     gapAfterLeading: Dp,
     trailingText: String?,
     onMore: (() -> Unit)?,
+    onTitleClick: (() -> Unit)? = null,
     subtitleLeading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
@@ -248,7 +252,11 @@ private fun RowScaffold(
         leading()
         Spacer(Modifier.width(gapAfterLeading))
         Column(Modifier.weight(1f)) {
-            ImmersiveSongTitle(title = title, explicit = explicit, style = RowTitle, color = titleColor)
+            val titleModifier = if (onTitleClick == null) Modifier else Modifier.clickable(
+                onClickLabel = stringResource(R.string.context_menu_browse_album),
+                onClick = onTitleClick,
+            )
+            ImmersiveSongTitle(title = title, explicit = explicit, style = RowTitle, color = titleColor, modifier = titleModifier)
             if (subtitle.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
