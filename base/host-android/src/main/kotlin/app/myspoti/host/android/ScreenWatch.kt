@@ -24,6 +24,7 @@ internal object ScreenWatch {
     private var receiver: BroadcastReceiver? = null
     private var offAt = 0L
     private var positionAtOff = 0L
+    private var trackAtOff: String? = null
 
     fun start(context: Context) {
         if (receiver != null) return
@@ -50,6 +51,7 @@ internal object ScreenWatch {
 
     private fun off() {
         offAt = SystemClock.elapsedRealtime()
+        trackAtOff = PlaybackService.statusTrack()
         positionAtOff = PlaybackService.statusPosition()
         AppLog.d("screen off: ${PlaybackService.statusLine()}")
         handler.removeCallbacks(check)
@@ -65,8 +67,9 @@ internal object ScreenWatch {
 
     /** Position moving (the notification's), the sound standing still (the watcher's) and the page answering, 30 s into the lock. */
     private val check = Runnable {
-        val moved = PlaybackService.statusPosition() - positionAtOff
-        val line = "screen off for ${CHECK_MS / 1000} s: ${PlaybackService.statusLine()} position moved ${moved} ms since"
+        val sameTrack = trackAtOff != null && trackAtOff == PlaybackService.statusTrack()
+        val movement = if (sameTrack) "estimated notification position moved ${PlaybackService.statusPosition() - positionAtOff} ms" else "track changed or unavailable; position delta not comparable"
+        val line = "screen off for ${CHECK_MS / 1000} s: ${PlaybackService.statusLine()} $movement"
         if (!MyspotiRuntime.isStarted) { AppLog.d("$line, page not started"); return@Runnable }
         MyspotiRuntime.scope.launch {
             val started = SystemClock.elapsedRealtime()
