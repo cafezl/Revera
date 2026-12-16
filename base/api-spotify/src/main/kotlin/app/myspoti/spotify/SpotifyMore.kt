@@ -497,7 +497,11 @@ class SpotifyDevices(private val bridge: Bridge, private val http: SpotifyHttp? 
     override suspend fun refresh() {
         val own = ownDeviceId()
         val stale = staleOwnDeviceIds()
-        _devices.value = (bridge.service("ConnectDevicesAPI", "getDevices") as? JsonArray).orEmpty().mapNotNull { d ->
+        val generation = bridge.pagesGone
+        val response = bridge.service("ConnectDevicesAPI", "getDevices") as? JsonArray
+            ?: throw app.myspoti.spotify.bridge.BridgeException("device list unavailable")
+        if (generation != bridge.pagesGone) throw app.myspoti.spotify.bridge.BridgeException("device list page changed")
+        _devices.value = response.mapNotNull { d ->
             val id = d.str("id") ?: return@mapNotNull null
             Device(
                 id = id,
