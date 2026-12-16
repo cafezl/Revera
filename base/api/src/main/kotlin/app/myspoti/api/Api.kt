@@ -141,6 +141,8 @@ interface Playlists {
     suspend fun sortedTracks(uri: Uri, sort: PlaylistSort = PlaylistSort.CUSTOM, descending: Boolean = false): List<Track>
     /** The user's own playlists and the ones they follow, in library order, folders flattened. */
     suspend fun mine(): List<Playlist>
+    /** Explicit refresh; uncached providers may use the existing implementation. */
+    suspend fun mine(forceRefresh: Boolean): List<Playlist> = mine()
     /** Playlists the user may add tracks to. */
     suspend fun editable(): List<Playlist>
 
