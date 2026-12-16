@@ -246,6 +246,7 @@ object MusicVideoController {
         if (trackId == settledId && SystemClock.elapsedRealtime() < settledUntil) return
         // Already answered (or failed a moment ago): nothing to look up, nothing to read.
         if (recentAnswer(trackId) != null || SystemClock.elapsedRealtime() < (failedUntil[trackId] ?: 0L)) return
+        if (prepareJob?.isActive == true || prefetching.isNotEmpty()) return
         if (!prefetching.add(trackId)) return
         val request = -prefetchSequence.incrementAndGet()
         val published = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -303,6 +304,8 @@ object MusicVideoController {
         if (currentTrackId != trackId) { errorRetryUsedFor = null; nextPrepareAt = 0L }
         val request = generation.incrementAndGet()
         currentTrackId = trackId
+        // Let the current track take the shared resolver before unrelated queued lookups.
+        prefetchJobs.entries.filter { it.key != trackId }.forEach { it.value.cancel() }
         prepareJob?.cancel()
         refineJob?.cancel()
         discardRetained()
