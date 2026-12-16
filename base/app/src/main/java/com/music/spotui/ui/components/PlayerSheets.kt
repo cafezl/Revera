@@ -668,20 +668,30 @@ internal fun queueTopInViewport(
 }
 
 /** The y (in the queue block) of the gap [item] would drop into from [centerY]; mirrors the drop's own placement. */
+internal fun queueDropGap(firstRow: Int, rowCount: Int, sourceRow: Int, slot: Int): Int? {
+    val inSection = sourceRow >= firstRow && sourceRow < firstRow + rowCount
+    val remaining = rowCount - if (inSection) 1 else 0
+    if (remaining <= 0) return null
+    val clamped = slot.coerceIn(0, remaining)
+    if (clamped == remaining) {
+        return firstRow + rowCount - if (inSection && sourceRow == firstRow + rowCount - 1) 1 else 0
+    }
+    val index = firstRow + clamped
+    return index + if (inSection && index >= sourceRow) 1 else 0
+}
+
 private fun dropLineY(
-    entries: List<QEntry>, item: SongPlayer.QueueItem, fromQueued: Boolean, centerY: Float,
-    headerPx: Float, rowPx: Float, topOf: (Int) -> Float,
+    from: Int, fromQueued: Boolean, centerY: Float, queuedCount: Int, nextCount: Int,
+    nextHeaderIndex: Int, headerPx: Float, rowPx: Float, topOf: (Int) -> Float,
 ): Float? {
-    val rowsOf = { queuedSection: Boolean -> entries.filterIsInstance<QEntry.Row>().filter { it.queued == queuedSection }.map { it.item } }
-    fun rowTop(target: SongPlayer.QueueItem) = topOf(entries.indexOfFirst { it is QEntry.Row && it.item == target })
-    val nextHeaderIndex = entries.indexOfFirst { it is QEntry.Header && !it.queuedSection }
     val nextHeaderMid = if (nextHeaderIndex >= 0) topOf(nextHeaderIndex) + headerPx / 2 else Float.MAX_VALUE
     val toQueue = centerY < nextHeaderMid
-    val others = rowsOf(toQueue) - item
-    if (others.isEmpty()) return if (toQueue && !fromQueued) 0f else null
-    val slot = if (toQueue) ((centerY - headerPx) / rowPx).toInt().coerceIn(0, others.size)
-        else ((centerY - (topOf(nextHeaderIndex) + headerPx)) / rowPx).toInt().coerceIn(0, others.size)
-    return if (slot < others.size) rowTop(others[slot]) else rowTop(others.last()) + rowPx
+    val firstRow = if (toQueue) 1 else nextHeaderIndex + 1
+    val count = if (toQueue) queuedCount else nextCount
+    if (count == 0) return if (toQueue && !fromQueued) 0f else null
+    val startY = if (toQueue) headerPx else topOf(nextHeaderIndex) + headerPx
+    val slot = ((centerY - startY) / rowPx).toInt()
+    return queueDropGap(firstRow, count, from, slot)?.let(topOf)
 }
 
 private sealed class QEntry {
@@ -861,13 +871,15 @@ private fun QueueList(
 
     // Where the dragged song would land if let go: a thin accent bar between two rows, worked
     // out exactly as [drop] places it.
+    val nextHeader = remember(entries) { entries.indexOfFirst { it is QEntry.Header && !it.queuedSection } }
+    val rowIndices = remember(entries) { buildMap { entries.forEachIndexed { index, entry -> if (entry is QEntry.Row && !containsKey(entry.item)) put(entry.item, index) } } }
     val accent = com.music.spotui.ui.theme.AppAccent
     val dropBar = Modifier.drawWithContent {
         drawContent()
         val item = dragging ?: return@drawWithContent
-        val from = entries.indexOfFirst { it is QEntry.Row && it.item == item }
+        val from = rowIndices[item] ?: return@drawWithContent
         if (from < 0) return@drawWithContent
-        val y = dropLineY(entries, item, (entries[from] as QEntry.Row).queued, topOf(from) + dragOffset + rowPx / 2, headerPx, rowPx, ::topOf)
+        val y = dropLineY(from, (entries[from] as QEntry.Row).queued, topOf(from) + dragOffset + rowPx / 2, queued.size, nextUp.size, nextHeader, headerPx, rowPx, ::topOf)
             ?: return@drawWithContent
         val inset = 20.dp.toPx()
         val h = 1.5.dp.toPx()
