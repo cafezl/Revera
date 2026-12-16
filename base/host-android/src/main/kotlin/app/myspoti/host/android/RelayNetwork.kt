@@ -87,7 +87,7 @@ internal object NetworkReport {
 
 /** The last observed call state and its changes, delivered on the main thread. */
 object PhoneCall {
-    var busy: Boolean = false
+    @Volatile var busy: Boolean = false
         private set
     var listener: ((busy: Boolean) -> Unit)? = null
 
