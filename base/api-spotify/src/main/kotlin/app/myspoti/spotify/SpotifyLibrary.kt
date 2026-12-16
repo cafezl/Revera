@@ -26,6 +26,7 @@ import app.myspoti.spotify.gql.GqlException
 import app.myspoti.spotify.gql.SpotifyHttp
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -61,6 +62,11 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql) : Library
 
     override suspend fun contains(uris: List<Uri>): List<Boolean> {
         if (uris.isEmpty()) return emptyList()
+        if (!bridge.ready.value) {
+            bridge.onCallUnready?.invoke()
+            if (kotlinx.coroutines.withTimeoutOrNull(5_000L) { bridge.ready.first { it } } == null)
+                throw app.myspoti.spotify.bridge.BridgeException("library.contains: bridge not ready")
+        }
         val (lists, others) = uris.withIndex().partition { it.value.contains(":playlist:") }
         val out = BooleanArray(uris.size)
         // In batches: the page answers a long list only in part, and a missing answer read as
