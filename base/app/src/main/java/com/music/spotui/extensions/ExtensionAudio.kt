@@ -55,7 +55,12 @@ object ExtensionAudio {
     private suspend fun track(u: Uri): TrackInfo {
         val key = u.lastPathSegment.orEmpty()
         val original = OfflineSongKey.ytmUri(key)
-        val recording = original?.let { YtmExtensionLookup.find(it) }
+        val recording = original?.let {
+            // Matching is optional: providers can search the YTM title/artist themselves.
+            // Bound the whole match + ISRC lookup, rather than stacking their timeouts.
+            YtmExtensionLookup.find(it, spotifyReady = app.myspoti.host.android.MyspotiRuntime.spotify.ready.value,
+                timeoutMs = 1_500)
+        }
         return Extensions.trackInfo(
             recording?.spotifyId ?: key, u.getQueryParameter("title").orEmpty(),
             u.getQueryParameter("artist").orEmpty(), u.getQueryParameter("album").orEmpty(),
