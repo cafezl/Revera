@@ -70,6 +70,7 @@ class TestControlReceiver : BroadcastReceiver() {
                         val e = app.myspoti.host.android.MyspotiRuntime.spotify.player.state.value
                         Log.i("MspTrace", "t=${android.os.SystemClock.elapsedRealtime()} ui_pos=${SongPlayer.getCurrentPosition()} " +
                             "ui_dur=${SongPlayer.getDuration()} ui_play=${SongPlayer.isPlaying()} ui_uri=${SongPlayer.nowPlaying.value.uri} " +
+                            "ui_buf=${SongPlayer.isBuffering} ui_routing=${SongPlayer.routing} " +
                             "ui_cover=${song.coverUri.value.substringAfterLast('/')} eng_uri=${e?.item?.uri} " +
                             "eng_pos=${e?.positionAt(now)} eng_paused=${e?.isPaused} eng_buf=${e?.isBuffering} " +
                             "ui_title=${song.title.value} | eng_title=${e?.item?.name}")
