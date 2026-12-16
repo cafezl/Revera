@@ -19,6 +19,17 @@ import app.myspoti.engine.NativeEngine
  * engine plays the account's songs, the listen mirror on the engine).
  */
 object EngineStates {
+
+    /** Only suppress equivalent running clock anchors, never a semantic state change or seek. */
+    internal fun redundantClockAnchor(previous: PlayerState?, next: PlayerState?, now: Long): Boolean {
+        if (previous == null || next == null || next.item == null || next.isPaused || next.isBuffering) return false
+        if (previous.speed != 1.0 || previous.positionMs < 0 || next.positionMs < 0) return false
+        if (next.timestampMs < previous.timestampMs || now < next.timestampMs || now - previous.timestampMs >= 1_000L) return false
+        if (previous.copy(positionMs = next.positionMs, timestampMs = next.timestampMs) != next) return false
+        // Compare the raw, unbounded clock at the new anchor; clamping at end could hide a seek.
+        return previous.positionMs + (next.timestampMs - previous.timestampMs) == next.positionMs
+    }
+
     private fun kindOf(uri: String) = if (uri.startsWith("spotify:episode:") || uri.startsWith("spotify:chapter:")) ItemKind.EPISODE else ItemKind.TRACK
 
     /** The engine's own song and where it is. Shuffle, repeat and restrictions are not the engine's to say: off and none. */

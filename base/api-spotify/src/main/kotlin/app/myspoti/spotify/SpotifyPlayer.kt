@@ -69,8 +69,15 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     val pageState: StateFlow<PlayerState?> = _state
 
     /** [state] made again from the page's last state and the engine's playback now. */
-    private fun publish() {
-        _shown.value = if (playbackReset) null else EngineStates.overlay(_state.value, audio?.takeIf { engineHolds() && !it.mirrors }?.now?.value)
+    private var shownBy: AccountAudio? = null
+    @Volatile private var forceClockUntil = 0L
+    @Synchronized private fun publish() {
+        val owner = audio?.takeIf { engineHolds() && !it.mirrors }
+        val next = if (playbackReset) null else EngineStates.overlay(_state.value, owner?.now?.value)
+        val now = clock()
+        if (shownBy === owner && now >= forceClockUntil && EngineStates.redundantClockAnchor(_shown.value, next, now)) return
+        shownBy = owner
+        _shown.value = next
     }
 
     /** The page reported (or the player made) [s]: the page's state, and what is shown. */
@@ -2152,6 +2159,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         }
     }
     override suspend fun seek(positionMs: Long) {
+        // Do not coalesce the seek acknowledgement, even for a very small seek.
+        forceClockUntil = clock() + 2_000L
         outside()?.let { a -> a.seek(positionMs); return }
         endCrossfade(restore = true); command("player.seek", buildJsonObject { put("positionMs", positionMs) })
     }
