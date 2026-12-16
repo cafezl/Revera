@@ -53,6 +53,16 @@ class TestControlReceiver : BroadcastReceiver() {
                 }
             }
             "play" -> SongPlayer.playSong(intent.getStringExtra("track").orEmpty(), contextUri = intent.getStringExtra("context"))
+            "lyrics" -> {
+                val track = SongPlayer.currentLyricsTrack() ?: return
+                val source = intent.getStringExtra("source")
+                app.myspoti.host.android.MyspotiRuntime.scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val lyrics = if (source != null) com.music.spotui.data.api.LyricsApi.fetchFrom(track, source)
+                        else com.music.spotui.data.api.LyricsApi.fetch(track)
+                    Log.i("MspPlayer", "lyrics ${track.title}: provider=${lyrics?.provider} lines=${lyrics?.lines?.size ?: 0} synced=${lyrics?.synced}")
+                    com.music.spotui.data.api.LyricsApi.sourcesChanged(keepFound = true)
+                }
+            }
             "resume" -> SongPlayer.play()
             "pause" -> SongPlayer.pause()
             "next" -> SongPlayer.next()

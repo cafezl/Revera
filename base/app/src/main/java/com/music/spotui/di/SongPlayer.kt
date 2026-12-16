@@ -2697,7 +2697,7 @@ object SongPlayer {
     private fun showRouted(song: SongsModel) {
         val uri = song.url.removePrefix("catalog:").takeIf { it.startsWith("ytmusic:track:") }
             ?: (SPOTIFY_TRACK_PREFIX + song.spotifyTrackId)
-        currentTrackId = if (uri.startsWith("ytmusic:")) uri.substringAfterLast(':') else song.spotifyTrackId
+        currentTrackId = if (uri.startsWith("ytmusic:")) "" else song.spotifyTrackId
         durationMs = song.durationMs.toLong()
         val changed = _nowPlaying.value.uri != uri
         if (changed) _nowPlaying.value = NowPlaying(uri = uri, contextName = routingContext)
