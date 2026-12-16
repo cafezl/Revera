@@ -22,7 +22,7 @@ class LibrarySyncService : Service() {
             .setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle(getString(R.string.library_sync_title))
             .setContentText(getString(R.string.library_sync_running)).setOngoing(true).setOnlyAlertOnce(true)
             .addAction(0, getString(R.string.library_sync_pause), pause)
-        startForeground(8204, builder.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        androidx.core.app.ServiceCompat.startForeground(this, 8204, builder.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         if (intent?.action == "pause") {
             scope.launch { LibrarySyncRuntime.pause(); stopSelf() }
         } else if (transfer?.isActive != true) {
