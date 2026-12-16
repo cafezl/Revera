@@ -78,6 +78,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         _state.value = s
         publish()
     }
+    private val queueRevision = java.util.concurrent.atomic.AtomicLong()
     private val _queue = MutableStateFlow<Queue?>(null)
     override val queue: StateFlow<Queue?> = _queue
 
@@ -1371,6 +1372,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     fun noteUserAction() {
         appUserActedAt = clock()
+        queueRevision.incrementAndGet()
         skipChain.reset()
     }
 
@@ -1871,6 +1873,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         crossfadeTimer?.cancel(); crossfadeTimer = null
         fadeBack?.cancel(); fadeBack = null
         _adPlaying.value = false; _stalled.value = false
+        queueRevision.incrementAndGet()
         _state.value = null; _queue.value = null
         publish()
         resetPause?.cancel()
@@ -2380,16 +2383,18 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     override suspend fun addToQueue(uris: List<Uri>) {
+        queueRevision.incrementAndGet()
         bridge.call("queue.add", buildJsonObject { putJsonArray("uris") { uris.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } } })
     }
 
     override suspend fun removeFromQueue(items: List<NowPlaying>) {
+        queueRevision.incrementAndGet()
         bridge.call("queue.remove", buildJsonObject {
             putJsonArray("items") { items.forEach { add(ref(it)) } }
         })
     }
 
-    override suspend fun clearQueue() { bridge.call("queue.clear") }
+    override suspend fun clearQueue() { queueRevision.incrementAndGet(); bridge.call("queue.clear") }
 
     private fun ref(item: NowPlaying) = buildJsonObject { put("uri", item.uri); item.uid?.let { put("uid", it) } }
 
@@ -2428,6 +2433,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     override suspend fun insertInQueue(uris: List<Uri>, before: NowPlaying) {
+        queueRevision.incrementAndGet()
         bridge.call("queue.insert", buildJsonObject {
             putJsonArray("uris") { uris.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }
             put("before", ref(before))
@@ -2435,6 +2441,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     override suspend fun moveInQueue(item: NowPlaying, target: NowPlaying, after: Boolean) {
+        queueRevision.incrementAndGet()
         bridge.call("queue.reorder", buildJsonObject {
             putJsonArray("items") { add(ref(item)) }
             put(if (after) "after" else "before", ref(target))
@@ -2520,9 +2527,12 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     suspend fun readQueue(): Queue? {
         if (playbackReset || !bridge.ready.value) return null
         val before = _state.value?.item
+        val revision = queueRevision.get()
+        val generation = bridge.pagesGone
         val result = queue(bridge.call("player.queue", quiet = true))
         val after = _state.value?.item
-        return result.takeUnless { playbackReset || !sameQueueAnchor(before, after) }
+        return result.takeUnless { playbackReset || generation != bridge.pagesGone ||
+            revision != queueRevision.get() || !sameQueueAnchor(before, after) }
     }
 
     /**
@@ -2533,7 +2543,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     private fun publishQueue(q: Queue?) {
         val clean = q?.copy(nextUp = q.nextUp.filter { it.kind != ItemKind.AD }) ?: return
         if (ownReload && PageRecoveryRules.isBlankQueue(clean)) return
-        _queue.value = clean
+        if (_queue.value != clean) {
+            queueRevision.incrementAndGet()
+            _queue.value = clean
+        }
     }
 
     /** Pulls the state once, e.g. right after the bridge is ready. */
