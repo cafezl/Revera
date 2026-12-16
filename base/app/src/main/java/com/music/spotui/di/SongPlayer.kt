@@ -1493,11 +1493,11 @@ object SongPlayer {
                         answered = true
                         tell(true)
                     } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                        Log.w(TAG, "transport timed out after ${TRANSPORT_TIMEOUT_MS} ms")
+                        Log.w(TAG, "transport #$gen timed out after ${TRANSPORT_TIMEOUT_MS} ms; reconciling observed state")
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.w(TAG, "transport failed: ${e.message}")
+                        Log.w(TAG, "transport #$gen failed: ${e.message}")
                     }
                     if (checkLater && gen == transportGen.get() && api.ready.value) takeBackPlayback()
                 }
