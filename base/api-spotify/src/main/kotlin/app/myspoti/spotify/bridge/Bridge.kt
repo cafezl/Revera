@@ -181,7 +181,12 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
      * True when the page answers a trivial call within [timeoutMs]. `bridge.version` is
      * synchronous in the page: no answer means the page itself is frozen, not the player busy.
      */
-    suspend fun ping(timeoutMs: Long = 3_000): Boolean = runCatching { call("bridge.version", timeoutMs = timeoutMs) }.isSuccess
+    suspend fun ping(timeoutMs: Long = 3_000): Boolean = try {
+        call("bridge.version", timeoutMs = timeoutMs)
+        true
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Exception) { false }
 
     /**
      * Calls [method] in the page. [quiet]: a poll made every few seconds, only its failures are
