@@ -1411,7 +1411,7 @@ object SongPlayer {
     /** Runs an API call off the caller, logging failures instead of crashing the UI. */
     private fun command(onFailure: (Throwable) -> Unit = {}, block: suspend () -> Unit) {
         scope.launch {
-            runCatching { block() }.onFailure { Log.w(TAG, "command failed: ${it.message}"); onFailure(it) }
+            runCatching { block() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; Log.w(TAG, "command failed: ${it.message}"); onFailure(it) }
         }
     }
 
