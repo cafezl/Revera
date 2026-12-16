@@ -79,7 +79,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     @Volatile private var lastPlay: LastPlay? = null
     private var pausedSince = 0L
     private val recoveryGeneration = java.util.concurrent.atomic.AtomicLong()
-    internal fun invalidateRecovery() { recoveryGeneration.incrementAndGet() }
+    internal fun invalidateRecovery() { recoveryGeneration.incrementAndGet(); invalidatePendingLoad() }
     private fun ownsRecovery(generation: Long): Boolean =
         recoveryGeneration.get() == generation && on && !mirrors && SongPlayer.chosenRemoteId == null &&
             !app.myspoti.host.android.PhoneCall.busy
@@ -234,18 +234,32 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     /** The engine registered on the account now, or null. */
     override val current: kotlinx.coroutines.flow.StateFlow<NativeEngine?> = _current
 
+    private val explicitLoadGeneration = java.util.concurrent.atomic.AtomicLong()
+    private fun invalidatePendingLoad() { explicitLoadGeneration.incrementAndGet() }
+
     override suspend fun play(contextUri: String, trackUri: String?, index: Int?, positionMs: Long?, order: List<String>?, shuffle: Boolean?) {
         queuedSteps.set(0)
-        val e = runCatching { ready() }.getOrElse { setAside("it did not start (${it.message})"); throw it }
+        invalidateRecovery()
+        val generation = explicitLoadGeneration.incrementAndGet()
+        val e = try { ready() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            if (generation != explicitLoadGeneration.get()) return
+            setAside("it did not start (${e.javaClass.simpleName})")
+            throw e
+        }
         foreground()
+        if (generation != explicitLoadGeneration.get() || engine !== e) return
         commandAtMs = System.currentTimeMillis()
         val since = e.clockMs()
         if (trackUri != null && trackUri != contextUri) e.play(contextUri, trackUri, index, order = order?.takeIf { it.isNotEmpty() }, shuffle = shuffle)
         else e.play(contextUri, shuffle = shuffle)
-        if (positionMs != null && positionMs > 0 && e.awaitLoaded(trackUri ?: contextUri.takeIf { it.startsWith("spotify:track:") }, since, LOAD_WAIT_MS)) e.seekTo(positionMs)
+        val expected = trackUri ?: contextUri.takeIf { it.startsWith("spotify:track:") || it.startsWith("spotify:episode:") }
+        if (positionMs != null && positionMs > 0 && expected != null && e.awaitLoaded(expected, since, LOAD_WAIT_MS) &&
+            generation == explicitLoadGeneration.get() && engine === e && e.now.value?.uri == expected) e.seekTo(positionMs)
     }
     override suspend fun pause() { invalidateRecovery(); lastPauseAt = System.currentTimeMillis(); queuedSteps.set(0); engine?.pause() }
     override suspend fun resume() {
+        invalidateRecovery()
         val e = ready()
         foreground()
         if (ensureActiveSession(e)) e.resume() else SongPlayer.playColdResumeFromNative()
@@ -267,11 +281,12 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     }
     private const val FOREGROUND_MS = 2_000L
     private const val LOAD_WAIT_MS = 6_000L
-    override suspend fun seek(positionMs: Long) { queuedSteps.set(0); engine?.seekTo(positionMs) }
+    override suspend fun seek(positionMs: Long) { invalidateRecovery(); queuedSteps.set(0); engine?.seekTo(positionMs) }
     override suspend fun setSpeed(speed: Double) { commandAtMs = System.currentTimeMillis(); ready().setSpeed(speed) }
-    override suspend fun next() { commandAtMs = System.currentTimeMillis(); ready().skipNext() }
-    override suspend fun previous() { commandAtMs = System.currentTimeMillis(); ready().previous() }
+    override suspend fun next() { invalidateRecovery(); commandAtMs = System.currentTimeMillis(); ready().skipNext() }
+    override suspend fun previous() { invalidateRecovery(); commandAtMs = System.currentTimeMillis(); ready().previous() }
     override suspend fun skipTo(item: app.myspoti.api.NowPlaying, contextUri: String?, order: List<String>?, shuffle: Boolean?) {
+        invalidateRecovery()
         queuedSteps.set(0)
         val e = runCatching { ready() }.getOrElse { setAside("it did not start (${it.message})"); throw it }
         foreground()
@@ -311,6 +326,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     internal val skipInFlight: Boolean get() = drainingSteps.get() || queuedSteps.get() != 0
 
     fun skipNextQueued() {
+        invalidateRecovery()
         lastNextTap.set(android.os.SystemClock.elapsedRealtime())
         queuedSteps.incrementAndGet()
         commandAtMs = System.currentTimeMillis()
@@ -318,6 +334,7 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     }
 
     fun skipPrevQueued() {
+        invalidateRecovery()
         val cur = queuedSteps.get()
         if (cur > 0) {
             queuedSteps.decrementAndGet()
