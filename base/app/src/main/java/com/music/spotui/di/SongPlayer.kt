@@ -3753,9 +3753,14 @@ object SongPlayer {
     /** The device currently playing, when known and not this one. */
     val activeDevice: State<ConnectDevice?> get() = _activeDevice
 
+    private var deviceRefreshJob: kotlinx.coroutines.Job? = null
+
     private fun refreshDevice() {
-        scope.launch {
-            runCatching { api.devices.refresh() }
+        if (deviceRefreshJob?.isActive == true) return
+        deviceRefreshJob = scope.launch {
+            try { api.devices.refresh() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { return@launch }
             val active = api.devices.devices.value.firstOrNull { it.active }
             _activeDevice.value = active?.takeIf { !it.local }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
             MyspotiRuntime.spotify.player.remoteControl = _activeDevice.value != null
