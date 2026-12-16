@@ -47,40 +47,6 @@ With **Autoplay** on, single tracks and downloaded YTM songs can load similar tr
 
 A download-source extension can also download YTM tracks, albums and playlists. Existing sources may find a matching recording on Spotify before looking for a file; availability depends on the extension and the recording. The download keeps the original YTM identity and plays locally, including after a restart. Similar tracks after a download need an internet connection. Streaming does not automatically save a complete offline copy of every track.
 
-### Library backup between Spotify and YouTube Music (experimental)
-
-This feature is experimental: transfers may be incomplete, and like ordering after a restarted
-snapshot is not yet guaranteed. Keep the original library and an exported snapshot. Full validation
-of both transfer directions and Android background recovery is still pending.
-
-In Android **Settings → Accounts → Library backup**, select a source and a reserve account,
-liked songs and the playlists to copy. Both accounts must be signed in to create the job.
-The backup only adds songs; it does not propagate deletions, reorder existing songs, or merge
-unrelated playlists already in the reserve account. Selected playlists get their own reserve copies.
-
-The source snapshot, recording matches and pending operations are kept in a Room database.
-Ordered mode reads the complete liked-song list before matching and transferring windows of
-40 tracks, oldest first. Fast mode can start before that read finishes. Original like timestamps
-cannot be copied, and likes already present in the reserve keep their existing order.
-Album searches are reused across tracks; fallback searches still require matching artists,
-recording version, duration and known explicit flags. YTM destinations accept only art-track
-recordings verified on catalog album pages, never arbitrary user videos. Missing matches do not
-block other tracks. Existing pairs are reused on later scans; source deletions and moves are ignored.
-
-Background work is scheduled approximately every two hours, with at most 35 writes per run.
-Completed snapshots are checked for additions daily, or with **Update snapshot**. **Sync now**
-starts a visible, bounded data-transfer service. The default network constraint is Wi-Fi while
-charging. The local write budget is 200 attempts per target account per 24-hour window, with
-2.5–6 seconds between writes. These are pacing limits, not guarantees against service restrictions.
-Network failures retain progress; account changes and conflicting target edits pause the job.
-Once the source snapshot is complete, resolving and transferring it does not require the source session.
-
-JSON export contains the library, matches and progress, without cookies, authorization headers or
-continuation tokens. Import replaces local backup progress, leaves service libraries intact and
-starts paused. A 24-hour write reservation after import prevents importing a file from resetting
-the write budget. Accounts must be signed in separately. Account IDs and music metadata are
-included in the file, so treat it as personal data.
-
 ## Get started
 
 1. Download the APK matching your device (`ARMv8` for 64-bit, `ARMv7` for 32-bit, or `universal` / `TV`) from [this fork’s latest release](https://revera.caruno.wtf/carunodev/Revera/releases/latest) and open it (Android 10 or later). Android asks once to allow installs from your browser or file manager.
