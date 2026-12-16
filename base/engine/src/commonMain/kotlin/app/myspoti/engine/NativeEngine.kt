@@ -462,7 +462,11 @@ class NativeEngine(
      * loaded again at the seek's position, a loop of "the page moved on by itself").
      */
     suspend fun seekTo(positionMs: Long) {
-        lock.withLock {}
+        val duration = lock.withLock { current?.durationMs }
+        if (positionMs < 0L || (duration != null && duration > 0L && positionMs > duration)) {
+            emit(EngineEvent.Failure("invalid seek position $positionMs ms; ignored"))
+            return
+        }
         command("seek_to", buildJsonObject { put("value", positionMs.toDouble()) })
     }
 
@@ -663,9 +667,11 @@ class NativeEngine(
         stateIndex = index
         var acted = false
         if (seekTo != null) {
-            cur.pending = Playback.Pending.Seek(cur.lastPosition)
-            player.seekTo(seekTo)
-            acted = true
+            if (seekTo >= 0L && (cur.durationMs <= 0L || seekTo <= cur.durationMs)) {
+                cur.pending = Playback.Pending.Seek(cur.lastPosition)
+                player.seekTo(seekTo)
+                acted = true
+            } else emit(EngineEvent.Failure("invalid seek position $seekTo ms for ${cur.durationMs} ms; ignored"))
         }
         if (paused != cur.wantPaused) {
             cur.wantPaused = paused
