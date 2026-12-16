@@ -106,7 +106,7 @@ internal class CdnItem(val media: PlayableMedia, private val http: Http, private
                         if (e is kotlinx.coroutines.CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
                         rustCooldownUntil = System.currentTimeMillis() + RUST_COOLDOWN_MS
                         usedRust = false
-                        log("rust cdn $rangeHeader failed on $host (${e.message}), falling back to http")
+                        log("rust cdn $rangeHeader failed on $host (${e.javaClass.simpleName}, ${System.currentTimeMillis() - t0} ms); falling back to http, cooldown=${RUST_COOLDOWN_MS}ms")
                         fetchViaHttp(url, rangeHeader)
                     }
                 } else {
