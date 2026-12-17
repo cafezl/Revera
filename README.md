@@ -30,7 +30,7 @@ Download releases from [revera.caruno.wtf](https://revera.caruno.wtf/carunodev/R
 
 ## Android 8 builds
 
-The `android-legacy` branch supports Android 8.0 (API 26) and later on ARMv7 and ARM64. From `base/`, run `./gradlew :app:assembleDebug` and install the matching APK from `app/build/outputs/apk/debug/`. The Wear OS companion retains its own minimum SDK.
+The `main` branch supports Android 8.0 (API 26) and later on ARMv7 and ARM64. From `base/`, run `./gradlew :app:assembleDebug` and install the matching APK from `app/build/outputs/apk/debug/`. The Wear OS companion retains its own minimum SDK.
 
 On Android 8, AutoMix uses the device equalizer. Its available bands and gain range depend on the phone. On Android 8 and 9, saving visible downloads requires storage permission. Private downloads work without it.
 
