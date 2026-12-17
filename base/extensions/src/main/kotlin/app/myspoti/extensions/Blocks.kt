@@ -181,8 +181,8 @@ data class PageContent(val title: String, val html: String) {
 
 /**
  * What an extension's web page ([Action.WEBVIEW_PAGE]) may load: GET over https from the hosts
- * its network action lists (any host only when `network.any` is granted), never a local address
- * nor a Spotify one (the app's own WebView is signed in there). The app fetches what is allowed
+ * its network action lists (any host only when `network.any` is granted), subject to local-address
+ * permission, never a Spotify host (the app's own WebView is signed in there). The app fetches what is allowed
  * itself, without cookies, and refuses the rest; [csp] is put at the top of the page as well.
  */
 object PageNetwork {

@@ -7,15 +7,35 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketAddress
+import javax.net.SocketFactory
 import java.util.concurrent.TimeUnit
 
 /**
  * Network safety for everything an extension makes the app fetch: a host is refused when it is, or
- * resolves to, a local address (loopback, link-local, private ranges, CGNAT, unique-local IPv6,
+ * resolves to, a local address unless the host explicitly allows it (loopback, link-local, private ranges, CGNAT, unique-local IPv6,
  * IPv4 written in decimal, hex, octal or short forms, IPv4 inside IPv6). The check on the name is
  * only a first filter: the real one is [SafeDns], made on the addresses the connection will use.
  */
 object SafeNet {
+    enum class LocalAccessMode {
+        BLOCK, VPN_ONLY, ALWAYS;
+
+        fun allows(vpnActive: Boolean): Boolean = this == ALWAYS || (this == VPN_ONLY && vpnActive)
+    }
+
+    /** Supplied by the host, never by an extension. Evaluated again for each connection. */
+    @Volatile var localAccessAllowed: () -> Boolean = { false }
+
+    fun isBlockedHost(host: String): Boolean = isPrivateHost(host) && !localAccessAllowed()
+
+    private fun checkAddress(address: InetAddress) {
+        if (isPrivateAddress(address.address) != false && !localAccessAllowed())
+            throw LocalAddress("${address.hostAddress} is a local address")
+    }
+
     /** Whether [host] (a name, or an IP literal in any form) is a local address. */
     fun isPrivateHost(host: String): Boolean {
         val h = host.trim().trimEnd('.').lowercase()
@@ -89,17 +109,17 @@ object SafeNet {
             first == 0x0100 && (0..5).all { address[2 + it].toInt() == 0 } // 100::/64 discard
     }
 
-    /** A host that is, or resolves to, a local address (the connection is never made). */
+    /** A local address refused by the current permission (the connection is never made). */
     class LocalAddress(message: String) : UnknownHostException(message)
 
-    /** Resolves names with [upstream] and refuses the whole answer when any address is local (no mix to pick from). */
+    /** Resolves with [upstream]; without local permission, one local answer refuses the whole result. */
     class CheckedDns(private val upstream: Dns = Dns.SYSTEM) : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
-            if (isPrivateHost(hostname)) throw LocalAddress("$hostname is a local address")
+            checkUrlHost(hostname)
             val all = upstream.lookup(hostname)
             for (a in all) {
                 if (a is Inet4Address || a is Inet6Address) {
-                    if (isPrivateAddress(a.address) != false) throw LocalAddress("$hostname resolves to a local address")
+                    if (isPrivateAddress(a.address) != false && !localAccessAllowed()) throw LocalAddress("$hostname resolves to a local address")
                 }
             }
             return all
@@ -109,19 +129,47 @@ object SafeNet {
     /** The system resolver, checked. */
     val SafeDns: Dns = CheckedDns()
 
+    // Recheck resolved/cached routes immediately before TCP connect. DNS may have run while
+    // VPN-only access was allowed, and a pooled route can outlive that VPN.
+    private class CheckedSocket : Socket() {
+        override fun connect(endpoint: SocketAddress?) = connect(endpoint, 0)
+        override fun connect(endpoint: SocketAddress?, timeout: Int) {
+            (endpoint as? InetSocketAddress)?.address?.let(::checkAddress)
+            super.connect(endpoint, timeout)
+        }
+    }
+
+    private val checkedSockets = object : SocketFactory() {
+        override fun createSocket(): Socket = CheckedSocket()
+        override fun createSocket(host: String, port: Int): Socket = createSocket().apply { connect(InetSocketAddress(host, port)) }
+        override fun createSocket(host: InetAddress, port: Int): Socket = createSocket().apply { connect(InetSocketAddress(host, port)) }
+        override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int): Socket = createSocket().apply {
+            bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port))
+        }
+        override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int): Socket = createSocket().apply {
+            bind(InetSocketAddress(local, localPort)); connect(InetSocketAddress(host, port))
+        }
+    }
+
     /**
-     * An OkHttp client that never connects to a local address, follows no redirect (the caller
+     * An OkHttp client enforcing the local-address permission, following no redirect (the caller
      * decides, and checks the next address with [checkUrlHost]), keeps no cookie and no cache.
      * Literal IP addresses skip the [Dns] in OkHttp: the interceptor checks them.
      */
     val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(SafeDns)
+            .socketFactory(checkedSockets)
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
             .addInterceptor { chain ->
                 checkUrlHost(chain.request().url.host)
+                chain.proceed(chain.request())
+            }
+            .addNetworkInterceptor { chain ->
+                checkUrlHost(chain.request().url.host)
+                chain.connection()?.route()?.socketAddress?.address?.let(::checkAddress)
                 chain.proceed(chain.request())
             }
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -131,7 +179,7 @@ object SafeNet {
 
     /** Throws when [host] is a local address (the name, or an IP literal). */
     fun checkUrlHost(host: String) {
-        if (isPrivateHost(host)) throw LocalAddress("$host is a local address")
+        if (isBlockedHost(host)) throw LocalAddress("$host is a local address")
     }
 
     /** Whether [e], or something it was caused by, is a refusal of a local address. */

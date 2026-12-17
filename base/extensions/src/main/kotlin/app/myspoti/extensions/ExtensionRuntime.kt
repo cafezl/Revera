@@ -761,7 +761,7 @@ class ExtensionRuntime(
         }
 
         /** Whether [host] is a local address in any spelling (see [SafeNet]); the real check is made again when connecting. */
-        internal fun isPrivate(host: String): Boolean = SafeNet.isPrivateHost(host)
+        internal fun isPrivate(host: String): Boolean = SafeNet.isBlockedHost(host)
     }
 
     init {

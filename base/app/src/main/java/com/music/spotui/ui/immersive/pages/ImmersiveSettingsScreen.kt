@@ -262,7 +262,31 @@ private fun SourcesPage(navController: NavController, back: () -> Unit) {
     }
     val none = com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.AUDIO_SOURCE).isEmpty() &&
         com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isEmpty()
+    val ctx = LocalContext.current
+    val pref = com.music.spotui.data.preferences.ExtensionNetworkPref
+    val mode by pref.mode.collectAsState()
+    val blocked = app.myspoti.extensions.SafeNet.LocalAccessMode.BLOCK
+    val vpn = app.myspoti.extensions.SafeNet.LocalAccessMode.VPN_ONLY
+    val always = app.myspoti.extensions.SafeNet.LocalAccessMode.ALWAYS
     ImmersivePage(title = stringResource(R.string.settings_sources_tab), onBack = back) {
+        immersiveGroup("extension-network") {
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.ext_local_access_title),
+                    detail = stringResource(R.string.ext_local_access_detail),
+                    checked = mode != blocked,
+                    onChecked = { pref.set(ctx, if (it) vpn else blocked) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.ext_local_access_vpn_title),
+                    detail = stringResource(R.string.ext_local_access_vpn_detail),
+                    checked = mode != always, enabled = mode != blocked,
+                    onChecked = { pref.set(ctx, if (it) vpn else always) },
+                )
+            }
+        }
         sourcesGroup(app.myspoti.extensions.Action.AUDIO_SOURCE, navController)
         sourcesGroup(app.myspoti.extensions.Action.DOWNLOAD_SOURCE, navController)
         // Where searches, albums and artists come from: the metadata providers, in their order.

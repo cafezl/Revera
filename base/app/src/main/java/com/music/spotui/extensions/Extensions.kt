@@ -167,6 +167,7 @@ object Extensions {
 
     fun init(application: Application) {
         if (isReady) return
+        com.music.spotui.data.preferences.ExtensionNetworkPref.init(application)
         ctx = application
         dir = File(application.filesDir, "extensions")
         _registry.value = Registry.read(File(dir, "registry.json")).let { r ->

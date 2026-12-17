@@ -30,7 +30,7 @@ object Artwork {
         val text = value.content.trim().ifEmpty { return null }
         val url = text.takeIf { it.length <= 8192 }?.toHttpUrlOrNull()
             ?: throw ExtensionException("artwork: invalid URL")
-        if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() || SafeNet.isPrivateHost(url.host))
+        if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() || SafeNet.isBlockedHost(url.host))
             throw ExtensionException("artwork: expected a public HTTPS URL without credentials")
         return url.toString()
     }

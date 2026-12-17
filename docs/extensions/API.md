@@ -943,8 +943,12 @@ Rules, all enforced by the app:
   subdomains), or you hold `network` with `*` and the user accepted it.
 - https only. Plain `http` is allowed only to a host the manifest names exactly (never through
   `*.domain` or `*`).
-- Local addresses are refused whatever the manifest says: `localhost`, `*.localhost`, `*.local`,
-  IPv4 literals in 0/8, 10/8, 127/8, 169.254/16, 172.16/12, 192.168/16, and every IPv6 literal.
+- Local and reserved addresses are refused by default, both as literals and in DNS answers.
+  In Settings → Sources, the user can enable **Allow local addresses**, optionally **Only while
+  VPN is active**, for local services or VPN Fake-IP compatibility. Extensions cannot change
+  this device-wide permission, and their declared host permissions still apply. A VPN can
+  still reach the local network; this setting does not enforce routing through a VPN server.
+  The address permission is rechecked before TCP connect and before reusing a connection.
 - No cookies, no cache, no account. Redirects are not followed: you receive the 3xx and its
   `location` header. The headers `host`, `content-length`, `connection`, `cookie`,
   `transfer-encoding` are dropped. The default `User-Agent` is `Myspoti-Extension/1 (<id>)`.
