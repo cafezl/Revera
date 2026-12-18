@@ -136,6 +136,13 @@
     <string name="song_radio_failed">Não foi possível abrir o rádio desta música</string>
     <string name="song_radio_name">Rádio de %1$s</string>
     <string name="local_files_find_hint">Buscar em Arquivos locais</string>
+    <string name="local_files_view_songs">Músicas</string>
+    <string name="local_files_view_albums">Álbuns</string>
+    <string name="local_files_view_artists">Artistas</string>
+    <string name="local_files_unknown_album">Álbum desconhecido</string>
+    <string name="local_files_unknown_artist">Artista desconhecido</string>
+    <string name="local_files_back_to_albums">Todos os álbuns</string>
+    <string name="local_files_back_to_artists">Todos os artistas</string>
     <string name="data_saver_title">Economia de dados</string>
     <string name="data_saver_summary">Em dados móveis, o Revera não usa dados: só tocam as músicas baixadas e os Arquivos locais</string>
     <string name="data_saver_blocked">Economia de dados: em dados móveis, só tocam as músicas baixadas e os Arquivos locais</string>

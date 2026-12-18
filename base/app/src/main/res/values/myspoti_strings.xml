@@ -158,6 +158,13 @@
     <string name="song_radio_failed">Couldn\'t open this song\'s radio</string>
     <string name="song_radio_name">%1$s Radio</string>
     <string name="local_files_find_hint">Find in Local Files</string>
+    <string name="local_files_view_songs">Songs</string>
+    <string name="local_files_view_albums">Albums</string>
+    <string name="local_files_view_artists">Artists</string>
+    <string name="local_files_unknown_album">Unknown album</string>
+    <string name="local_files_unknown_artist">Unknown artist</string>
+    <string name="local_files_back_to_albums">All albums</string>
+    <string name="local_files_back_to_artists">All artists</string>
     <string name="data_saver_title">Data saver</string>
     <string name="data_saver_summary">On mobile data, Revera uses no data: only downloaded songs and Local Files play</string>
     <string name="data_saver_blocked">Data saver: on mobile data, only downloaded songs and Local Files play</string>
