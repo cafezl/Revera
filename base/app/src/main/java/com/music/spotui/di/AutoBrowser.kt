@@ -780,8 +780,9 @@ class ArtworkProvider : android.content.ContentProvider() {
     override fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor? {
         // A downloaded song's cover: only a file that a download of the store names, never a path.
         uri.getQueryParameter("f")?.let { name ->
+            if (name.isBlank()) return null
             val file = com.music.spotui.data.offline.OfflineStore.tracks.values.firstOrNull { it.cover == name }
-                ?.let(com.music.spotui.data.offline.OfflineStore::coverFile) ?: return null
+                ?.let(com.music.spotui.data.offline.OfflineStore::coverFile)?.takeIf { it.isFile } ?: return null
             return android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
         }
         val url = uri.getQueryParameter("u") ?: return null

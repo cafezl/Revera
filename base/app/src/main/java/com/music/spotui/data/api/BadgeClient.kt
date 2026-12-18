@@ -187,7 +187,7 @@ object BadgeClient {
         }
     }
 
-    private fun storeVerified(context: Context, userId: String, rawJson: String, state: BadgeState) {
+    private suspend fun storeVerified(context: Context, userId: String, rawJson: String, state: BadgeState) {
         val appCtx = context.applicationContext
         appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
@@ -196,7 +196,9 @@ object BadgeClient {
             .apply()
         profileCache[userId] = CachedEntry(state, System.currentTimeMillis())
         if (ProfileCache.id == null || ProfileCache.id == userId) {
-            myState = state
+            withContext(Dispatchers.Main) {
+                myState = state
+            }
             SupportReminder.setServerPerks(appCtx, state.perks)
         }
     }

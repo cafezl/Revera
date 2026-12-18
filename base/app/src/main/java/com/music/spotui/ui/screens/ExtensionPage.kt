@@ -173,9 +173,7 @@ private class SandboxClient(private val hosts: List<String>, private val network
         // and no redirect is followed (a redirect would escape the allowed hosts).
         return runCatching {
             val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Revera-Extension-Page/1").get().build()
-            val client = app.myspoti.extensions.SafeNet.client.newBuilder()
-                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS).readTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
-            client.newCall(req).execute().use { r ->
+            sharedClient.newCall(req).execute().use { r ->
                 val status = r.code
                 if (status !in 200..299) return refused()
                 val body = r.body
@@ -199,4 +197,13 @@ private class SandboxClient(private val hosts: List<String>, private val network
     }
 
     private fun refused() = WebResourceResponse("text/plain", "utf-8", 403, "Refused", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+
+    private companion object {
+        val sharedClient: okhttp3.OkHttpClient by lazy {
+            app.myspoti.extensions.SafeNet.client.newBuilder()
+                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+        }
+    }
 }

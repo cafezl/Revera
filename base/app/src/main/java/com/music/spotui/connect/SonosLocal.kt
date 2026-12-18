@@ -14,6 +14,8 @@ object SonosLocal {
     const val PORT = 1400
     private const val CONTROL = "/MediaRenderer/AVTransport/Control"
     private const val SERVICE = "urn:schemas-upnp-org:service:AVTransport:1"
+    private val TRANSPORT_STATE_RE = Regex("<CurrentTransportState>([A-Z_]+)</CurrentTransportState>")
+    private val FAULT_CODE_RE = Regex("<errorCode>(\\d+)</errorCode>")
 
     /** A Sonos, by what it says on its ZeroConf port (brand) or where it says it (port 1400, /spotifyzc). */
     fun isSonos(d: LanDevice): Boolean =
@@ -31,10 +33,10 @@ object SonosLocal {
 
     /** `CurrentTransportState` of a GetTransportInfo answer (PLAYING, PAUSED_PLAYBACK, STOPPED, TRANSITIONING…), or null. */
     fun transportState(body: String): String? =
-        Regex("<CurrentTransportState>([A-Z_]+)</CurrentTransportState>").find(body)?.groupValues?.get(1)
+        TRANSPORT_STATE_RE.find(body)?.groupValues?.get(1)
 
     /** The UPnP error code of a SOAP fault (701: not the group's coordinator, for one), or null. */
-    fun faultCode(body: String): Int? = Regex("<errorCode>(\\d+)</errorCode>").find(body)?.groupValues?.get(1)?.toIntOrNull()
+    fun faultCode(body: String): Int? = FAULT_CODE_RE.find(body)?.groupValues?.get(1)?.toIntOrNull()
 
     /** What to do once Spotify moved the song: press play only when the speaker stands still and the song played here. */
     fun needsPlay(state: String?, wanted: Boolean): Boolean =
@@ -67,8 +69,10 @@ object SonosLocal {
         startIfSilent(d, wanted)
     }
 
-    private fun call(host: InetAddress, action: String, args: String = ""): Pair<Int, String>? =
-        LanDiscovery.call(host, PORT, request(host.hostAddress.orEmpty(), action, args), 4_000)
+    private suspend fun call(host: InetAddress, action: String, args: String = ""): Pair<Int, String>? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            LanDiscovery.call(host, PORT, request(host.hostAddress.orEmpty(), action, args), 4_000)
+        }
 
     private fun log(line: String) { AppLog.d("lan: sonos local: $line") }
 }

@@ -204,10 +204,12 @@ object OfflineDownloader {
     fun cancel(trackId: String) {
         synchronized(pending) { if (pending.remove(trackId) != null) savePending() }
         running.remove(trackId)?.cancel()
-        OfflineStore.status.remove(trackId)
-        OfflineStore.qualityFailures.remove(trackId)
-        requests.remove(trackId)
-        DownloadNotifier.changed()
+        scope.launch(Dispatchers.Main) {
+            OfflineStore.status.remove(trackId)
+            OfflineStore.qualityFailures.remove(trackId)
+            requests.remove(trackId)
+            DownloadNotifier.changed()
+        }
     }
 
     /**
@@ -244,10 +246,19 @@ object OfflineDownloader {
 
     fun removeAll() {
         val ids = synchronized(pending) { pending.keys.toList().also { pending.clear(); savePending() } }
+        val activeIds = running.keys.toList()
         ids.forEach { running.remove(it)?.cancel() }
         running.values.forEach { it.cancel() }
-        requests.clear()
-        DownloadNotifier.changed()
+        running.clear()
+        val allIds = (ids + activeIds).distinct()
+        scope.launch(Dispatchers.Main) {
+            allIds.forEach {
+                OfflineStore.status.remove(it)
+                OfflineStore.qualityFailures.remove(it)
+            }
+            requests.clear()
+            DownloadNotifier.changed()
+        }
         // Deleting a large library can take a while: IO scope, not the caller.
         scope.launch { OfflineCollections.removeAll(); OfflineStore.removeAll() }
     }

@@ -53,12 +53,17 @@ object OfflineCrypto {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val master = (ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey)
         if (wrapped != null && master != null) {
-            runCatching {
-                val raw = android.util.Base64.decode(wrapped, android.util.Base64.NO_WRAP)
-                val c = Cipher.getInstance("AES/GCM/NoPadding")
-                c.init(Cipher.DECRYPT_MODE, master, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
-                return SecretKeySpec(c.doFinal(raw, 12, raw.size - 12), "AES")
+            // Never overwrite an existing wrapped key on a transient Keystore failure:
+            // doing so would permanently orphan every previously downloaded offline track.
+            val raw = try {
+                android.util.Base64.decode(wrapped, android.util.Base64.NO_WRAP)
+            } catch (e: IllegalArgumentException) {
+                throw IOException("corrupt offline key encoding", e)
             }
+            if (raw.size <= 12) throw IOException("corrupt offline key payload")
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.DECRYPT_MODE, master, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
+            return SecretKeySpec(c.doFinal(raw, 12, raw.size - 12), "AES")
         }
         // No key yet (or the Keystore's is gone: older files can no longer be read).
         val newMaster = master ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
@@ -203,16 +208,21 @@ object OfflineCrypto {
             }
             transferInitializing(dataSpec)
             val r = RandomAccessFile(file, "r")
-            val iv = ByteArray(IV_BYTES)
-            r.seek(4); r.readFully(iv)
-            val total = file.length() - HEADER
-            if (dataSpec.position > total) { r.close(); throw IOException("position past the end") }
-            r.seek(HEADER + dataSpec.position)
-            cipher = cipher(key(context), iv, dataSpec.position)
-            raf = r
-            left = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else total - dataSpec.position
-            transferStarted(dataSpec)
-            return left
+            try {
+                val iv = ByteArray(IV_BYTES)
+                r.seek(4); r.readFully(iv)
+                val total = file.length() - HEADER
+                if (dataSpec.position > total) throw IOException("position past the end")
+                r.seek(HEADER + dataSpec.position)
+                cipher = cipher(key(context), iv, dataSpec.position)
+                raf = r
+                left = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else total - dataSpec.position
+                transferStarted(dataSpec)
+                return left
+            } catch (t: Throwable) {
+                if (raf !== r) runCatching { r.close() }
+                throw t
+            }
         }
 
         /** The address an extension gave; from its start read ahead when there is one (else as usual). */

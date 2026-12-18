@@ -108,8 +108,11 @@
           try {
             const data = await Reflect.apply(responseJson, before.clone(), []);
             if (prune(data) === 0) return before;
+            const headers = new Headers(before.headers);
+            headers.delete('content-length');
+            headers.delete('content-encoding');
             const after = new Response(stringify(data), {
-              status: before.status, statusText: before.statusText, headers: before.headers,
+              status: before.status, statusText: before.statusText, headers,
             });
             Object.defineProperties(after, {
               ok: { value: before.ok }, redirected: { value: before.redirected },

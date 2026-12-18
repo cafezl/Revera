@@ -40,6 +40,8 @@ object AppUpdater {
 
     private val _state = MutableStateFlow<State>(State.Idle)
     val state: StateFlow<State> = _state
+    private val inFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val SAFE_VERSION_RE = Regex("[^A-Za-z0-9._-]")
 
     private const val ACTION = "app.myspoti.UPDATE_STATUS"
     private val http by lazy {
@@ -61,17 +63,23 @@ object AppUpdater {
     suspend fun update(context: Context, release: UpdateChecker.Release) {
         val app = context.applicationContext
         if (!canInstall(app)) { _state.value = State.NeedsPermission; return }
+        if (!inFlight.compareAndSet(false, true)) return
         _state.value = State.Downloading(-1f)
-        val apk = File(File(app.cacheDir, "updates"), "myspoti-${release.version}.apk")
-        val result = runCatching {
-            download(release, apk)
-            install(app, apk)
-        }
-        // The installer session holds its own copy once committed; a failed download left a partial one.
-        runCatching { apk.delete() }
-        result.exceptionOrNull()?.let {
-            android.util.Log.w("AppUpdater", "update failed", it)
-            _state.value = State.Failed(it.message ?: it.javaClass.simpleName)
+        val safeVersion = release.version.replace(SAFE_VERSION_RE, "_").ifBlank { "latest" }
+        val apk = File(File(app.cacheDir, "updates"), "myspoti-$safeVersion.apk")
+        try {
+            val result = runCatching {
+                download(release, apk)
+                install(app, apk)
+            }
+            // The installer session holds its own copy once committed; a failed download left a partial one.
+            runCatching { apk.delete() }
+            result.exceptionOrNull()?.let {
+                android.util.Log.w("AppUpdater", "update failed", it)
+                _state.value = State.Failed(it.message ?: it.javaClass.simpleName)
+            }
+        } finally {
+            inFlight.set(false)
         }
     }
 
@@ -151,7 +159,13 @@ object AppUpdater {
                     @Suppress("DEPRECATION")
                     val confirm = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                         else intent.getParcelableExtra(Intent.EXTRA_INTENT)
-                    confirm?.let { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    confirm?.let {
+                        runCatching { context.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                            .onFailure { err ->
+                                android.util.Log.w("AppUpdater", "installer prompt blocked", err)
+                                _state.value = State.Failed(err.message ?: err.javaClass.simpleName)
+                            }
+                    }
                 }
                 // On success this process is replaced by the new version.
                 PackageInstaller.STATUS_SUCCESS -> _state.value = State.Idle
