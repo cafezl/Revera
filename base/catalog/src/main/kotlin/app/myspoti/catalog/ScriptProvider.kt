@@ -95,12 +95,12 @@ class ScriptProvider(
 
     private data class CachedAnswer(val value: JsonObject, val expiresAtMs: Long)
     private val answerCache = ConcurrentHashMap<String, CachedAnswer>()
-    private val keyLocks = ConcurrentHashMap<String, Mutex>()
+    private val keyLocks = Array(16) { Mutex() }
 
     private suspend fun cachedObject(cacheKey: String, fetch: suspend () -> JsonObject): JsonObject {
         val now = System.currentTimeMillis()
         answerCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let { return it.value }
-        val lock = keyLocks.computeIfAbsent(cacheKey) { Mutex() }
+        val lock = keyLocks[(cacheKey.hashCode() and 0x7fffffff) % keyLocks.size]
         return lock.withLock {
             val t = System.currentTimeMillis()
             answerCache[cacheKey]?.takeIf { it.expiresAtMs > t }?.let { return@withLock it.value }
@@ -116,9 +116,9 @@ class ScriptProvider(
 
     /** Not `withContext`: a caller that stops waiting cancels both the queued job and any in-flight script/HTTP work. */
     private suspend fun ask(function: String, what: String, vararg args: JsonElement): JsonElement {
-        lateinit var deferred: kotlinx.coroutines.Deferred<JsonElement>
-        deferred = scope.async {
-            runningJob.set(deferred)
+        val deferred = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            runningJob.set(self)
             try {
                 val primaryRunner = if (setAside == null) primary else bundled!!
                 activeRunner.set(primaryRunner)
@@ -133,7 +133,7 @@ class ScriptProvider(
                 out ?: if (networkFailed) throw ProviderDown(id, "$what: no answer") else throw NotFound(id, what)
             } finally {
                 activeRunner.set(null)
-                runningJob.compareAndSet(deferred, null)
+                runningJob.compareAndSet(self, null)
             }
         }
         return try {

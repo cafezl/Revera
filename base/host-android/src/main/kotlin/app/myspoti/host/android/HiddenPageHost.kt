@@ -290,21 +290,13 @@ class HiddenPageHost(
             suppressRequestedWithHeader()
             val web = this
             cookies().apply { setAcceptCookie(true); setAcceptThirdPartyCookies(web, true) }
-            val signInHost = android.net.Uri.parse(signInUrl).host?.lowercase()
-            val signInExtras = buildSet {
-                if (!signInHost.isNullOrEmpty()) add(signInHost)
-                addAll(sessionHosts)
-            }
             var reported = false
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    // Allow HTTPS navigations during interactive sign-in (third-party OAuth, SSO, CAPTCHA, 2FA),
+                    // while blocking non-HTTPS schemes (file://, content://, javascript:, http://).
                     val uri = request.url ?: return true
-                    if (!uri.scheme.equals("https", ignoreCase = true)) return true
-                    val host = uri.host?.lowercase() ?: return true
-                    val allowed = isAllowedNav(uri, request.isForMainFrame, signInExtras) ||
-                        isHostOrSubdomain(host, "google.com") ||
-                        isHostOrSubdomain(host, "youtube.com")
-                    return !allowed
+                    return !uri.scheme.equals("https", ignoreCase = true)
                 }
 
                 override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {

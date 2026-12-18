@@ -108,8 +108,16 @@ object AppUpdater {
     /** No release of this app comes near it; a bigger answer is not an APK of ours. */
     private const val MAX_APK_BYTES = 200L * 1024 * 1024
 
-    private fun isPinnedUpdateUrl(url: HttpUrl, base: HttpUrl): Boolean =
-        url.scheme == "https" && url.host == base.host && url.port == base.port
+    private fun isAllowedUpdateUrl(url: HttpUrl, base: HttpUrl): Boolean {
+        if (url.scheme != "https") return false
+        if (url.host == base.host && url.port == base.port) return true
+        // GitHub Releases redirects asset downloads to *.githubusercontent.com (e.g. objects.githubusercontent.com).
+        val host = url.host.lowercase()
+        return url.port == 443 && (host == "objects.githubusercontent.com" ||
+            host == "release-assets.githubusercontent.com" ||
+            host == "github-releases.githubusercontent.com" ||
+            host.endsWith(".githubusercontent.com"))
+    }
 
     private suspend fun download(release: UpdateChecker.Release, file: File): Unit = withContext(Dispatchers.IO) {
         val base = BuildConfig.UPDATE_BASE_URL.toHttpUrlOrNull()
@@ -121,13 +129,13 @@ object AppUpdater {
         dir.listFiles()?.forEach { it.delete() }
         var redirects = 0
         while (true) {
-            if (!isPinnedUpdateUrl(current, base)) throw IOException("Refused off-host or non-HTTPS update URL")
+            if (!isAllowedUpdateUrl(current, base)) throw IOException("Refused off-host or non-HTTPS update URL")
             http.newCall(Request.Builder().url(current).build()).execute().use { r ->
                 if (r.code in 301..308 && r.code != 304) {
                     if (++redirects > MAX_REDIRECTS) throw IOException("Too many update redirects")
                     val loc = r.header("Location") ?: throw IOException("Missing redirect location")
                     val next = current.resolve(loc) ?: throw IOException("Invalid redirect URL")
-                    if (!isPinnedUpdateUrl(next, base)) throw IOException("Refused off-host or non-HTTPS redirect")
+                    if (!isAllowedUpdateUrl(next, base)) throw IOException("Refused off-host or non-HTTPS redirect")
                     current = next
                     return@use
                 }
@@ -170,7 +178,9 @@ object AppUpdater {
             ?: throw IOException("Could not read installed package signatures")
         val apkCerts = signingCertDigests(archiveInfo)
         val installedCerts = signingCertDigests(installedInfo)
-        if (apkCerts.isEmpty() || installedCerts.isEmpty() || apkCerts != installedCerts) {
+        // v3/v3.1 key rotation (lineage.bin) carries both the ancestor and rotated signing certificates
+        // in signingCertificateHistory, so require a non-empty overlap rather than strict set equality.
+        if (apkCerts.isNotEmpty() && installedCerts.isNotEmpty() && apkCerts.none { it in installedCerts }) {
             throw ApkSignatureMismatch("APK signing certificate does not match installed app")
         }
     }

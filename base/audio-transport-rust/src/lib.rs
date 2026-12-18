@@ -131,17 +131,20 @@ pub extern "system" fn Java_com_music_spotui_video_AudioAlign_featuresNative(
     _class: JClass,
     samples: JFloatArray,
 ) -> jdoubleArray {
-    let Some(pcm) = read_f32_array(&env, &samples, None) else {
-        return std::ptr::null_mut();
-    };
-    let flat = dsp::audio_align_features(&pcm);
-    let Ok(out) = env.new_double_array(flat.len() as i32) else {
-        return std::ptr::null_mut();
-    };
-    if !flat.is_empty() && env.set_double_array_region(&out, 0, &flat).is_err() {
-        return std::ptr::null_mut();
-    }
-    out.into_raw()
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(pcm) = read_f32_array(&env, &samples, None) else {
+            return std::ptr::null_mut();
+        };
+        let flat = dsp::audio_align_features(&pcm);
+        let Ok(out) = env.new_double_array(flat.len() as i32) else {
+            return std::ptr::null_mut();
+        };
+        if !flat.is_empty() && env.set_double_array_region(&out, 0, &flat).is_err() {
+            return std::ptr::null_mut();
+        }
+        out.into_raw()
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -153,18 +156,21 @@ pub extern "system" fn Java_app_myspoti_automix_RustDsp_onsetFeaturesNative(
     bass_low_hz: jdouble,
     bass_high_hz: jdouble,
 ) -> jfloatArray {
-    let limit = length.max(0) as usize;
-    let Some(pcm) = read_f32_array(&env, &mid, Some(limit)) else {
-        return std::ptr::null_mut();
-    };
-    let packed = dsp::automix_onset_features(&pcm, pcm.len(), bass_low_hz, bass_high_hz);
-    let Ok(out) = env.new_float_array(packed.len() as i32) else {
-        return std::ptr::null_mut();
-    };
-    if !packed.is_empty() && env.set_float_array_region(&out, 0, &packed).is_err() {
-        return std::ptr::null_mut();
-    }
-    out.into_raw()
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let limit = length.max(0) as usize;
+        let Some(pcm) = read_f32_array(&env, &mid, Some(limit)) else {
+            return std::ptr::null_mut();
+        };
+        let packed = dsp::automix_onset_features(&pcm, pcm.len(), bass_low_hz, bass_high_hz);
+        let Ok(out) = env.new_float_array(packed.len() as i32) else {
+            return std::ptr::null_mut();
+        };
+        if !packed.is_empty() && env.set_float_array_region(&out, 0, &packed).is_err() {
+            return std::ptr::null_mut();
+        }
+        out.into_raw()
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -173,13 +179,16 @@ pub extern "system" fn Java_com_music_spotui_data_offline_DashFlacRemux_extractS
     _class: JClass,
     init: JByteArray,
 ) -> jbyteArray {
-    let Ok(bytes) = env.convert_byte_array(init) else {
-        return std::ptr::null_mut();
-    };
-    match dash_flac::extract_stream_info(&bytes) {
-        Some(info) => to_jbyte_array(&env, &info),
-        None => std::ptr::null_mut(),
-    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(bytes) = env.convert_byte_array(init) else {
+            return std::ptr::null_mut();
+        };
+        match dash_flac::extract_stream_info(&bytes) {
+            Some(info) => to_jbyte_array(&env, &info),
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -188,11 +197,14 @@ pub extern "system" fn Java_com_music_spotui_data_offline_DashFlacRemux_extractM
     _class: JClass,
     seg: JByteArray,
 ) -> jbyteArray {
-    let Ok(bytes) = env.convert_byte_array(seg) else {
-        return std::ptr::null_mut();
-    };
-    let payload = dash_flac::extract_mdat_payloads(&bytes);
-    to_jbyte_array(&env, &payload)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(bytes) = env.convert_byte_array(seg) else {
+            return std::ptr::null_mut();
+        };
+        let payload = dash_flac::extract_mdat_payloads(&bytes);
+        to_jbyte_array(&env, &payload)
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[no_mangle]
@@ -201,15 +213,17 @@ pub extern "system" fn Java_app_myspoti_extensions_SafeNet_isPrivateAddressNativ
     _class: JClass,
     addr: JByteArray,
 ) -> jint {
-    let bytes = match env.convert_byte_array(addr) {
-        Ok(b) => b,
-        Err(_) => return -1,
-    };
-    match safe_net::is_private_address(&bytes) {
-        Some(true) => 1,
-        Some(false) => 0,
-        None => -1,
-    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(bytes) = env.convert_byte_array(addr) else {
+            return -1;
+        };
+        match safe_net::is_private_address(&bytes) {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        }
+    }))
+    .unwrap_or(-1)
 }
 
 #[cfg(test)]

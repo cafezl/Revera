@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
  * only a first filter: the real one is [SafeDns], made on the addresses the connection will use.
  */
 object SafeNet {
-    private val rustAvailable: Boolean = runCatching {
+    @Volatile private var nativeSupported: Boolean = runCatching {
         System.loadLibrary("orpheon_audio")
         true
     }.getOrDefault(false)
@@ -71,8 +71,16 @@ object SafeNet {
 
     /** Whether the raw [address] (4 or 16 bytes) is local; null when it is not an address. */
     fun isPrivateAddress(address: ByteArray): Boolean? {
-        if (rustAvailable) {
-            when (runCatching { isPrivateAddressNative(address) }.getOrDefault(-2)) {
+        if (nativeSupported) {
+            val res = try {
+                isPrivateAddressNative(address)
+            } catch (_: UnsatisfiedLinkError) {
+                nativeSupported = false
+                -2
+            } catch (_: Throwable) {
+                -2
+            }
+            when (res) {
                 1 -> return true
                 0 -> return false
                 -1 -> return null

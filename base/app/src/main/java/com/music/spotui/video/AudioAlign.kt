@@ -37,7 +37,7 @@ object AudioAlign {
     private const val BANDS = 32
     private const val FRAME_S = HOP.toDouble() / SR
 
-    private val rustAvailable: Boolean = runCatching {
+    @Volatile private var nativeSupported: Boolean = runCatching {
         System.loadLibrary("orpheon_audio")
         true
     }.getOrDefault(false)
@@ -333,9 +333,16 @@ object AudioAlign {
     fun features(x: FloatArray): Array<DoubleArray> {
         val nf = if (x.size < N) 0 else 1 + (x.size - N) / HOP
         if (nf == 0) return emptyArray()
-        if (rustAvailable) {
+        if (nativeSupported) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException("Audio feature extraction interrupted")
-            val flat = runCatching { featuresNative(x) }.getOrNull()
+            val flat = try {
+                featuresNative(x)
+            } catch (_: UnsatisfiedLinkError) {
+                nativeSupported = false
+                null
+            } catch (_: Throwable) {
+                null
+            }
             if (flat != null && flat.size == nf * BANDS) {
                 return Array(nf) { fr -> flat.copyOfRange(fr * BANDS, (fr + 1) * BANDS) }
             }
