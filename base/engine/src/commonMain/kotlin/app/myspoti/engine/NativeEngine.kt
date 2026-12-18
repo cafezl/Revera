@@ -656,10 +656,14 @@ class NativeEngine(
             lastSkippedFromTrack = null
             machine = sm
             stateIndex = index
-            val initial = (state.initialPlaybackPosition ?: 0L).let { pos ->
-                if (track.metadata.duration > 0L && pos >= track.metadata.duration) 0L else pos
-            }
-            load(state, track, seekTo ?: initial, paused, "remote", cur?.lastPosition, outgoing, acknowledgeAtMs = env.nowMs())
+            val duration = track.metadata.duration
+            val previous = cur?.takeIf { it.track.metadata.uri == track.metadata.uri }?.lastPosition
+            val initial = state.initialPlaybackPosition ?: 0L
+            val requested = seekTo ?: initial
+            // A corrupt server resume offset must not seek to EOF and skip the song.
+            val start = safeLoadPosition(requested, duration, previous)
+            if (start != requested) emit(EngineEvent.Failure("invalid load position $requested ms for $duration ms; using $start ms"))
+            load(state, track, start, paused, "remote", cur?.lastPosition, outgoing, acknowledgeAtMs = env.nowMs())
             return
         }
         ackCommand()
