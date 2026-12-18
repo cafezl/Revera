@@ -101,7 +101,7 @@ object MyspotiRuntime {
                 !ready || login || ad || elsewhere || (s != null && !s.isPaused && !engine)
             }.distinctUntilChanged().collect { host.setUseful(it) }
         }
-        spotify.player.recoveryHeld = { host.licenseLimited() || host.loginRequired.value || !host.online.value }
+        spotify.player.recoveryHeld = { host.licenseLimited() || host.loginRequired.value || !host.online.value || PhoneCall.busy }
         spotify.player.playbackHeld = { host.licenseLimited() }
         // Spotify limiting this client: stop asking (a paused player requests no licence).
         scope.launch {
