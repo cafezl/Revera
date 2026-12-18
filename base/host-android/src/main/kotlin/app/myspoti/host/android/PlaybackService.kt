@@ -893,7 +893,14 @@ class PlaybackService : MediaBrowserServiceCompat() {
         }
 
         /** The position the notification was last given. */
-        internal fun statusPosition(): Long = current?.positionMs ?: 0L
+        internal fun statusTrack(): String? = current?.id
+        internal fun statusPosition(): Long {
+            val c = current ?: return 0L
+            val p = published?.takeIf { it.id == c.id && it.sameAs(c) } ?: return c.positionMs
+            val elapsed = (android.os.SystemClock.elapsedRealtime() - publishedAt).coerceAtLeast(0L)
+            val estimate = p.positionMs + if (p.playing && !p.buffering) (elapsed * p.speed).toLong() else 0L
+            return if (p.durationMs > 0) estimate.coerceIn(0L, p.durationMs) else estimate.coerceAtLeast(0L)
+        }
 
         private const val PAUSE_GRACE_MS = 60_000L
         /** The state last published to the session (see [update]), and when (elapsed realtime). */
