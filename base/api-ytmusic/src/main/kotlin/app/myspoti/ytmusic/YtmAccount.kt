@@ -54,6 +54,8 @@ class YtmAccount(
     suspend fun signOut() {
         home.clear()
         actions.clear()
+        library.invalidate()
+        api.invalidateCookies()
         cookies.clear()
         _signedIn.value = false
         host.navigate(Ytm.HOME_URL)
