@@ -71,6 +71,13 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql, private v
             if (kotlinx.coroutines.withTimeoutOrNull(5_000L) { bridge.ready.first { it } } == null)
                 throw app.myspoti.spotify.bridge.BridgeException("library.contains: bridge not ready")
         }
+        val unique = uris.distinct()
+        if (unique.size != uris.size) {
+            val flags = contains(unique)
+            check(flags.size == unique.size) { "library.contains: incomplete deduplicated response" }
+            val answers = unique.zip(flags).toMap()
+            return uris.map { answers.getValue(it) }
+        }
         val (lists, others) = uris.withIndex().partition { it.value.contains(":playlist:") }
         val out = BooleanArray(uris.size)
         // In batches: the page answers a long list only in part, and a missing answer read as
