@@ -80,24 +80,41 @@ pub extern "system" fn Java_app_myspoti_engine_android_RustAudioTransport_fetchN
     }
 }
 
+fn read_f32_array(env: &JNIEnv, arr: &JFloatArray, max_len: Option<usize>) -> Option<Vec<f32>> {
+    let raw_len = env.get_array_length(arr).ok()?;
+    if raw_len < 0 {
+        return None;
+    }
+    let len = match max_len {
+        Some(limit) => (raw_len as usize).min(limit),
+        None => raw_len as usize,
+    };
+    let mut buf = vec![0.0f32; len];
+    if len > 0 {
+        env.get_float_array_region(arr, 0, &mut buf).ok()?;
+    }
+    Some(buf)
+}
+
+fn to_jbyte_array(env: &JNIEnv, bytes: &[u8]) -> jbyteArray {
+    match env.byte_array_from_slice(bytes) {
+        Ok(array) => array.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_music_spotui_video_AudioAlign_featuresNative(
     env: JNIEnv,
     _class: JClass,
     samples: JFloatArray,
 ) -> jdoubleArray {
-    let len = match env.get_array_length(&samples) {
-        Ok(n) if n >= 0 => n as usize,
-        _ => return std::ptr::null_mut(),
-    };
-    let mut pcm = vec![0.0f32; len];
-    if env.get_float_array_region(&samples, 0, &mut pcm).is_err() {
+    let Some(pcm) = read_f32_array(&env, &samples, None) else {
         return std::ptr::null_mut();
-    }
+    };
     let flat = dsp::audio_align_features(&pcm);
-    let out = match env.new_double_array(flat.len() as i32) {
-        Ok(a) => a,
-        Err(_) => return std::ptr::null_mut(),
+    let Ok(out) = env.new_double_array(flat.len() as i32) else {
+        return std::ptr::null_mut();
     };
     if !flat.is_empty() && env.set_double_array_region(&out, 0, &flat).is_err() {
         return std::ptr::null_mut();
@@ -114,19 +131,13 @@ pub extern "system" fn Java_app_myspoti_automix_RustDsp_onsetFeaturesNative(
     bass_low_hz: jdouble,
     bass_high_hz: jdouble,
 ) -> jfloatArray {
-    let arr_len = match env.get_array_length(&mid) {
-        Ok(n) if n >= 0 => n as usize,
-        _ => return std::ptr::null_mut(),
-    };
-    let effective = (length.max(0) as usize).min(arr_len);
-    let mut pcm = vec![0.0f32; effective];
-    if effective > 0 && env.get_float_array_region(&mid, 0, &mut pcm).is_err() {
+    let limit = length.max(0) as usize;
+    let Some(pcm) = read_f32_array(&env, &mid, Some(limit)) else {
         return std::ptr::null_mut();
-    }
-    let packed = dsp::automix_onset_features(&pcm, effective, bass_low_hz, bass_high_hz);
-    let out = match env.new_float_array(packed.len() as i32) {
-        Ok(a) => a,
-        Err(_) => return std::ptr::null_mut(),
+    };
+    let packed = dsp::automix_onset_features(&pcm, pcm.len(), bass_low_hz, bass_high_hz);
+    let Ok(out) = env.new_float_array(packed.len() as i32) else {
+        return std::ptr::null_mut();
     };
     if !packed.is_empty() && env.set_float_array_region(&out, 0, &packed).is_err() {
         return std::ptr::null_mut();
@@ -140,15 +151,11 @@ pub extern "system" fn Java_com_music_spotui_data_offline_DashFlacRemux_extractS
     _class: JClass,
     init: JByteArray,
 ) -> jbyteArray {
-    let bytes = match env.convert_byte_array(init) {
-        Ok(b) => b,
-        Err(_) => return std::ptr::null_mut(),
+    let Ok(bytes) = env.convert_byte_array(init) else {
+        return std::ptr::null_mut();
     };
     match dash_flac::extract_stream_info(&bytes) {
-        Some(info) => match env.byte_array_from_slice(&info) {
-            Ok(a) => a.into_raw(),
-            Err(_) => std::ptr::null_mut(),
-        },
+        Some(info) => to_jbyte_array(&env, &info),
         None => std::ptr::null_mut(),
     }
 }
@@ -159,15 +166,11 @@ pub extern "system" fn Java_com_music_spotui_data_offline_DashFlacRemux_extractM
     _class: JClass,
     seg: JByteArray,
 ) -> jbyteArray {
-    let bytes = match env.convert_byte_array(seg) {
-        Ok(b) => b,
-        Err(_) => return std::ptr::null_mut(),
+    let Ok(bytes) = env.convert_byte_array(seg) else {
+        return std::ptr::null_mut();
     };
     let payload = dash_flac::extract_mdat_payloads(&bytes);
-    match env.byte_array_from_slice(&payload) {
-        Ok(a) => a.into_raw(),
-        Err(_) => std::ptr::null_mut(),
-    }
+    to_jbyte_array(&env, &payload)
 }
 
 #[no_mangle]

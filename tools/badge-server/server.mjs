@@ -160,6 +160,18 @@ function mergeBadge(user, badge) {
   user.badges = next;
 }
 
+function parseCodeOptions(body) {
+  const badge = normalizeBadge(body.badge || {}, body.badge?.id || "supporter");
+  const perks = body.perks !== false;
+  const maxUsesNum = Number.parseInt(String(body.maxUses ?? 1), 10);
+  const maxUses = Number.isFinite(maxUsesNum) && maxUsesNum > 0 ? maxUsesNum : 1;
+  const hoursNum = body.expiresInHours == null ? null : Number(body.expiresInHours);
+  const expiresAt = hoursNum != null && Number.isFinite(hoursNum) && hoursNum > 0
+    ? Date.now() + Math.round(hoursNum * 3600_000)
+    : null;
+  return { badge, perks, usesLeft: maxUses, maxUses, expiresAt, redeemedBy: [] };
+}
+
 export async function startServer(opts = {}) {
   const envPath = opts.envPath || path.join(HERE, ".env");
   const dataDir = opts.dataDir || path.join(HERE, "data");
@@ -372,25 +384,10 @@ export async function startServer(opts = {}) {
               code = generateCode();
             } while (Object.hasOwn(store.codes, code));
           }
-          const badge = normalizeBadge(body.badge || {}, body.badge?.id || "supporter");
-          const perks = body.perks !== false;
-          const maxUsesNum = Number.parseInt(String(body.maxUses ?? 1), 10);
-          const maxUses = Number.isFinite(maxUsesNum) && maxUsesNum > 0 ? maxUsesNum : 1;
-          const hoursNum = body.expiresInHours == null ? null : Number(body.expiresInHours);
-          const expiresAt = hoursNum != null && Number.isFinite(hoursNum) && hoursNum > 0
-            ? Date.now() + Math.round(hoursNum * 3600_000)
-            : null;
-          const entry = {
-            badge,
-            perks,
-            usesLeft: maxUses,
-            maxUses,
-            expiresAt,
-            redeemedBy: [],
-          };
+          const entry = parseCodeOptions(body);
           store.codes[code] = entry;
           saveStore(storePath, store);
-          writeLog(`code-create code=${code} maxUses=${maxUses} perks=${perks}`);
+          writeLog(`code-create code=${code} maxUses=${entry.maxUses} perks=${entry.perks}`);
           sendJson(res, 201, { code, ...entry });
           return;
         }

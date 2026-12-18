@@ -43,6 +43,18 @@ function mergeBadge(badges, badge) {
   return next;
 }
 
+function parseCodeOptions(body) {
+  const badge = normalizeBadge(body.badge || {}, body.badge?.id || "supporter");
+  const perks = body.perks !== false;
+  const maxUsesNum = Number.parseInt(String(body.maxUses ?? 1), 10);
+  const maxUses = Number.isFinite(maxUsesNum) && maxUsesNum > 0 ? maxUsesNum : 1;
+  const hoursNum = body.expiresInHours == null ? null : Number(body.expiresInHours);
+  const expiresAt = hoursNum != null && Number.isFinite(hoursNum) && hoursNum > 0
+    ? Date.now() + Math.round(hoursNum * 3600_000)
+    : null;
+  return { badge, perks, usesLeft: maxUses, maxUses, expiresAt, redeemedBy: [] };
+}
+
 function sendJson(res, status, body) {
   res.set("Cache-Control", "no-store");
   res.status(status).json(body);
@@ -259,22 +271,7 @@ export const api = onRequest(
             sendJson(res, 503, { error: "code_generation_failed" });
             return;
           }
-          const badge = normalizeBadge(body.badge || {}, body.badge?.id || "supporter");
-          const perks = body.perks !== false;
-          const maxUsesNum = Number.parseInt(String(body.maxUses ?? 1), 10);
-          const maxUses = Number.isFinite(maxUsesNum) && maxUsesNum > 0 ? maxUsesNum : 1;
-          const hoursNum = body.expiresInHours == null ? null : Number(body.expiresInHours);
-          const expiresAt = hoursNum != null && Number.isFinite(hoursNum) && hoursNum > 0
-            ? Date.now() + Math.round(hoursNum * 3600_000)
-            : null;
-          const entry = {
-            badge,
-            perks,
-            usesLeft: maxUses,
-            maxUses,
-            expiresAt,
-            redeemedBy: [],
-          };
+          const entry = parseCodeOptions(body);
           await db.collection(CODES_COL).doc(code).set(entry);
           sendJson(res, 201, { code, ...entry });
           return;

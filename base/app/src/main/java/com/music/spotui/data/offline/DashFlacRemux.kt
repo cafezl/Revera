@@ -33,16 +33,22 @@ internal object DashFlacRemux {
     private external fun extractStreamInfoNative(init: ByteArray): ByteArray?
     private external fun extractMdatNative(seg: ByteArray): ByteArray?
 
-    /** [streamUrl] is either a `data:application/dash+xml;base64,…` URI or the MPD text itself. */
-    fun download(streamUrl: String, outFile: java.io.File, headers: Map<String, String> = emptyMap()): Boolean = runCatching {
-        val mpd = mpdFromUrl(streamUrl) ?: return false
-        val initUrl = htmlUnescape(INIT_RE.find(mpd)?.groupValues?.get(1) ?: return false)
-        val mediaTmpl = htmlUnescape(MEDIA_RE.find(mpd)?.groupValues?.get(1) ?: return false)
+    private data class MpdPlan(val initUrl: String, val mediaTemplate: String, val startNumber: Int, val segmentCount: Int)
+
+    private fun parseMpd(streamUrl: String): MpdPlan? {
+        val mpd = mpdFromUrl(streamUrl) ?: return null
+        val initUrl = htmlUnescape(INIT_RE.find(mpd)?.groupValues?.get(1) ?: return null)
+        val mediaTmpl = htmlUnescape(MEDIA_RE.find(mpd)?.groupValues?.get(1) ?: return null)
         val startNumber = START_NUM_RE.find(mpd)?.groupValues?.get(1)?.toIntOrNull() ?: 1
         val segCount = segmentCount(mpd)
-        if (segCount <= 0) return false
+        if (segCount <= 0) return null
+        return MpdPlan(initUrl, mediaTmpl, startNumber, segCount)
+    }
 
-        val initBytes = httpBytes(initUrl, headers) ?: return false
+    /** [streamUrl] is either a `data:application/dash+xml;base64,…` URI or the MPD text itself. */
+    fun download(streamUrl: String, outFile: java.io.File, headers: Map<String, String> = emptyMap()): Boolean = runCatching {
+        val plan = parseMpd(streamUrl) ?: return false
+        val initBytes = httpBytes(plan.initUrl, headers) ?: return false
         val streamInfo = flacStreamInfoFromInit(initBytes) ?: return false
 
         java.io.BufferedOutputStream(java.io.FileOutputStream(outFile)).use { out ->
@@ -56,16 +62,16 @@ internal object DashFlacRemux {
             // Three segments in flight at once, written in order.
             val pool = java.util.concurrent.Executors.newFixedThreadPool(PARALLEL_SEGMENTS)
             try {
-                val numbers = (startNumber until startNumber + segCount).toList()
+                val numbers = (plan.startNumber until plan.startNumber + plan.segmentCount).toList()
                 for (batch in numbers.chunked(PARALLEL_SEGMENTS * 2)) {
-                    val parts = batch.map { n -> pool.submit<ByteArray?> { httpBytes(mediaTmpl.replace("\$Number$", n.toString()), headers) } }
+                    val parts = batch.map { n -> pool.submit<ByteArray?> { httpBytes(plan.mediaTemplate.replace("\$Number$", n.toString()), headers) } }
                     for (p in parts) writeMdatPayloads(p.get() ?: return false, out)
                 }
             } finally {
                 pool.shutdownNow()
             }
         }
-        Log.d(TAG, "DASH remuxed to FLAC ($segCount segments)")
+        Log.d(TAG, "DASH remuxed to FLAC (${plan.segmentCount} segments)")
         true
     }.getOrElse { Log.w(TAG, "DASH remux failed: ${it.message}"); runCatching { outFile.delete() }; false }
 
