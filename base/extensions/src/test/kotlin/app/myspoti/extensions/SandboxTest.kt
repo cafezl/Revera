@@ -484,7 +484,7 @@ class SandboxTest {
             myspoti.provide('download-source', function (t) {
               if (t.quality !== 'hi-res' || t.isrc !== 'USUM71703861') return null;
               return [ { url: 'https://cdn.example.org/a.flac', format: 'flac', bitDepth: 24, sampleRate: 96000, sizeHint: 90000000, provider: 'Example', isrcMatched: true, headers: { Referer: 'r', Cookie: 'no' } },
-                       { manifest: 'PE1QRD4=', format: 'dash-flac', bitDepth: 24 } ];
+                       { manifest: 'PE1QRC8+', format: 'dash-flac', bitDepth: 24 } ];
             });""", m).use { it.call(Hook.DOWNLOAD_SOURCE, DownloadQuery.toJson(track.copy(isrc = "USUM71703861"), "hi-res"), 3_000) }
         val files = DownloadFile.parseList(out!!)
         assertEquals(2, files.size)
