@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -154,14 +155,20 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
     }
 
     /** Injects the bridge into the current page. Hosts call this after each page load. */
+    private val injectionLock = kotlinx.coroutines.sync.Mutex()
+
     suspend fun inject() {
-        // onPageFinished can fire twice for one page load (a redirect settling): a second
-        // injection into the SAME page must not announce "ready" again, or every ready
-        // collector (state refresh, web token, audio quality, volume) runs twice. The page
-        // re-announces only when the host is not ready (a page it thought it had lost).
-        // The page's generation goes in with it: a call made for a page that went away is refused
-        // by the next one (see [call]) instead of running there.
-        host.evaluate("window.__mspPage = $pagesGone; window.__mspReannounce = ${!_ready.value}; ${BridgeScript.source}")
+        val generation = pagesGone
+        injectionLock.withLock {
+            if (generation != pagesGone) return@withLock
+            // onPageFinished can fire twice for one page load (a redirect settling): a second
+            // injection into the SAME page must not announce "ready" again, or every ready
+            // collector (state refresh, web token, audio quality, volume) runs twice. The page
+            // re-announces only when the host is not ready (a page it thought it had lost).
+            // The page's generation goes in with it: a call made for a page that went away is refused
+            // by the next one (see [call]) instead of running there.
+            host.evaluate("window.__mspPage = $generation; window.__mspReannounce = ${!_ready.value}; ${BridgeScript.source}")
+        }
     }
 
     /**
