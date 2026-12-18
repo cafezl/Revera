@@ -79,7 +79,9 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql) : Library
         if (lists.isNotEmpty()) {
             val arg = JsonArray(lists.map { JsonPrimitive(it.value) })
             val flags = bridge.service("RootlistAPI", "contains", arg) as? JsonArray
-            lists.forEachIndexed { i, v -> out[v.index] = flags?.getOrNull(i)?.jsonPrimitive?.boolean == true }
+                ?: throw IllegalStateException("RootlistAPI.contains: no answer")
+            if (flags.size != lists.size) throw IllegalStateException("RootlistAPI.contains: ${flags.size} answers for ${lists.size} items")
+            lists.forEachIndexed { i, v -> out[v.index] = flags[i].jsonPrimitive.boolean }
         }
         return out.toList()
     }
