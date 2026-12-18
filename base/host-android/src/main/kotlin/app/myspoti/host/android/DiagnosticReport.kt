@@ -2,14 +2,14 @@ package app.myspoti.host.android
 
 import android.content.Context
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /** Builds a shareable diagnostic report from the current process's Logcat history. */
 object DiagnosticReport {
-    private val fileStamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US)
+    private val fileStamp: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.US)
 
     /**
      * What the report's header says of this session, kept apart from the log (which may have cut
@@ -24,9 +24,11 @@ object DiagnosticReport {
 
     fun export(context: Context): File {
         // The external dir is what a FileProvider can expose; the internal one is the
-        // fallback for a device with no external storage.
-        val dir = context.getExternalFilesDir(null) ?: context.filesDir
-        val file = File(dir, "diagnostic-${fileStamp.format(Date())}.txt")
+        // fallback for a device with no external storage. Keep reports inside diagnostics/
+        // so FileProvider only grants access to diagnostic exports.
+        val base = context.getExternalFilesDir(null) ?: context.filesDir
+        val dir = File(base, "diagnostics").apply { mkdirs() }
+        val file = File(dir, "diagnostic-${LocalDateTime.now().format(fileStamp)}.txt")
         file.writeText(text(context))
         return file
     }

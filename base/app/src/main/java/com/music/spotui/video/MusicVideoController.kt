@@ -109,7 +109,21 @@ object MusicVideoController {
             ?.forEach { it.deleteRecursively() }
         File(app.filesDir, CACHE_DIR)
     }
-    private fun cacheFile(trackId: String) = File(cacheDir, "$trackId.json").also { it.parentFile?.mkdirs() }
+    private val SAFE_TRACK_ID = Regex("^[A-Za-z0-9_-]{1,64}$")
+    private fun safeTrackKey(trackId: String): String =
+        if (SAFE_TRACK_ID.matches(trackId)) trackId
+        else java.security.MessageDigest.getInstance("SHA-256")
+            .digest(trackId.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    private fun cacheFile(trackId: String): File {
+        val dir = cacheDir.apply { mkdirs() }
+        val file = File(dir, "${safeTrackKey(trackId)}.json")
+        val canonicalDir = dir.canonicalPath
+        val canonicalFile = file.canonicalPath
+        require(canonicalFile.startsWith(canonicalDir + File.separator)) { "Invalid music video cache path" }
+        return file
+    }
 
     // The answers of the last songs only (a time map or "none", a few KB each): coming back to a
     // song shows its answer at once, with no disk and no job. No audio, no features, no decoder.
@@ -377,7 +391,8 @@ object MusicVideoController {
     private suspend fun resolve(trackId: String, title: String, artist: String, durationMs: Long, request: Long): State? = resolveLock.withLock {
         val t0 = SystemClock.elapsedRealtime()
         val token = java.util.UUID.randomUUID().toString()
-        val refFile = File(app.cacheDir, "mv_ref_${trackId}_$token")
+        val safeId = safeTrackKey(trackId)
+        val refFile = File(app.cacheDir, "mv_ref_${safeId}_$token")
         val candidateFiles = mutableListOf<File>()
         try {
             coroutineScope {
@@ -406,7 +421,7 @@ object MusicVideoController {
                     accepts = { it == "MUSIC_VIDEO_TYPE_OMV" || (relaxed && it == "MUSIC_VIDEO_TYPE_UGC") },
                     classify = { c -> withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.musicVideoType(c.url) } } },
                     verify = { c ->
-                        val candFile = File(app.cacheDir, "mv_cand_${trackId}_${candidateFiles.size}_$token")
+                        val candFile = File(app.cacheDir, "mv_cand_${safeId}_${candidateFiles.size}_$token")
                         candidateFiles.add(candFile)
                         try {
                             val info = withContext(Dispatchers.IO) { runInterruptible { YouTubeSource.info(c.url) } }

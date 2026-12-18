@@ -116,6 +116,7 @@ internal fun ExtensionPageBody(id: String, loaded: Result<PageContent?>?, hosts:
             else -> {
                 val html = remember(page) { PageNetwork.wrap(page.html, PageNetwork.csp(hosts, network, any)) }
                 val web = remember { arrayOfNulls<WebView>(1) }
+                val lastShielded = remember { booleanArrayOf(false) }
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -136,12 +137,21 @@ internal fun ExtensionPageBody(id: String, loaded: Result<PageContent?>?, hosts:
                             setBackgroundColor(android.graphics.Color.BLACK)
                             webViewClient = SandboxClient(hosts, network, any)
                             addJavascriptInterface(PageBridge(id), "MyspotiPage")
-                            Extensions.attachPage(id) { json -> evaluateJavascript("window.dispatchEvent(new MessageEvent('message', { data: $json }));", null) }
+                            Extensions.attachPage(id) { json ->
+                                val quoted = org.json.JSONObject.quote(json)
+                                    .replace("\u2028", "\\u2028")
+                                    .replace("\u2029", "\\u2029")
+                                evaluateJavascript("window.dispatchEvent(new MessageEvent('message', { data: JSON.parse($quoted) }));", null)
+                            }
                             loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                         }
                     },
                     update = { wv ->
-                        if (shielded) { wv.onPause(); wv.visibility = View.INVISIBLE } else { wv.onResume(); wv.visibility = View.VISIBLE }
+                        if (lastShielded[0] != shielded) {
+                            lastShielded[0] = shielded
+                            if (shielded) { wv.onPause(); wv.visibility = View.INVISIBLE }
+                            else { wv.onResume(); wv.visibility = View.VISIBLE }
+                        }
                     },
                 )
                 DisposableEffect(id) {
@@ -173,9 +183,7 @@ private class SandboxClient(private val hosts: List<String>, private val network
         // and no redirect is followed (a redirect would escape the allowed hosts).
         return runCatching {
             val req = okhttp3.Request.Builder().url(url).header("User-Agent", "Revera-Extension-Page/1").get().build()
-            val client = app.myspoti.extensions.SafeNet.client.newBuilder()
-                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS).readTimeout(15, java.util.concurrent.TimeUnit.SECONDS).build()
-            client.newCall(req).execute().use { r ->
+            sharedClient.newCall(req).execute().use { r ->
                 val status = r.code
                 if (status !in 200..299) return refused()
                 val body = r.body
@@ -199,4 +207,13 @@ private class SandboxClient(private val hosts: List<String>, private val network
     }
 
     private fun refused() = WebResourceResponse("text/plain", "utf-8", 403, "Refused", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+
+    private companion object {
+        val sharedClient: okhttp3.OkHttpClient by lazy {
+            app.myspoti.extensions.SafeNet.client.newBuilder()
+                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+        }
+    }
 }

@@ -2,14 +2,16 @@ package app.myspoti.spotify.gql
 
 import app.myspoti.spotify.bridge.Bridge
 import app.myspoti.spotify.bridge.BridgeException
-import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -105,8 +107,28 @@ class SpotifyHttp(
     private data class ClientToken(val value: String, val expiresAtMs: Long, val clientId: String = "")
 
     private val lock = Mutex()
-    private var web: WebToken? = null
-    private var client: ClientToken? = null
+    @Volatile private var web: WebToken? = null
+    @Volatile private var client: ClientToken? = null
+    @Volatile private var storedWebDevice: String? = null
+    @Volatile private var storedWebCache: WebToken? = null
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    init {
+        if (tokenStore != null) warmStoredWebToken(deviceId)
+    }
+
+    private fun warmStoredWebToken(id: String) {
+        val store = tokenStore ?: return
+        ioScope.launch {
+            val loaded = parseStoredWebToken(runCatching { store.load("$id-web") }.getOrNull())
+            lock.withLock {
+                if (deviceId == id && storedWebDevice != id) {
+                    storedWebCache = loaded
+                    storedWebDevice = id
+                }
+            }
+        }
+    }
 
     /**
      * Another account's device id (each account kept here has its own, so Spotify is not shown
@@ -116,10 +138,19 @@ class SpotifyHttp(
         if (id == deviceId) return
         deviceId = id
         client = null
+        storedWebCache = null
+        storedWebDevice = null
+        if (tokenStore != null) warmStoredWebToken(id)
     }
 
     /** Drops the cached web token (it belongs to one account); the client token is kept. */
-    suspend fun forgetWebToken() = lock.withLock { web = null; runCatching { tokenStore?.save(storedKey(), "") } }
+    suspend fun forgetWebToken() = lock.withLock {
+        web = null
+        storedWebCache = null
+        storedWebDevice = deviceId
+        val key = storedKey()
+        withContext(Dispatchers.IO) { runCatching { tokenStore?.save(key, "") } }
+    }
 
     /** The credentials [send] uses, for a client on another HTTP stack (the native playback engine). */
     class Credentials(
@@ -163,24 +194,41 @@ class SpotifyHttp(
 
     private fun storedKey() = "$deviceId-web"
 
-    /**
-     * The account's token kept from the last launch while it is still valid (about an hour): the
-     * reads go out at once instead of waiting for the page to load (3 to 10 s on a phone just
-     * started). Kept per account (its device id); never an anonymous token.
-     */
-    private fun storedWebToken(now: Long): WebToken? = runCatching {
-        val o = Json.parseToJsonElement(tokenStore?.load(storedKey()) ?: return null).jsonObject
+    private fun parseStoredWebToken(raw: String?): WebToken? = runCatching {
+        val o = Json.parseToJsonElement(raw ?: return null).jsonObject
         WebToken(
             access = o["access"]!!.jsonPrimitive.content, expiresAtMs = o["expiresAtMs"]!!.jsonPrimitive.long,
             clientId = o["clientId"]!!.jsonPrimitive.content, appVersion = o["appVersion"]!!.jsonPrimitive.content,
             anonymous = false, fetchedAtMs = 0,
         )
-    }.getOrNull()?.takeIf { it.expiresAtMs - now > 120_000 }
+    }.getOrNull()
+
+    /**
+     * The account's token kept from the last launch while it is still valid (about an hour): the
+     * reads go out at once instead of waiting for the page to load (3 to 10 s on a phone just
+     * started). Kept per account (its device id); never an anonymous token.
+     */
+    private suspend fun storedWebToken(now: Long): WebToken? {
+        val id = deviceId
+        val loaded = if (storedWebDevice == id) {
+            storedWebCache
+        } else {
+            val raw = withContext(Dispatchers.IO) { runCatching { tokenStore?.load("$id-web") }.getOrNull() }
+            parseStoredWebToken(raw).also {
+                if (deviceId == id) {
+                    storedWebCache = it
+                    storedWebDevice = id
+                }
+            }
+        }
+        return loaded?.takeIf { it.expiresAtMs - now > 120_000 }
+    }
 
     /** Whether a request can go out now without the page (a token in hand or kept from the last launch). */
     fun hasToken(): Boolean {
         val now = System.currentTimeMillis()
-        return web?.let { !it.anonymous && it.expiresAtMs - now > 60_000 } == true || storedWebToken(now) != null
+        if (web?.let { !it.anonymous && it.expiresAtMs - now > 60_000 } == true) return true
+        return storedWebDevice == deviceId && storedWebCache?.let { it.expiresAtMs - now > 120_000 } == true
     }
 
     /** The account's token, fetched again only when the cached one is missing or stale. */
@@ -198,20 +246,30 @@ class SpotifyHttp(
                 anonymous = t["isAnonymous"]?.jsonPrimitive?.contentOrNull == "true",
             ).also { w ->
                 web = w
-                if (!w.anonymous) runCatching {
-                    tokenStore?.save(storedKey(), buildJsonObject {
+                if (!w.anonymous) {
+                    storedWebCache = w
+                    storedWebDevice = deviceId
+                    val key = storedKey()
+                    val payload = buildJsonObject {
                         put("access", w.access); put("expiresAtMs", w.expiresAtMs); put("clientId", w.clientId); put("appVersion", w.appVersion)
-                    }.toString())
+                    }.toString()
+                    withContext(Dispatchers.IO) { runCatching { tokenStore?.save(key, payload) } }
                 }
             }
         }
     }
 
     /** Sends a request with browser headers. Returns the status and body text. */
-    suspend fun send(method: String, url: String, body: String? = null, contentType: String = JSON_TYPE, accept: String = "application/json"): Pair<Int, String> {
-        // The account's token only ever goes to Spotify itself.
-        val host = url.toHttpUrl().host
-        require(host == "spotify.com" || host.endsWith(".spotify.com")) { "not a Spotify host: $host" }
+    suspend fun send(
+        method: String,
+        url: String,
+        body: String? = null,
+        contentType: String = JSON_TYPE,
+        accept: String = "application/json",
+        cancellable: Boolean = method == "GET",
+    ): Pair<Int, String> {
+        // The account's token only ever goes to Spotify itself over HTTPS.
+        requireSpotifyHttps(url)
         val (w, c) = tokens()
         val builder = Request.Builder().url(url)
             .header("authorization", "Bearer ${w.access}")
@@ -231,22 +289,34 @@ class SpotifyHttp(
         // the coroutine's cancellation, and a caller's 3 s timeout then lasted the client's 10 s
         // (log seen: an extension asked for a skipped-to song 10 s late, behind its ISRC lookup).
         // Writes still run to their end: a caller gone must not leave one half sent.
-        val result = if (method == "GET") call.executeCancellable() else withContext(Dispatchers.IO) { call.execute().use { it.code to it.body.string() } }
-        if (result.first == 401) lock.withLock { web = null; runCatching { tokenStore?.save(storedKey(), "") } }
+        val result = if (cancellable) call.executeCancellable() else withContext(Dispatchers.IO) { call.execute().use { it.code to it.body.string() } }
+        if (result.first == 401) lock.withLock {
+            web = null
+            storedWebCache = null
+            storedWebDevice = deviceId
+            val key = storedKey()
+            withContext(Dispatchers.IO) { runCatching { tokenStore?.save(key, "") } }
+        }
         return result
     }
 
-    /** Runs the call on the IO pool; the coroutine cancelled, the call is cancelled too (it then fails at once). */
-    private suspend fun okhttp3.Call.executeCancellable(): Pair<Int, String> = coroutineScope {
-        val call = this@executeCancellable
-        val done = java.util.concurrent.atomic.AtomicBoolean(false)
-        val watch = launch(start = CoroutineStart.UNDISPATCHED) { try { awaitCancellation() } finally { if (!done.get()) call.cancel() } }
-        try {
-            withContext(Dispatchers.IO) { call.execute().use { it.code to it.body.string() } }
-        } finally {
-            done.set(true)
-            watch.cancel()
-        }
+    /** Runs the call asynchronously via OkHttp enqueue; when the coroutine is cancelled, the call is cancelled at once. */
+    private suspend fun okhttp3.Call.executeCancellable(): Pair<Int, String> = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { cancel() }
+        enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                try {
+                    val result = response.use { it.code to it.body.string() }
+                    if (cont.isActive) cont.resume(result)
+                } catch (e: Throwable) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+            }
+        })
     }
 
     /** What [sendRaw] got back: the status, lower-case header names (values joined by ", "), the body text. */
@@ -296,8 +366,7 @@ class SpotifyHttp(
      * credentials and headers as in [send], bytes in and out. Returns the status and the body bytes.
      */
     suspend fun sendProto(method: String, url: String, body: ByteArray?): Pair<Int, ByteArray> {
-        val host = url.toHttpUrl().host
-        require(host == "spotify.com" || host.endsWith(".spotify.com")) { "not a Spotify host: $host" }
+        requireSpotifyHttps(url)
         val (w, c) = tokens()
         val request = Request.Builder().url(url)
             .header("authorization", "Bearer ${w.access}")
@@ -335,16 +404,18 @@ class SpotifyHttp(
         w to c
     }
 
-    private fun storedClientToken(): ClientToken? = runCatching {
-        val o = Bridge.json.parseToJsonElement(tokenStore?.load(deviceId) ?: return null).jsonObject
-        ClientToken(o["token"]!!.jsonPrimitive.content, o["expiresAtMs"]!!.jsonPrimitive.long, o["clientId"]!!.jsonPrimitive.content)
-    }.getOrNull()
-
-    private fun keepClientToken(t: ClientToken) {
-        val store = tokenStore ?: return
+    private suspend fun storedClientToken(): ClientToken? = withContext(Dispatchers.IO) {
         runCatching {
-            store.save(deviceId, buildJsonObject { put("token", t.value); put("expiresAtMs", t.expiresAtMs); put("clientId", t.clientId) }.toString())
-        }
+            val o = Bridge.json.parseToJsonElement(tokenStore?.load(deviceId) ?: return@withContext null).jsonObject
+            ClientToken(o["token"]!!.jsonPrimitive.content, o["expiresAtMs"]!!.jsonPrimitive.long, o["clientId"]!!.jsonPrimitive.content)
+        }.getOrNull()
+    }
+
+    private suspend fun keepClientToken(t: ClientToken) {
+        val store = tokenStore ?: return
+        val id = deviceId
+        val payload = buildJsonObject { put("token", t.value); put("expiresAtMs", t.expiresAtMs); put("clientId", t.clientId) }.toString()
+        withContext(Dispatchers.IO) { runCatching { store.save(id, payload) } }
     }
 
     private suspend fun mintClientToken(w: WebToken): ClientToken {
@@ -387,6 +458,15 @@ class SpotifyHttp(
             "authorization", "client-token", "cookie", "host", "content-length", "connection", "transfer-encoding",
             "x-requested-with", "origin", "referer", "app-platform", "spotify-app-version",
         )
+
+        /** Enforces HTTPS on `spotify.com` or `*.spotify.com` before attaching account credentials. */
+        internal fun requireSpotifyHttps(url: String) {
+            val parsed = url.toHttpUrl()
+            val host = parsed.host.lowercase()
+            require(parsed.scheme == "https" && (host == "spotify.com" || host.endsWith(".spotify.com"))) {
+                "not a Spotify HTTPS host: $host"
+            }
+        }
 
         /** [RawTarget] for https on `spotify.com` / `*.spotify.com` / `spotifycdn.com` / `*.spotifycdn.com`; null for anything else. */
         fun rawTarget(scheme: String, host: String): RawTarget? {
@@ -449,7 +529,7 @@ class HttpGql(private val http: SpotifyHttp, private val source: OpsSource, priv
         }
         val mutation = isMutation(name)
         val (code, text) = try {
-            http.send("POST", "https://api-partner.spotify.com/pathfinder/v2/query", body.toString())
+            http.send("POST", "https://api-partner.spotify.com/pathfinder/v2/query", body.toString(), cancellable = !mutation)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: java.io.IOException) {

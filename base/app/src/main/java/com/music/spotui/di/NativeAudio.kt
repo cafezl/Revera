@@ -638,7 +638,13 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         val spotify = MyspotiRuntime.spotify
         val config = NativeTokens.config(spotify.http)
         stage("configuration")
-        val chromium = ChromiumHttp(context).also { http = it }
+        val existingHttp = http
+        val chromium = if (existingHttp != null && !existingHttp.status.startsWith("unavailable")) {
+            existingHttp
+        } else {
+            existingHttp?.close()
+            ChromiumHttp(context).also { http = it }
+        }
         val logged = LoggedHttp(chromium)
         // The native account renderer can be built before LocalPlayer has ever been used.
         withContext(Dispatchers.Main.immediate) { com.music.spotui.data.preferences.EqualizerPref.initialize() }

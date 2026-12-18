@@ -282,23 +282,65 @@ sealed interface InstallPlan {
 
 /**
  * A small JSON map in a file (key → JSON text): an extension's `myspoti.storage`, and its
- * settings. Kept in memory, written through on every change.
+ * settings. Kept in memory; writes are coalesced on a background writer and flushed on close or
+ * before another instance reads the same file.
  */
-class FileStore(private val file: File) : Storage {
+class FileStore(private val file: File) : Storage, AutoCloseable {
+    private val key: String by lazy { runCatching { file.canonicalPath }.getOrElse { file.absolutePath } }
     private val values: MutableMap<String, String> by lazy {
+        PENDING[key]?.takeIf { it !== this }?.flush()
         runCatching { RegistryJson.decodeFromString(MAP, file.readText()).toMutableMap() }.getOrElse { LinkedHashMap() }
     }
+    private var dirty = false
+    private var scheduled: java.util.concurrent.ScheduledFuture<*>? = null
+    private val ioLock = Any()
 
     @Synchronized override fun get(key: String): String? = values[key]
-    @Synchronized override fun set(key: String, json: String) { values[key] = json; save() }
-    @Synchronized override fun remove(key: String) { if (values.remove(key) != null) save() }
+    @Synchronized override fun set(key: String, json: String) { values[key] = json; scheduleSave() }
+    @Synchronized override fun remove(key: String) { if (values.remove(key) != null) scheduleSave() }
     @Synchronized override fun size(): Int = values.entries.sumOf { it.key.length + it.value.length }
     @Synchronized fun all(): Map<String, String> = values.toMap()
 
-    private fun save() = writeAtomically(file, RegistryJson.encodeToString(MAP, values))
+    @Synchronized private fun scheduleSave() {
+        dirty = true
+        PENDING[key] = this
+        scheduled?.cancel(false)
+        scheduled = WRITER.schedule({ flush() }, DEBOUNCE_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    /** Writes any pending changes to disk immediately. */
+    fun flush() {
+        synchronized(ioLock) {
+            val snapshot: Map<String, String>
+            synchronized(this) {
+                scheduled?.cancel(false)
+                scheduled = null
+                if (!dirty) return
+                dirty = false
+                snapshot = LinkedHashMap(values)
+            }
+            writeAtomically(file, RegistryJson.encodeToString(MAP, snapshot))
+            synchronized(this) {
+                if (!dirty) PENDING.remove(key, this)
+            }
+        }
+    }
+
+    override fun close() = flush()
 
     companion object {
+        private const val DEBOUNCE_MS = 250L
         private val MAP = MapSerializer(String.serializer(), String.serializer())
+        private val PENDING = java.util.concurrent.ConcurrentHashMap<String, FileStore>()
+        private val WRITER = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "ext-store-io").apply { isDaemon = true }
+        }
+
+        init {
+            runCatching {
+                Runtime.getRuntime().addShutdownHook(Thread { PENDING.values.forEach { runCatching { it.flush() } } })
+            }
+        }
     }
 }
 

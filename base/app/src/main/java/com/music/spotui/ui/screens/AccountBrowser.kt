@@ -4,7 +4,10 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import app.myspoti.host.android.suppressRequestedWithHeader
@@ -35,11 +38,25 @@ class AccountBrowser : ComponentActivity() {
             host.useProfile(this)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             suppressRequestedWithHeader()
             host.cookies().setAcceptThirdPartyCookies(this, true)
-            webViewClient = WebViewClient()
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    if (!request.isForMainFrame) return false
+                    val uri = request.url ?: return true
+                    if (isAllowedSpotifyUrl(uri.toString())) return false
+                    if (uri.scheme == "https" || uri.scheme == "http") {
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                    }
+                    return true
+                }
+            }
         }
-        val url = intent.getStringExtra(EXTRA_URL) ?: ACCOUNT_URL
+        val rawUrl = intent.getStringExtra(EXTRA_URL)
+        val url = if (isAllowedSpotifyUrl(rawUrl)) rawUrl!! else ACCOUNT_URL
         val language = com.music.spotui.data.AppLanguage.current(this).ifEmpty { null }
             ?.let { java.util.Locale.forLanguageTag(it).language } ?: resources.configuration.locales[0].language
         lifecycleScope.launch {
@@ -95,9 +112,17 @@ class AccountBrowser : ComponentActivity() {
         const val ACCOUNT_URL = "https://www.spotify.com/account/overview/"
         private const val EXTRA_URL = "url"
 
+        internal fun isAllowedSpotifyUrl(url: String?): Boolean {
+            val parsed = url?.toHttpUrlOrNull() ?: return false
+            if (parsed.scheme != "https") return false
+            val host = parsed.host.lowercase()
+            return host == "spotify.com" || host.endsWith(".spotify.com")
+        }
+
         fun open(context: Context, url: String) {
+            val safeUrl = if (isAllowedSpotifyUrl(url)) url else ACCOUNT_URL
             context.startActivity(Intent(context, AccountBrowser::class.java)
-                .putExtra(EXTRA_URL, url)
+                .putExtra(EXTRA_URL, safeUrl)
                 .apply { if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
         }
     }

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import fsp from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,10 +16,11 @@ import {
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY_BYTES = 16384;
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
+const MAX_RATE_LIMIT_BUCKETS = 10_000;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function isValidUserId(userId) {
-  return Boolean(userId) && !userId.includes("/") && !FORBIDDEN_KEYS.has(userId);
+  return Boolean(userId) && !userId.includes("/") && userId !== "." && userId !== ".." && !FORBIDDEN_KEYS.has(userId);
 }
 
 function toNullProtoMap(raw) {
@@ -32,7 +34,7 @@ function toNullProtoMap(raw) {
   return out;
 }
 
-function createRateLimiter(windowMs, maxRequests) {
+function createRateLimiter(windowMs, maxRequests, maxBuckets = MAX_RATE_LIMIT_BUCKETS) {
   const buckets = new Map();
   let lastPrune = Date.now();
   return (key, now = Date.now()) => {
@@ -44,6 +46,16 @@ function createRateLimiter(windowMs, maxRequests) {
     }
     let entry = buckets.get(key);
     if (!entry || now >= entry.resetAt) {
+      if (!entry && buckets.size >= maxBuckets) {
+        for (const [k, v] of buckets) {
+          if (now >= v.resetAt) buckets.delete(k);
+        }
+        while (buckets.size >= maxBuckets) {
+          const oldest = buckets.keys().next().value;
+          if (oldest === undefined) break;
+          buckets.delete(oldest);
+        }
+      }
       entry = { count: 0, resetAt: now + windowMs };
       buckets.set(key, entry);
     }
@@ -55,16 +67,16 @@ function createRateLimiter(windowMs, maxRequests) {
   };
 }
 
-function getClientIp(req) {
+function getClientIp(req, trustedProxyHops = 0) {
   const remote = req.socket?.remoteAddress || "unknown";
-  if (remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1") {
+  const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+  if (isLoopback && trustedProxyHops > 0) {
     const xff = req.headers["x-forwarded-for"];
     if (typeof xff === "string" && xff.trim()) {
-      return xff.split(",")[0].trim();
-    }
-    const realIp = req.headers["x-real-ip"];
-    if (typeof realIp === "string" && realIp.trim()) {
-      return realIp.trim();
+      const parts = xff.split(",").map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0) {
+        return parts[Math.max(0, parts.length - trustedProxyHops)];
+      }
     }
   }
   return remote;
@@ -94,11 +106,11 @@ function loadStore(storePath) {
   }
 }
 
-function saveStore(storePath, store) {
-  fs.mkdirSync(path.dirname(storePath), { recursive: true });
-  const tmp = `${storePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmp, JSON.stringify(store, null, 2), "utf8");
-  fs.renameSync(tmp, storePath);
+async function writeStoreAtomic(storePath, serialized) {
+  await fsp.mkdir(path.dirname(storePath), { recursive: true });
+  const tmp = `${storePath}.tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}`;
+  await fsp.writeFile(tmp, serialized, "utf8");
+  await fsp.rename(tmp, storePath);
 }
 
 function readJsonBody(req) {
@@ -160,6 +172,18 @@ function mergeBadge(user, badge) {
   user.badges = next;
 }
 
+function parseCodeOptions(body) {
+  const badge = normalizeBadge(body.badge || {}, body.badge?.id || "supporter");
+  const perks = body.perks !== false;
+  const maxUsesNum = Number.parseInt(String(body.maxUses ?? 1), 10);
+  const maxUses = Number.isFinite(maxUsesNum) && maxUsesNum > 0 ? maxUsesNum : 1;
+  const hoursNum = body.expiresInHours == null ? null : Number(body.expiresInHours);
+  const expiresAt = hoursNum != null && Number.isFinite(hoursNum) && hoursNum > 0
+    ? Date.now() + Math.round(hoursNum * 3600_000)
+    : null;
+  return { badge, perks, usesLeft: maxUses, maxUses, expiresAt, redeemedBy: [] };
+}
+
 export async function startServer(opts = {}) {
   const envPath = opts.envPath || path.join(HERE, ".env");
   const dataDir = opts.dataDir || path.join(HERE, "data");
@@ -172,24 +196,37 @@ export async function startServer(opts = {}) {
   const port = opts.port ?? cfg.port;
   const store = loadStore(storePath);
   const rl = opts.rateLimit || {};
+  const parsedHops = Number.parseInt(String(opts.trustedProxyHops ?? process.env.BADGE_TRUSTED_PROXY_HOPS ?? "0"), 10);
+  const trustedProxyHops = Number.isFinite(parsedHops) && parsedHops > 0 ? parsedHops : 0;
   const checkPublicLimit = createRateLimiter(rl.windowMs ?? 60_000, rl.publicMax ?? 120);
   const checkRedeemLimit = createRateLimiter(rl.windowMs ?? 60_000, rl.redeemMax ?? 15);
   const checkAdminLimit = createRateLimiter(rl.windowMs ?? 60_000, rl.adminMax ?? 60);
   const checkAdminFailLimit = createRateLimiter(rl.windowMs ?? 60_000, rl.adminFailMax ?? 10);
 
-  fs.mkdirSync(path.dirname(logFile), { recursive: true });
+  let storeWriteQueue = Promise.resolve();
+  const saveStore = () => {
+    const serialized = JSON.stringify(store, null, 2);
+    const job = storeWriteQueue.then(() => writeStoreAtomic(storePath, serialized));
+    storeWriteQueue = job.catch(() => {});
+    return job;
+  };
+
+  await fsp.mkdir(path.dirname(logFile), { recursive: true });
+  let logWriteQueue = Promise.resolve();
   const writeLog = (msg) => {
-    try {
-      try {
-        const st = fs.statSync(logFile);
-        if (st.size >= MAX_LOG_BYTES) {
-          fs.renameSync(logFile, `${logFile}.1`);
+    const line = `${new Date().toISOString()} ${msg}\n`;
+    logWriteQueue = logWriteQueue
+      .then(async () => {
+        try {
+          const st = await fsp.stat(logFile);
+          if (st.size >= MAX_LOG_BYTES) {
+            await fsp.rename(logFile, `${logFile}.1`);
+          }
+        } catch {
         }
-      } catch {
-      }
-      fs.appendFileSync(logFile, `${new Date().toISOString()} ${msg}\n`, "utf8");
-    } catch {
-    }
+        await fsp.appendFile(logFile, line, "utf8");
+      })
+      .catch(() => {});
   };
 
   const signFor = (userId) => {
@@ -216,7 +253,7 @@ export async function startServer(opts = {}) {
       const parsedUrl = new URL(req.url || "/", "http://127.0.0.1");
       const pathname = parsedUrl.pathname;
       const method = req.method || "GET";
-      const clientIp = getClientIp(req);
+      const clientIp = getClientIp(req, trustedProxyHops);
 
       if (method === "GET" && pathname === "/health") {
         sendJson(res, 200, { ok: true, publicKey: cfg.publicKeyB64 });
@@ -285,9 +322,9 @@ export async function startServer(opts = {}) {
           : (store.users[userId] = { perks: false, badges: [] });
         user.perks = Boolean(user.perks || entry.perks);
         if (entry.badge) {
-          user.badges = [normalizeBadge(entry.badge, entry.badge.id || "supporter")];
+          mergeBadge(user, normalizeBadge(entry.badge, entry.badge.id || "supporter"));
         }
-        saveStore(storePath, store);
+        await saveStore();
         writeLog(`redeem user=${userId} code=${code} usesLeft=${entry.usesLeft}`);
         sendJson(res, 200, signFor(userId));
         return;
@@ -332,7 +369,7 @@ export async function startServer(opts = {}) {
           if (body.badge) {
             mergeBadge(user, normalizeBadge(body.badge, body.badge.id || "supporter"));
           }
-          saveStore(storePath, store);
+          await saveStore();
           writeLog(`grant user=${userId} perks=${user.perks} badges=${user.badges.length}`);
           sendJson(res, 200, signFor(userId));
           return;
@@ -354,7 +391,7 @@ export async function startServer(opts = {}) {
               delete store.users[userId];
             }
           }
-          saveStore(storePath, store);
+          await saveStore();
           writeLog(`revoke user=${userId} badgeId=${badgeId || "*"}`);
           sendJson(res, 200, signFor(userId));
           return;
@@ -363,7 +400,7 @@ export async function startServer(opts = {}) {
         if (method === "POST" && pathname === "/api/v1/admin/codes") {
           const body = await readJsonBody(req);
           let code = sanitizeField(body.code || "", 64).toUpperCase().replace(/[^A-Z0-9_-]/g, "");
-          if (code && FORBIDDEN_KEYS.has(code)) {
+          if (code && FORBIDDEN_KEYS.has(code.toLowerCase())) {
             sendJson(res, 400, { error: "invalid_code" });
             return;
           }
@@ -372,25 +409,10 @@ export async function startServer(opts = {}) {
               code = generateCode();
             } while (Object.hasOwn(store.codes, code));
           }
-          const badge = normalizeBadge(body.badge || {}, body.badge?.id || "supporter");
-          const perks = body.perks !== false;
-          const maxUsesNum = Number.parseInt(String(body.maxUses ?? 1), 10);
-          const maxUses = Number.isFinite(maxUsesNum) && maxUsesNum > 0 ? maxUsesNum : 1;
-          const hoursNum = body.expiresInHours == null ? null : Number(body.expiresInHours);
-          const expiresAt = hoursNum != null && Number.isFinite(hoursNum) && hoursNum > 0
-            ? Date.now() + Math.round(hoursNum * 3600_000)
-            : null;
-          const entry = {
-            badge,
-            perks,
-            usesLeft: maxUses,
-            maxUses,
-            expiresAt,
-            redeemedBy: [],
-          };
+          const entry = parseCodeOptions(body);
           store.codes[code] = entry;
-          saveStore(storePath, store);
-          writeLog(`code-create code=${code} maxUses=${maxUses} perks=${perks}`);
+          await saveStore();
+          writeLog(`code-create code=${code} maxUses=${entry.maxUses} perks=${entry.perks}`);
           sendJson(res, 201, { code, ...entry });
           return;
         }
@@ -430,7 +452,10 @@ export async function startServer(opts = {}) {
     config: cfg,
     port: actualPort,
     url: boundUrl,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    close: async () => {
+      await new Promise((resolve) => server.close(() => resolve()));
+      await Promise.allSettled([storeWriteQueue, logWriteQueue]);
+    },
   };
 }
 

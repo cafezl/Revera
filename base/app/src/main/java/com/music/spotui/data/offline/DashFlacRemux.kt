@@ -20,17 +20,28 @@ internal object DashFlacRemux {
     private const val TAG = "DashFlacRemux"
     private val UA get() = OfflineDownloader.DownloadUa
     private const val PARALLEL_SEGMENTS = 3
+    private val INIT_RE = Regex("initialization=\"([^\"]+)\"")
+    private val MEDIA_RE = Regex("media=\"([^\"]+)\"")
+    private val START_NUM_RE = Regex("startNumber=\"(\\d+)\"")
+    private val SEG_RE = Regex("<S\\b[^>]*/?>")
+    private val REPEAT_RE = Regex("\\br=\"(\\d+)\"")
+
+    private data class MpdPlan(val initUrl: String, val mediaTemplate: String, val startNumber: Int, val segmentCount: Int)
+
+    private fun parseMpd(streamUrl: String): MpdPlan? {
+        val mpd = mpdFromUrl(streamUrl) ?: return null
+        val initUrl = htmlUnescape(INIT_RE.find(mpd)?.groupValues?.get(1) ?: return null)
+        val mediaTmpl = htmlUnescape(MEDIA_RE.find(mpd)?.groupValues?.get(1) ?: return null)
+        val startNumber = START_NUM_RE.find(mpd)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        val segCount = segmentCount(mpd)
+        if (segCount <= 0) return null
+        return MpdPlan(initUrl, mediaTmpl, startNumber, segCount)
+    }
 
     /** [streamUrl] is either a `data:application/dash+xml;base64,…` URI or the MPD text itself. */
     fun download(streamUrl: String, outFile: java.io.File, headers: Map<String, String> = emptyMap()): Boolean = runCatching {
-        val mpd = mpdFromUrl(streamUrl) ?: return false
-        val initUrl = htmlUnescape(Regex("initialization=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1) ?: return false)
-        val mediaTmpl = htmlUnescape(Regex("media=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1) ?: return false)
-        val startNumber = Regex("startNumber=\"(\\d+)\"").find(mpd)?.groupValues?.get(1)?.toIntOrNull() ?: 1
-        val segCount = segmentCount(mpd)
-        if (segCount <= 0) return false
-
-        val initBytes = httpBytes(initUrl, headers) ?: return false
+        val plan = parseMpd(streamUrl) ?: return false
+        val initBytes = httpBytes(plan.initUrl, headers) ?: return false
         val streamInfo = flacStreamInfoFromInit(initBytes) ?: return false
 
         java.io.BufferedOutputStream(java.io.FileOutputStream(outFile)).use { out ->
@@ -44,16 +55,16 @@ internal object DashFlacRemux {
             // Three segments in flight at once, written in order.
             val pool = java.util.concurrent.Executors.newFixedThreadPool(PARALLEL_SEGMENTS)
             try {
-                val numbers = (startNumber until startNumber + segCount).toList()
+                val numbers = (plan.startNumber until plan.startNumber + plan.segmentCount).toList()
                 for (batch in numbers.chunked(PARALLEL_SEGMENTS * 2)) {
-                    val parts = batch.map { n -> pool.submit<ByteArray?> { httpBytes(mediaTmpl.replace("\$Number$", n.toString()), headers) } }
+                    val parts = batch.map { n -> pool.submit<ByteArray?> { httpBytes(plan.mediaTemplate.replace("\$Number$", n.toString()), headers) } }
                     for (p in parts) writeMdatPayloads(p.get() ?: return false, out)
                 }
             } finally {
                 pool.shutdownNow()
             }
         }
-        Log.d(TAG, "DASH remuxed to FLAC ($segCount segments)")
+        Log.d(TAG, "DASH remuxed to FLAC (${plan.segmentCount} segments)")
         true
     }.getOrElse { Log.w(TAG, "DASH remux failed: ${it.message}"); runCatching { outFile.delete() }; false }
 
@@ -67,8 +78,8 @@ internal object DashFlacRemux {
     /** Segment count from a SegmentTimeline (`<S d= r=/>`; r is a repeat count). */
     private fun segmentCount(mpd: String): Int {
         var total = 0
-        for (m in Regex("<S\\b[^>]*/?>").findAll(mpd)) {
-            total += 1 + (Regex("\\br=\"(\\d+)\"").find(m.value)?.groupValues?.get(1)?.toIntOrNull() ?: 0)
+        for (m in SEG_RE.findAll(mpd)) {
+            total += 1 + (REPEAT_RE.find(m.value)?.groupValues?.get(1)?.toIntOrNull() ?: 0)
         }
         return total
     }
@@ -99,7 +110,8 @@ internal object DashFlacRemux {
             } else if (size == 0L) {
                 size = (seg.size - i).toLong()
             }
-            if (size < hdr) break
+            val remaining = (seg.size - i).toLong()
+            if (size < hdr || size > remaining) break
             if (seg[i + 4] == 0x6D.toByte() && seg[i + 5] == 0x64.toByte() &&
                 seg[i + 6] == 0x61.toByte() && seg[i + 7] == 0x74.toByte() // "mdat"
             ) {

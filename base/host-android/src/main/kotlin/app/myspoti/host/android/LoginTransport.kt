@@ -16,8 +16,6 @@ import java.net.URI
 import java.util.concurrent.TimeUnit
 
 internal class LoginTransport(private val view: WebView, private val cookieJar: () -> android.webkit.CookieManager) {
-    private val http = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS).callTimeout(25, TimeUnit.SECONDS).followRedirects(false).build()
 
     fun install() {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
@@ -54,7 +52,16 @@ internal class LoginTransport(private val view: WebView, private val cookieJar: 
         cookieJar().getCookie(url)?.let { builder.header("Cookie", it) }
         val request = builder.post(m.optString("body").toRequestBody("application/json".toMediaType())).build()
         if (android.os.Build.VERSION.SDK_INT >= 34) {
-            PlatformStack.fetch(view.context, url, method, request.headers, m.optString("body")) { code, headers, text, _, _ ->
+            PlatformStack.fetch(
+                context = view.context.applicationContext,
+                url = url,
+                method = method,
+                headers = request.headers,
+                sent = m.optString("body"),
+                followRedirects = false,
+                timeoutMs = 25_000L,
+                maxBytes = 512 * 1024,
+            ) { code, headers, text, _, _ ->
                 finish(id, doc, code, text, headers.filter { it.first.equals("set-cookie", true) }.map { it.second })
             }
             return
@@ -81,6 +88,16 @@ internal class LoginTransport(private val view: WebView, private val cookieJar: 
     }
 
     companion object {
+        private val http: OkHttpClient by lazy {
+            MyspotiRuntime.apiHttp.newBuilder()
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .callTimeout(25, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        }
+
         private const val ORIGIN = "https://accounts.spotify.com"
         fun allowed(method: String, url: String): Boolean = runCatching {
             val u = URI(url)

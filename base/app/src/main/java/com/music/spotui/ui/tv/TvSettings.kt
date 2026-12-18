@@ -46,11 +46,15 @@ import androidx.compose.ui.unit.sp
 import app.myspoti.power.EnergySettings
 import app.myspoti.engine.BuildConfig
 import app.myspoti.engine.R
+import app.myspoti.extensions.Action
 import com.music.spotui.data.preferences.AutoplayPref
 import com.music.spotui.data.preferences.ConnectMirrorPref
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SessionActions
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.extensions.ACCOUNT_SOURCE
+import com.music.spotui.extensions.BuiltinAudioSources
+import com.music.spotui.extensions.Extensions
 import kotlinx.coroutines.delay
 
 @Composable
@@ -59,6 +63,13 @@ internal fun TvSettings(onBlackout: () -> Unit) {
     val first = remember { FocusRequester() }
     val energy by EnergySettings.state.collectAsState()
     val sleepEndsAt by SongPlayer.sleepEndsAt
+    val registry by Extensions.registry.collectAsState()
+    val audioLine = remember(
+        registry,
+        com.music.spotui.data.preferences.YtmAudioSourcePref.on,
+        com.music.spotui.data.preferences.AccountProviderPref.id,
+    ) { Extensions.savedSourceLine(Action.AUDIO_SOURCE) }
+    val accountLabel = stringResource(R.string.sources_account)
     LaunchedEffect(Unit) { runCatching { delay(80); first.requestFocus() } }
 
     LazyColumn(
@@ -107,6 +118,35 @@ internal fun TvSettings(onBlackout: () -> Unit) {
                 onClick = { cycleTvSleepTimer(sleepEndsAt) },
             )
         }
+        if (audioLine.size > 1) {
+            item("audio_sources_header") {
+                Text(
+                    stringResource(R.string.settings_sources_tab),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TvSubtle,
+                    modifier = Modifier.padding(top = 10.dp, start = 4.dp),
+                )
+            }
+            audioLine.forEachIndexed { idx, id ->
+                val name = when (id) {
+                    ACCOUNT_SOURCE -> accountLabel
+                    BuiltinAudioSources.YTM -> "YouTube Music"
+                    else -> registry.find(id)?.name ?: id
+                }
+                item("audio_source_$id") {
+                    val actionHint = if (idx > 0) stringResource(R.string.extensions_move_up) else stringResource(R.string.extensions_move_down)
+                    TvSettingsActionRow(
+                        title = "${idx + 1}. $name",
+                        subtitle = actionHint,
+                        value = if (idx == 0) "#1" else "#${idx + 1}",
+                        onClick = {
+                            Extensions.moveSource(Action.AUDIO_SOURCE, id, if (idx > 0) -1 else 1)
+                        },
+                    )
+                }
+            }
+        }
         item("signout") {
             TvSettingsActionRow(
                 title = stringResource(R.string.tv_settings_sign_out),
@@ -145,16 +185,16 @@ internal fun cycleTvSleepTimer(current: Long?) {
 }
 
 @Composable
-private fun TvSettingsToggleRow(
+private fun TvSettingsRowFrame(
     title: String,
     subtitle: String,
-    checked: Boolean,
     modifier: Modifier = Modifier,
-    onToggle: () -> Unit,
+    onClick: () -> Unit,
+    trailing: @Composable (focused: Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "setFocus")
-    val bg by animateColorAsState(if (focused) TvOnSurface else Color(0xFF1A1A1D), tween(150), label = "setBg")
+    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "tvRowFocus")
+    val bg by animateColorAsState(if (focused) TvOnSurface else Color(0xFF1A1A1D), tween(150), label = "tvRowBg")
     val fg = if (focused) TvInverseOnSurface else Color.White
     val sub = if (focused) TvInverseOnSurface.copy(alpha = 0.72f) else TvSubtle
     Row(
@@ -163,7 +203,7 @@ private fun TvSettingsToggleRow(
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
             .onFocusChanged { focused = it.isFocused }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onToggle)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .padding(horizontal = 22.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -174,6 +214,19 @@ private fun TvSettingsToggleRow(
                 Text(subtitle, fontSize = 13.sp, color = sub)
             }
         }
+        trailing(focused)
+    }
+}
+
+@Composable
+private fun TvSettingsToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+    onToggle: () -> Unit,
+) {
+    TvSettingsRowFrame(title, subtitle, modifier, onClick = onToggle) {
         Spacer(Modifier.width(16.dp))
         Switch(
             checked = checked,
@@ -196,28 +249,7 @@ private fun TvSettingsActionRow(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "actFocus")
-    val bg by animateColorAsState(if (focused) TvOnSurface else Color(0xFF1A1A1D), tween(150), label = "actBg")
-    val fg = if (focused) TvInverseOnSurface else Color.White
-    val sub = if (focused) TvInverseOnSurface.copy(alpha = 0.72f) else TvSubtle
-    Row(
-        modifier.fillMaxWidth()
-            .graphicsLayer { val s = 1f + 0.015f * f; scaleX = s; scaleY = s }
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(horizontal = 22.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = fg)
-            if (subtitle.isNotBlank()) {
-                Spacer(Modifier.height(3.dp))
-                Text(subtitle, fontSize = 13.sp, color = sub)
-            }
-        }
+    TvSettingsRowFrame(title, subtitle, modifier, onClick = onClick) { focused ->
         if (value.isNotBlank()) {
             Spacer(Modifier.width(16.dp))
             Box(

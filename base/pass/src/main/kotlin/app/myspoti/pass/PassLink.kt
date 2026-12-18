@@ -55,7 +55,17 @@ object PassLink {
     internal fun read(input: DataInputStream): ByteArray {
         val n = input.readInt()
         require(n in 1..MAX_FRAME) { "frame of $n bytes" }
-        return ByteArray(n).also(input::readFully)
+        // Read incrementally instead of pre-allocating up to MAX_FRAME from an unauthenticated length prefix.
+        val out = java.io.ByteArrayOutputStream(minOf(n, 64 * 1024))
+        val buf = ByteArray(minOf(n, 64 * 1024))
+        var remaining = n
+        while (remaining > 0) {
+            val got = input.read(buf, 0, minOf(buf.size, remaining))
+            if (got < 0) throw java.io.EOFException("truncated frame")
+            out.write(buf, 0, got)
+            remaining -= got
+        }
+        return out.toByteArray()
     }
 
     private val QUESTION = "q".encodeToByteArray()

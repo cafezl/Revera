@@ -307,7 +307,16 @@ private fun TvTransport(state: ImmersivePlayerState, actions: ImmersivePlayerAct
 @Composable
 private fun TvSeekBar(state: ImmersivePlayerState, actions: ImmersivePlayerActions, modifier: Modifier) {
     var positionMs by remember { mutableLongStateOf(state.positionMs()) }
-    LaunchedEffect(state.positionMs) { while (isActive) withFrameMillis { positionMs = state.positionMs() } }
+    LaunchedEffect(state.positionMs, state.playing, state.title, state.durationMs) {
+        positionMs = state.positionMs()
+        if (!state.playing) return@LaunchedEffect
+        // 4 Hz updates keep the seek bar smooth on Android TV without forcing 60 fps full-bar recomposition.
+        while (isActive) {
+            delay(250)
+            val next = state.positionMs()
+            if (next != positionMs) positionMs = next
+        }
+    }
     val duration = state.durationMs.coerceAtLeast(1L)
     var focused by remember { mutableStateOf(false) }
     val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "seekFocus")

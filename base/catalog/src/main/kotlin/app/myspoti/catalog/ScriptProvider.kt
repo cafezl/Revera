@@ -8,11 +8,18 @@ import app.myspoti.api.ArtistRef
 import app.myspoti.api.Image
 import app.myspoti.api.Page
 import app.myspoti.api.Track
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -84,18 +91,62 @@ class ScriptProvider(
     /** The last run could not reach the service (of whichever script ran it). */
     @Volatile private var networkFailed = false
 
-    /** Not `withContext`: a caller that stops waiting must not wait for a script in the middle of a request. */
-    private suspend fun ask(function: String, what: String, vararg args: JsonElement): JsonElement {
-        return scope.async {
-            val out = try {
-                (if (setAside == null) primary else bundled!!).let { r -> r.run(function, args).also { networkFailed = r.engine.networkFailed } }
-            } catch (e: ScriptFailed) {
-                val other = bundled?.takeIf { setAside == null } ?: throw e
-                if (e.definite) setAside = e.message ?: "failed"
-                other.run(function, args).also { networkFailed = other.engine.networkFailed }
+    private val runningJob = AtomicReference<Job?>(null)
+    private val activeRunner = AtomicReference<Runner?>(null)
+
+    private data class CachedAnswer(val value: JsonObject, val expiresAtMs: Long)
+    private val answerCache = ConcurrentHashMap<String, CachedAnswer>()
+    private val keyLocks = Array(16) { Mutex() }
+
+    private suspend fun cachedObject(cacheKey: String, fetch: suspend () -> JsonObject): JsonObject {
+        val now = System.currentTimeMillis()
+        answerCache[cacheKey]?.takeIf { it.expiresAtMs > now }?.let { return it.value }
+        val lock = keyLocks[(cacheKey.hashCode() and 0x7fffffff) % keyLocks.size]
+        return lock.withLock {
+            val t = System.currentTimeMillis()
+            answerCache[cacheKey]?.takeIf { it.expiresAtMs > t }?.let { return@withLock it.value }
+            fetch().also { obj ->
+                if (answerCache.size >= CACHE_MAX_ENTRIES) {
+                    answerCache.entries.removeIf { it.value.expiresAtMs <= t }
+                    if (answerCache.size >= CACHE_MAX_ENTRIES) answerCache.clear()
+                }
+                answerCache[cacheKey] = CachedAnswer(obj, System.currentTimeMillis() + CACHE_TTL_MS)
             }
-            out ?: if (networkFailed) throw ProviderDown(id, "$what: no answer") else throw NotFound(id, what)
-        }.await()
+        }
+    }
+
+    /** Not `withContext`: a caller that stops waiting cancels both the queued job and any in-flight script/HTTP work. */
+    private suspend fun ask(function: String, what: String, vararg args: JsonElement): JsonElement {
+        val deferred = scope.async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            runningJob.set(self)
+            try {
+                val primaryRunner = if (setAside == null) primary else bundled!!
+                activeRunner.set(primaryRunner)
+                val out = try {
+                    primaryRunner.run(function, args).also { networkFailed = primaryRunner.engine.networkFailed }
+                } catch (e: ScriptFailed) {
+                    coroutineContext.ensureActive()
+                    val other = bundled?.takeIf { setAside == null } ?: throw e
+                    if (e.definite) setAside = e.message ?: "failed"
+                    activeRunner.set(other)
+                    other.run(function, args).also { networkFailed = other.engine.networkFailed }
+                }
+                out ?: if (networkFailed) throw ProviderDown(id, "$what: no answer") else throw NotFound(id, what)
+            } finally {
+                activeRunner.set(null)
+                runningJob.compareAndSet(self, null)
+            }
+        }
+        return try {
+            deferred.await()
+        } catch (e: CancellationException) {
+            if (runningJob.get() === deferred) {
+                activeRunner.get()?.engine?.cancel()
+            }
+            deferred.cancel(e)
+            throw e
+        }
     }
 
     private suspend fun search(query: String, filter: String, limit: Int): List<JsonObject> {
@@ -133,7 +184,9 @@ class ScriptProvider(
     override suspend fun track(id: String): Hit =
         (ask("getTrack", "track $id", JsonPrimitive(id)) as? JsonObject)?.let(::hit) ?: throw NotFound(this.id, "track $id")
 
-    private suspend fun albumAnswer(id: String) = ask("getAlbum", "album $id", JsonPrimitive(id)) as? JsonObject ?: throw NotFound(this.id, "album $id")
+    private suspend fun albumAnswer(id: String): JsonObject = cachedObject("album:$id") {
+        ask("getAlbum", "album $id", JsonPrimitive(id)) as? JsonObject ?: throw NotFound(this.id, "album $id")
+    }
 
     private fun albumInfo(o: JsonObject) = o.obj("album_info") ?: o.obj("album") ?: o
     private fun trackList(o: JsonObject) = o.objects("track_list").ifEmpty { o.objects("tracks") }
@@ -169,7 +222,9 @@ class ScriptProvider(
         return pageOf(all.drop(offset).take(limit), offset, all.size, limit)
     }
 
-    private suspend fun artistAnswer(id: String) = ask("getArtist", "artist $id", JsonPrimitive(id)) as? JsonObject ?: throw NotFound(this.id, "artist $id")
+    private suspend fun artistAnswer(id: String): JsonObject = cachedObject("artist:$id") {
+        ask("getArtist", "artist $id", JsonPrimitive(id)) as? JsonObject ?: throw NotFound(this.id, "artist $id")
+    }
 
     private fun artistInfo(o: JsonObject) = o.obj("artist_info") ?: o.obj("artist") ?: o
 
@@ -247,6 +302,8 @@ class ScriptProvider(
 
     private companion object {
         const val SAME_NAME = 0.9
+        const val CACHE_TTL_MS = 30_000L
+        const val CACHE_MAX_ENTRIES = 32
     }
 }
 

@@ -11,6 +11,9 @@ import org.chromium.net.UrlResponseInfo
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Cronet from Google Play services: the Chromium network stack for a refused relayed command
@@ -36,6 +39,10 @@ internal object CronetStack {
     val available: Boolean get() = engine != null
 
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "relay-cronet").apply { isDaemon = true } }
+    private val scheduler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "relay-cronet-timeout").apply { isDaemon = true } }
+
+    private const val DEFAULT_TIMEOUT_MS = 20_000L
+    private const val DEFAULT_MAX_BYTES = 8 * 1024 * 1024
 
     /** Installs the Play services provider in the background; [available] once it is there. */
     fun prepare(context: Context) {
@@ -70,18 +77,54 @@ internal object CronetStack {
         method: String,
         headers: Headers,
         sent: String?,
+        followRedirects: Boolean = true,
+        allowRedirect: ((String) -> Boolean)? = null,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        maxBytes: Int = DEFAULT_MAX_BYTES,
         done: (code: Int, headers: List<Pair<String, String>>, text: String, protocol: String, error: String?) -> Unit,
     ) {
         val cronet = engine ?: return done(0, emptyList(), "", "", "Cronet $status")
         val out = ByteArrayOutputStream()
+        val finished = AtomicBoolean(false)
+        val activeRequest = AtomicReference<UrlRequest?>(null)
+        val timeout = scheduler.schedule({
+            if (finished.compareAndSet(false, true)) {
+                runCatching { activeRequest.get()?.cancel() }
+                done(0, emptyList(), "", "", "timeout")
+            }
+        }, timeoutMs, TimeUnit.MILLISECONDS)
+
+        fun finish(code: Int, responseHeaders: List<Pair<String, String>>, text: String, protocol: String, error: String?) {
+            timeout.cancel(false)
+            if (finished.compareAndSet(false, true)) done(code, responseHeaders, text, protocol, error)
+        }
+
         val callback = object : UrlRequest.Callback() {
-            override fun onRedirectReceived(request: UrlRequest, info: UrlResponseInfo, newLocationUrl: String) = request.followRedirect()
+            override fun onRedirectReceived(request: UrlRequest, info: UrlResponseInfo, newLocationUrl: String) {
+                if (!followRedirects) {
+                    finish(info.httpStatusCode, info.allHeadersAsList.map { it.key to it.value }, "", info.negotiatedProtocol, null)
+                    request.cancel()
+                    return
+                }
+                if (allowRedirect != null && !allowRedirect(newLocationUrl)) {
+                    finish(0, emptyList(), "", "", "redirect blocked")
+                    request.cancel()
+                    return
+                }
+                request.followRedirect()
+            }
 
             override fun onResponseStarted(request: UrlRequest, info: UrlResponseInfo) = request.read(ByteBuffer.allocateDirect(32 * 1024))
 
             override fun onReadCompleted(request: UrlRequest, info: UrlResponseInfo, buffer: ByteBuffer) {
                 buffer.flip()
-                val bytes = ByteArray(buffer.remaining())
+                val n = buffer.remaining()
+                if (out.size() + n > maxBytes) {
+                    finish(0, emptyList(), "", "", "response too large")
+                    request.cancel()
+                    return
+                }
+                val bytes = ByteArray(n)
                 buffer.get(bytes)
                 out.write(bytes)
                 buffer.clear()
@@ -89,12 +132,12 @@ internal object CronetStack {
             }
 
             override fun onSucceeded(request: UrlRequest, info: UrlResponseInfo) =
-                done(info.httpStatusCode, info.allHeadersAsList.map { it.key to it.value }, out.toString(Charsets.UTF_8.name()), info.negotiatedProtocol, null)
+                finish(info.httpStatusCode, info.allHeadersAsList.map { it.key to it.value }, out.toString(Charsets.UTF_8.name()), info.negotiatedProtocol, null)
 
             override fun onFailed(request: UrlRequest, info: UrlResponseInfo?, error: CronetException) =
-                done(0, emptyList(), "", "", error.message ?: "failed")
+                finish(0, emptyList(), "", "", error.message ?: "failed")
 
-            override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) = done(0, emptyList(), "", "", "canceled")
+            override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) = finish(0, emptyList(), "", "", "canceled")
         }
         runCatching {
             val builder = cronet.newUrlRequestBuilder(url, callback, executor).setHttpMethod(method)
@@ -104,7 +147,9 @@ internal object CronetStack {
                 if (headers["Content-Type"] == null) builder.addHeader("Content-Type", "text/plain;charset=UTF-8")
                 builder.setUploadDataProvider(UploadDataProviders.create((sent ?: "").toByteArray()), executor)
             }
-            builder.build().start()
-        }.onFailure { done(0, emptyList(), "", "", it.message ?: "not sent") }
+            val req = builder.build()
+            activeRequest.set(req)
+            if (!finished.get()) req.start()
+        }.onFailure { finish(0, emptyList(), "", "", it.message ?: "not sent") }
     }
 }

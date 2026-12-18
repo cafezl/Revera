@@ -2,6 +2,6 @@
 <paths>
     <!-- Share-as-image cards (ShareCard.kt). -->
     <cache-path name="shared" path="shared/" />
-    <!-- Diagnostic reports write to getExternalFilesDir. -->
-    <external-files-path name="diagnostics" path="." />
+    <!-- Diagnostic reports write to getExternalFilesDir/diagnostics. -->
+    <external-files-path name="diagnostics" path="diagnostics/" />
 </paths>

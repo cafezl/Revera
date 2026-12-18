@@ -61,9 +61,15 @@ object PassAndroid {
         }.filterValues { it.isNotEmpty() }
         val root = extensionsDir(c)
         val b64 = Base64.getEncoder()
-        val files = root.walkTopDown().filter { it.isFile && !it.relativeTo(root).path.startsWith("cache") && it.name != "log.txt" }
-            .associate { it.relativeTo(root).path to b64.encodeToString(it.readBytes()) }
         val extensions = extensions(c)
+        val packedIds = extensions.map { it.id }.toSet()
+        val files = root.walkTopDown().filter { f ->
+            if (!f.isFile) return@filter false
+            val rel = f.relativeTo(root).path.replace('\\', '/')
+            if (rel.startsWith("cache/") || rel == "cache" || rel == "github_token" || f.name == "log.txt") return@filter false
+            if (f.name == "package.zip" && rel.substringBefore('/') in packedIds) return@filter false
+            true
+        }.associate { it.relativeTo(root).path to b64.encodeToString(it.readBytes()) }
         val cookies = onMain {
             MyspotiRuntime.host.cookies().getCookie(SPOTIFY).orEmpty().split(';').mapNotNull { part ->
                 val name = part.substringBefore('=').trim()
@@ -112,18 +118,38 @@ object PassAndroid {
             }
             e.commit()
         }
-        if (p.extensionFiles.isNotEmpty()) {
+        if (p.extensionFiles.isNotEmpty() || p.extensions.isNotEmpty()) {
             val root = extensionsDir(c)
             val fresh = File(c.filesDir, "extensions.passing").apply { deleteRecursively(); mkdirs() }
+            val freshRoot = fresh.canonicalPath + File.separator
             val d = Base64.getDecoder()
             for ((path, data) in p.extensionFiles) {
+                val rel = path.replace('\\', '/')
+                if (rel == "github_token") continue
                 val f = File(fresh, path)
                 // Only inside the folder: a path that climbs out of it is not written.
-                if (!f.canonicalPath.startsWith(fresh.canonicalPath + File.separator)) continue
+                if (!f.canonicalPath.startsWith(freshRoot)) continue
                 f.parentFile?.mkdirs(); f.writeBytes(d.decode(data))
             }
-            root.deleteRecursively()
-            fresh.renameTo(root)
+            // Restore deduplicated package.zip entries from p.extensions when not already in extensionFiles.
+            for (ext in p.extensions) {
+                if (ext.id.isBlank() || ext.packageZip.isBlank()) continue
+                val f = File(fresh, "${ext.id}/package.zip")
+                if (!f.canonicalPath.startsWith(freshRoot) || f.isFile) continue
+                f.parentFile?.mkdirs(); f.writeBytes(d.decode(ext.packageZip))
+            }
+            val backup = File(c.filesDir, "extensions.backup").apply { deleteRecursively() }
+            val hadOld = root.exists()
+            if (hadOld && !root.renameTo(backup)) {
+                fresh.deleteRecursively()
+                return false
+            }
+            if (!fresh.renameTo(root)) {
+                if (hadOld) backup.renameTo(root)
+                fresh.deleteRecursively()
+                return false
+            }
+            backup.deleteRecursively()
         }
         if (p.cookies.isNotEmpty()) {
             val done = java.util.concurrent.CountDownLatch(1)

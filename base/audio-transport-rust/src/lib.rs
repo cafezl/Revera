@@ -1,11 +1,19 @@
-use jni::objects::{JClass, JString};
-use jni::sys::jbyteArray;
+pub mod dash_flac;
+pub mod dsp;
+pub mod safe_net;
+
+use jni::objects::{JByteArray, JClass, JFloatArray, JString};
+use jni::sys::{jbyteArray, jdouble, jdoubleArray, jfloatArray, jint};
 use jni::JNIEnv;
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RANGE};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::sync::OnceLock;
 use std::time::Duration;
+
+const MAX_RANGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FULL_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 fn response_bytes(status: u16, bytes: Vec<u8>, start: u64, end: u64) -> Result<Vec<u8>, String> {
     let count = end.checked_sub(start).and_then(|n| n.checked_add(1))
@@ -25,11 +33,25 @@ fn response_bytes(status: u16, bytes: Vec<u8>, start: u64, end: u64) -> Result<V
 static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
 
 fn fetch(url: &str, headers: &str, start: u64, end: u64) -> Result<Vec<u8>, String> {
+    let count = end.checked_sub(start).and_then(|n| n.checked_add(1))
+        .and_then(|n| usize::try_from(n).ok()).ok_or("invalid audio range")?;
+    if count > MAX_RANGE_BYTES {
+        return Err("audio range too large".into());
+    }
     let client = CLIENT.get_or_init(|| Client::builder()
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(6))
+        .connect_timeout(Duration::from_millis(2500))
+        .timeout(Duration::from_millis(3800))
         .pool_idle_timeout(Duration::from_secs(15))
         .tcp_nodelay(true)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.url().scheme() != "https" {
+                attempt.error("audio CDN redirect must use HTTPS")
+            } else if attempt.previous().len() >= 10 {
+                attempt.error("too many audio CDN redirects")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)?;
     let parsed = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
     if parsed.scheme() != "https" { return Err("audio CDN must use HTTPS".into()); }
@@ -41,7 +63,20 @@ fn fetch(url: &str, headers: &str, start: u64, end: u64) -> Result<Vec<u8>, Stri
     h.insert(RANGE, HeaderValue::from_str(&format!("bytes={start}-{end}")).map_err(|e| e.to_string())?);
     let response = client.get(parsed).headers(h).send().map_err(|e| format!("CDN transport: {}", e.without_url()))?;
     let status = response.status().as_u16();
-    let bytes = response.bytes().map_err(|e| e.without_url().to_string())?.to_vec();
+    let max_read = match status {
+        206 => (count as u64).checked_add(1).ok_or("range overflow")?,
+        200 => {
+            let needed = end.checked_add(1).ok_or("range overflow")?;
+            if needed > MAX_FULL_RESPONSE_BYTES {
+                return Err("full CDN response exceeds limit".into());
+            }
+            needed
+        }
+        _ => return Err(format!("CDN HTTP {status}")),
+    };
+    let cap = if status == 206 { count } else { (max_read as usize).min(262_144) };
+    let mut bytes = Vec::with_capacity(cap);
+    response.take(max_read).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     response_bytes(status, bytes, start, end)
 }
 
@@ -65,6 +100,130 @@ pub extern "system" fn Java_app_myspoti_engine_android_RustAudioTransport_fetchN
             std::ptr::null_mut()
         }
     }
+}
+
+fn read_f32_array(env: &JNIEnv, arr: &JFloatArray, max_len: Option<usize>) -> Option<Vec<f32>> {
+    let raw_len = env.get_array_length(arr).ok()?;
+    if raw_len < 0 {
+        return None;
+    }
+    let len = match max_len {
+        Some(limit) => (raw_len as usize).min(limit),
+        None => raw_len as usize,
+    };
+    let mut buf = vec![0.0f32; len];
+    if len > 0 {
+        env.get_float_array_region(arr, 0, &mut buf).ok()?;
+    }
+    Some(buf)
+}
+
+fn to_jbyte_array(env: &JNIEnv, bytes: &[u8]) -> jbyteArray {
+    match env.byte_array_from_slice(bytes) {
+        Ok(array) => array.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_music_spotui_video_AudioAlign_featuresNative(
+    env: JNIEnv,
+    _class: JClass,
+    samples: JFloatArray,
+) -> jdoubleArray {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(pcm) = read_f32_array(&env, &samples, None) else {
+            return std::ptr::null_mut();
+        };
+        let flat = dsp::audio_align_features(&pcm);
+        let Ok(out) = env.new_double_array(flat.len() as i32) else {
+            return std::ptr::null_mut();
+        };
+        if !flat.is_empty() && env.set_double_array_region(&out, 0, &flat).is_err() {
+            return std::ptr::null_mut();
+        }
+        out.into_raw()
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_myspoti_automix_RustDsp_onsetFeaturesNative(
+    env: JNIEnv,
+    _class: JClass,
+    mid: JFloatArray,
+    length: jint,
+    bass_low_hz: jdouble,
+    bass_high_hz: jdouble,
+) -> jfloatArray {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let limit = length.max(0) as usize;
+        let Some(pcm) = read_f32_array(&env, &mid, Some(limit)) else {
+            return std::ptr::null_mut();
+        };
+        let packed = dsp::automix_onset_features(&pcm, pcm.len(), bass_low_hz, bass_high_hz);
+        let Ok(out) = env.new_float_array(packed.len() as i32) else {
+            return std::ptr::null_mut();
+        };
+        if !packed.is_empty() && env.set_float_array_region(&out, 0, &packed).is_err() {
+            return std::ptr::null_mut();
+        }
+        out.into_raw()
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_music_spotui_data_offline_DashFlacRemux_extractStreamInfoNative(
+    env: JNIEnv,
+    _class: JClass,
+    init: JByteArray,
+) -> jbyteArray {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(bytes) = env.convert_byte_array(init) else {
+            return std::ptr::null_mut();
+        };
+        match dash_flac::extract_stream_info(&bytes) {
+            Some(info) => to_jbyte_array(&env, &info),
+            None => std::ptr::null_mut(),
+        }
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_music_spotui_data_offline_DashFlacRemux_extractMdatNative(
+    env: JNIEnv,
+    _class: JClass,
+    seg: JByteArray,
+) -> jbyteArray {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(bytes) = env.convert_byte_array(seg) else {
+            return std::ptr::null_mut();
+        };
+        let payload = dash_flac::extract_mdat_payloads(&bytes);
+        to_jbyte_array(&env, &payload)
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_myspoti_extensions_SafeNet_isPrivateAddressNative(
+    env: JNIEnv,
+    _class: JClass,
+    addr: JByteArray,
+) -> jint {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(bytes) = env.convert_byte_array(addr) else {
+            return -1;
+        };
+        match safe_net::is_private_address(&bytes) {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => -1,
+        }
+    }))
+    .unwrap_or(-1)
 }
 
 #[cfg(test)]

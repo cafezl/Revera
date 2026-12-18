@@ -36,8 +36,23 @@ object ListenHistory {
     }
 
     const val MIN_PLAYED_MS = 30_000L
+    private const val MAX_RETAINED_LISTENS = 25_000
+    private val SAFE_KEY = Regex("^[A-Za-z0-9_-]{1,128}$")
     private var file: File? = null
     private val lock = Any()
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "ListenHistory-IO").apply { isDaemon = true }
+    }
+
+    private fun safeKey(key: String): String {
+        if (SAFE_KEY.matches(key)) return key
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun drainIo() {
+        runCatching { ioExecutor.submit {}.get() }
+    }
 
     fun init(context: Context) {
         file = File(context.filesDir, "listen_history.jsonl")
@@ -52,32 +67,52 @@ object ListenHistory {
             .put("artists", org.json.JSONArray(listen.artists))
             .toString()
         synchronized(lock) {
-            f.appendText(line + "\n")
-            loaded?.let { loaded = it + listen }
+            loaded?.let { list ->
+                list.add(listen)
+                if (list.size > MAX_RETAINED_LISTENS) list.removeAt(0)
+            }
+            ioExecutor.execute {
+                runCatching { f.appendText(line + "\n") }
+            }
         }
     }
 
     /** The history as last read, kept while the file only grows by [record]: not read again for every screen. */
-    private var loaded: List<Listen>? = null
+    private var loaded: MutableList<Listen>? = null
 
-    fun all(): List<Listen> = synchronized(lock) {
-        loaded?.let { return it }
-        val f = file?.takeIf { it.exists() } ?: return emptyList()
-        val list = f.readLines().mapNotNull { line ->
+    fun all(): List<Listen> {
+        return synchronized(lock) {
+            loaded?.let { return@synchronized it.toList() }
+            drainIo()
+            val f = file?.takeIf { it.exists() } ?: return@synchronized emptyList()
+            val list = ArrayList<Listen>()
             runCatching {
-                val o = JSONObject(line)
-                val artist = o.optString("artist")
-                val artists = o.optJSONArray("artists")?.let { a -> List(a.length()) { a.getString(it) } }?.filter { it.isNotBlank() }
-                Listen(o.getLong("at"), o.getString("key"), o.getString("title"), artist, o.optString("album"),
-                    o.optString("cover"), o.getLong("ms"), Source.valueOf(o.optString("src", "SPOTIFY")),
-                    artists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()))
-            }.getOrNull()
+                f.useLines { lines ->
+                    for (line in lines) {
+                        val item = runCatching {
+                            val o = JSONObject(line)
+                            val artist = o.optString("artist")
+                            val artists = o.optJSONArray("artists")?.let { a -> List(a.length()) { a.getString(it) } }?.filter { it.isNotBlank() }
+                            Listen(o.getLong("at"), o.getString("key"), o.getString("title"), artist, o.optString("album"),
+                                o.optString("cover"), o.getLong("ms"), Source.valueOf(o.optString("src", "SPOTIFY")),
+                                artists?.ifEmpty { null } ?: listOf(artist.substringBefore(",").trim()))
+                        }.getOrNull() ?: continue
+                        list.add(item)
+                    }
+                }
+            }
+            if (list.size > MAX_RETAINED_LISTENS) {
+                val trimCount = list.size - MAX_RETAINED_LISTENS
+                list.subList(0, trimCount).clear()
+            }
+            loaded = list
+            list.toList()
         }
-        loaded = list
-        list
     }
 
-    fun clear() = synchronized(lock) { loaded = null; file?.delete(); owner()?.delete() }
+    fun clear() {
+        synchronized(lock) { drainIo(); loaded = null; file?.delete(); owner()?.delete() }
+    }
 
     /*
      * The history belongs to the account it was heard on, as the downloads do (OfflineAccounts): on an
@@ -85,41 +120,53 @@ object ListenHistory {
      * next account's comes back. A history from before has no owner and goes to the first account read.
      */
     private fun owner(): File? = file?.let { File(it.parentFile, "listen_history.owner") }
-    private fun parked(key: String): File? = file?.let { File(it.parentFile, "listen-history/$key.jsonl") }
+    private fun parked(key: String): File? = file?.let { File(it.parentFile, "listen-history/${safeKey(key)}.jsonl") }
     private fun ownerKey(): String? = owner()?.takeIf { it.isFile }?.let { runCatching { it.readText().trim() }.getOrNull() }?.ifBlank { null }
 
     /** [from] is put after what [to] already holds (a copy left by an earlier move that went wrong), then removed. */
     private fun moveInto(from: File, to: File) {
         to.parentFile?.mkdirs()
         if (!to.exists() && from.renameTo(to)) return
-        to.appendText(from.readText())
+        from.inputStream().use { input ->
+            java.io.FileOutputStream(to, true).use { output ->
+                input.copyTo(output)
+            }
+        }
         from.delete()
     }
 
     /** Leaving the account [key] (its stamp wins): its history goes aside, the next account starts with none. */
-    fun park(key: String?) = synchronized(lock) {
-        val f = file ?: return@synchronized
-        val owner = ownerKey() ?: key ?: "unclaimed-${System.currentTimeMillis()}"
-        runCatching { if (f.exists()) moveInto(f, parked(owner)!!) }
-        owner()?.delete()
-        loaded = null
+    fun park(key: String?) {
+        synchronized(lock) {
+            drainIo()
+            val f = file ?: return@synchronized
+            val owner = ownerKey() ?: key ?: "unclaimed-${System.currentTimeMillis()}"
+            runCatching { if (f.exists()) moveInto(f, parked(owner)!!) }
+            owner()?.delete()
+            loaded = null
+        }
     }
 
     /** The account [key] is signed in: its own history is the one shown; one with no owner yet becomes its own. */
-    fun claim(key: String) = synchronized(lock) {
-        val f = file ?: return@synchronized
-        val owner = ownerKey()
-        if (owner == key) return@synchronized
-        runCatching {
-            if (owner != null && f.exists()) moveInto(f, parked(owner)!!)
-            parked(key)?.takeIf { it.exists() }?.let { moveInto(it, f) }
-            owner()?.writeText(key)
+    fun claim(key: String) {
+        synchronized(lock) {
+            drainIo()
+            val f = file ?: return@synchronized
+            val owner = ownerKey()
+            if (owner == key) return@synchronized
+            runCatching {
+                if (owner != null && f.exists()) moveInto(f, parked(owner)!!)
+                parked(key)?.takeIf { it.exists() }?.let { moveInto(it, f) }
+                owner()?.writeText(key)
+            }
+            loaded = null
         }
-        loaded = null
     }
 
     /** The account [key] is removed from the phone: its history put aside goes with it. */
-    fun forget(key: String) = synchronized(lock) { parked(key)?.delete(); Unit }
+    fun forget(key: String) {
+        synchronized(lock) { drainIo(); parked(key)?.delete(); Unit }
+    }
 
     data class Ranked(val name: String, val subtitle: String, val cover: String, val count: Int, val minutes: Long)
 

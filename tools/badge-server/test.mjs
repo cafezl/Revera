@@ -267,4 +267,24 @@ test("badge server rejects bad payloads, oversized bodies, all forbidden keys an
     body: JSON.stringify({ userId: "other_user", code }),
   });
   assert.equal(otherUser.status, 409);
+
+  // Redeeming a second code merges the new badge instead of overwriting existing ones.
+  const secondCodeRes = await fetch(`${handle.url}/api/v1/admin/codes`, {
+    method: "POST",
+    headers: adminHeaders,
+    body: JSON.stringify({
+      badge: { id: "founder", label: "Founder", color: "#FFB020" },
+      perks: true,
+      maxUses: 1,
+    }),
+  });
+  const secondCode = (await secondCodeRes.json()).code;
+  const mergedRes = await fetch(`${handle.url}/api/v1/badges/redeem`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ userId: "same_user", code: secondCode }),
+  });
+  assert.equal(mergedRes.status, 200);
+  const merged = await mergedRes.json();
+  assert.deepEqual(merged.badges.map((b) => b.id).sort(), ["founder", "supporter"]);
 });

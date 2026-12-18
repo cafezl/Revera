@@ -118,6 +118,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Hardware volume keys adjust media volume instead of ringtone while the app is open (including while casting).
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         // Edge to edge on every Android version (15+ enforces it, 14 and older do not): the pages draw
         // under the status bar and handle its inset, otherwise a band of the window's colour sits
         // above their gradient on 14 and older.

@@ -56,8 +56,14 @@ object Zeroconf {
     /** The ZeroConf version announced to the device (the one reported working with accesstoken devices). */
     const val VERSION = "2.7.1"
 
-    /** The `CPath` of the service's TXT record as a path ("" and "/" both mean the root). */
-    fun path(cpath: String?): String = "/" + (cpath ?: "").trim().trimStart('/')
+    private val SAFE_CPATH = Regex("^[A-Za-z0-9/._-]*$")
+
+    /** The `CPath` of the service's TXT record as a path ("" and "/" both mean the root). Rejects control chars, whitespace, query/fragment. */
+    fun path(cpath: String?): String {
+        val clean = (cpath ?: "").trim().trimStart('/')
+        require(SAFE_CPATH.matches(clean)) { "unsafe CPath" }
+        return "/$clean"
+    }
 
     fun infoRequest(host: String, port: Int, cpath: String?): ByteArray =
         "GET ${path(cpath)}?action=getInfo&version=$VERSION HTTP/1.1\r\nHost: $host:$port\r\nAccept: */*\r\nConnection: close\r\n\r\n"

@@ -83,6 +83,8 @@ object RemoteAdMute {
     @Volatile private var started = false
     /** The device muted for the break on now. */
     @Volatile private var muted: Muted? = null
+    /** The device currently having its volume restored after a break. */
+    @Volatile private var restoring: Muted? = null
     /** A device muted for a break it left before the end: its level waits for it. */
     @Volatile private var owed: Muted? = null
     private val setAside = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -127,8 +129,9 @@ object RemoteAdMute {
      * over it. True when that device was muted here (the level must then be sent even if unchanged).
      */
     fun userSetVolume(): Boolean {
-        val m = muted ?: owed?.takeIf { it.deviceId == SongPlayer.activeDevice.value?.id } ?: return false
+        val m = muted ?: restoring ?: owed?.takeIf { it.deviceId == SongPlayer.activeDevice.value?.id } ?: return false
         if (muted === m) muted = null
+        if (restoring === m) restoring = null
         if (owed === m) owed = null
         forget()
         log("volume set by the user during the ad: left to them")
@@ -186,17 +189,39 @@ object RemoteAdMute {
     private suspend fun restore(m: Muted, why: String) = withContext(NonCancellable) {
         if (muted !== m) return@withContext
         muted = null
-        val api = MyspotiRuntime.api
-        runCatching { api.devices.refresh() }
-        val activeId = api.devices.devices.value.firstOrNull { it.active }?.id
-        if (activeId != m.deviceId) {
-            owed = m
-            log("$why: the device no longer plays, its level is put back when it does")
-            return@withContext
+        restoring = m
+        try {
+            val api = MyspotiRuntime.api
+            // Retry briefly: Spotify Connect often lags right as an ad break finishes, which previously
+            // left `owed` set with no further flow emission to trigger a restore (leaving playback silent).
+            val retryDelaysMs = longArrayOf(0L, 1_500L, 3_000L, 5_000L)
+            for (waitMs in retryDelaysMs) {
+                if (waitMs > 0L) delay(waitMs)
+                // Abort if the user manually adjusted volume or a new ad muted the device.
+                if (restoring !== m || muted != null) return@withContext
+                runCatching { api.devices.refresh() }
+                if (restoring !== m || muted != null) return@withContext
+                val activeId = api.devices.devices.value.firstOrNull { it.active }?.id
+                if (activeId != null && activeId != m.deviceId) {
+                    owed = m
+                    log("$why: the device no longer plays, its level is put back when it does")
+                    return@withContext
+                }
+                val sent = runCatching { api.player.setVolume(m.level) }
+                if (sent.isSuccess) {
+                    forget()
+                    log("$why: level put back")
+                    return@withContext
+                }
+                log("$why: level not put back (${sent.exceptionOrNull()?.message?.take(80)}), retrying")
+            }
+            if (restoring === m) {
+                owed = m
+                log("$why: level not put back after retries, tried again later")
+            }
+        } finally {
+            if (restoring === m) restoring = null
         }
-        val sent = runCatching { api.player.setVolume(m.level) }
-        if (sent.isSuccess) { forget(); log("$why: level put back") }
-        else { owed = m; log("$why: level not put back (${sent.exceptionOrNull()?.message?.take(80)}), tried again later") }
     }
 
     private fun remember(m: Muted) = runCatching {

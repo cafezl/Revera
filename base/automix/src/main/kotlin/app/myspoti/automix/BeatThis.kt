@@ -5,9 +5,13 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import java.nio.FloatBuffer
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * Beat This! small0 (CPJKU, MIT code and weights), int8 ONNX, run through ONNX Runtime: beat and
@@ -154,7 +158,7 @@ object MelFrontend {
                 re[i] = mono[from + at] * window[i]; im[i] = 0.0
             }
             fft.transform(re, im)
-            for (k in 0..FFT_N / 2) mag[k] = Math.hypot(re[k], im[k]) / 32
+            for (k in 0..FFT_N / 2) mag[k] = sqrt(re[k] * re[k] + im[k] * im[k]) / 32.0
             val base = idx * MELS
             for (m in 0 until MELS) {
                 var s = 0.0
@@ -174,7 +178,7 @@ object MelFrontend {
                 re[i] = mono[from + at] * window[i]; im[i] = 0.0
             }
             fft.transform(re, im)
-            for (k in 0..FFT_N / 2) mag[k] = Math.hypot(re[k], im[k]) / 32
+            for (k in 0..FFT_N / 2) mag[k] = sqrt(re[k] * re[k] + im[k] * im[k]) / 32.0
             for (m in 0 until MELS) {
                 var s = 0.0
                 for (k in first[m] until last[m]) s += mag[k] * filters[m][k]
@@ -184,17 +188,48 @@ object MelFrontend {
     }
 }
 
-/** Runs [task] for 0 until [count] on up to [threads] threads; the first failure is thrown. */
+private val automixPool: ThreadPoolExecutor by lazy {
+    val size = Runtime.getRuntime().availableProcessors().coerceIn(2, 8)
+    ThreadPoolExecutor(
+        size,
+        size,
+        30L,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(),
+    ) { r -> Thread(r, "automix-worker").apply { isDaemon = true } }.apply {
+        allowCoreThreadTimeOut(true)
+    }
+}
+
+/** Runs [task] for 0 until [count] on up to [threads] pooled threads; the first failure is thrown. */
 internal fun parallel(count: Int, threads: Int, task: (Int) -> Unit) {
     if (threads <= 1 || count <= 1) { for (i in 0 until count) task(i); return }
     val next = java.util.concurrent.atomic.AtomicInteger()
     val error = java.util.concurrent.atomic.AtomicReference<Throwable?>()
-    val workers = List(min(threads, count) - 1) {
-        Thread {
-            while (error.get() == null) { val i = next.getAndIncrement(); if (i >= count) break; try { task(i) } catch (t: Throwable) { error.compareAndSet(null, t) } }
-        }.apply { priority = Thread.currentThread().priority; isDaemon = true; start() }
+    val runLoop = Runnable {
+        while (error.get() == null) {
+            val i = next.getAndIncrement()
+            if (i >= count) break
+            try { task(i) } catch (t: Throwable) { error.compareAndSet(null, t) }
+        }
     }
-    while (error.get() == null) { val i = next.getAndIncrement(); if (i >= count) break; try { task(i) } catch (t: Throwable) { error.compareAndSet(null, t) } }
-    workers.forEach { it.join() }
+    val helpers = min(threads, count) - 1
+    val handles = List(helpers) {
+        val started = java.util.concurrent.atomic.AtomicBoolean(false)
+        val done = java.util.concurrent.CountDownLatch(1)
+        val future = automixPool.submit {
+            if (!started.compareAndSet(false, true)) return@submit
+            try { runLoop.run() } finally { done.countDown() }
+        }
+        Triple(started, done, future)
+    }
+    runLoop.run()
+    for ((started, done, future) in handles) {
+        if (started.compareAndSet(false, true)) {
+            future.cancel(false)
+        } else {
+            done.await()
+        }
+    }
     error.get()?.let { throw it }
 }

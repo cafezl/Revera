@@ -50,6 +50,8 @@ object InviteLinks {
     private val TOKEN = Regex("""[?&]pt=([A-Za-z0-9_-]+)""")
     private val BLEND = Regex("""spotify\.com/(?:intl-[a-z-]+/)?blend/(?:taste-match|invitation)/([A-Za-z0-9]+)""")
     private val SHORT = Regex("""https?://(?:spotify\.link|spoti\.fi)/[^\s"'<>]+""")
+    private val SPOTIFY_ITEM = Regex("""spotify\.com/(?:intl-[a-z-]+/)?(track|album|playlist|artist|show|episode|audiobook)/([A-Za-z0-9]{22})""")
+    private const val MAX_RESOLVE_BODY_BYTES = 256 * 1024
 
     /** The invitation inside [link] (a playlist link carrying `pt`), or null. */
     fun parse(link: String): Invite? {
@@ -73,7 +75,7 @@ object InviteLinks {
             if (invite != null) { pending.value = invite; return@launch }
             BLEND.find(target)?.let { blend.value = BlendLink(it.groupValues[1]); return@launch }
             // Not an invitation: the item the short link leads to is played, as a direct link is.
-            val m = Regex("""spotify\.com/(?:intl-[a-z-]+/)?(track|album|playlist|artist|show|episode|audiobook)/([A-Za-z0-9]{22})""").find(target) ?: return@launch
+            val m = SPOTIFY_ITEM.find(target) ?: return@launch
 
             val kind = m.groupValues[1]
             val uri = "spotify:$kind:${m.groupValues[2]}"
@@ -92,12 +94,22 @@ object InviteLinks {
 
     /** Where a short link leads: its final URL, or the playlist link inside the page it answers with. */
     private suspend fun resolve(link: String): String? = withContext(Dispatchers.IO) {
+        val safeLink = if (link.startsWith("http://", ignoreCase = true)) "https://" + link.substring(7) else link
         runCatching {
-            http.newCall(okhttp3.Request.Builder().url(link).header("user-agent", "Mozilla/5.0").build()).execute().use { r ->
+            http.newCall(okhttp3.Request.Builder().url(safeLink).header("user-agent", "Mozilla/5.0").build()).execute().use { r ->
                 val final = r.request.url.toString()
                 if (PLAYLIST.containsMatchIn(final) && TOKEN.containsMatchIn(final) || BLEND.containsMatchIn(final)) final
                 else {
-                    val body = r.body.string().replace("\\/", "/")
+                    val buf = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8 * 1024)
+                    r.body.byteStream().use { s ->
+                        while (buf.size() < MAX_RESOLVE_BODY_BYTES) {
+                            val n = s.read(chunk, 0, minOf(chunk.size, MAX_RESOLVE_BODY_BYTES - buf.size()))
+                            if (n < 0) break
+                            buf.write(chunk, 0, n)
+                        }
+                    }
+                    val body = buf.toString(Charsets.UTF_8.name()).replace("\\/", "/")
                     PLAYLIST.find(body.replace("&amp;", "&").replace("\\u0026", "&"))?.value?.let { "https://$it" } ?: final
                 }
             }

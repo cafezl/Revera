@@ -117,8 +117,27 @@
 
   let last = '';
   let lastAt = 0;
+  let lastPaused = true;
   let observedPlayer = null;
   let confirmingListening = false;
+  let eventTickTimer = null;
+  let pollTimer = null;
+  const scheduleEventTick = () => {
+    if (eventTickTimer !== null) return;
+    eventTickTimer = setTimeout(() => {
+      eventTickTimer = null;
+      tick(true);
+    }, 0);
+  };
+  const schedulePoll = () => {
+    if (pollTimer !== null) clearTimeout(pollTimer);
+    const delay = audible && !lastPaused ? 1000 : 5000;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      tick(false);
+      schedulePoll();
+    }, delay);
+  };
   // The hidden official page can stop for its "Are you still listening?" dialog.
   // Confirm only that dialog, for our requested song, after an explicit resume.
   // Never turn a user/system pause into a generic auto-resume loop.
@@ -153,9 +172,13 @@
     let s = state();
     if (guard(s)) s = state();
     if (!s) return;
+    const prevActive = audible && !lastPaused;
+    lastPaused = s.paused;
+    const nextActive = audible && !lastPaused;
+    if (prevActive !== nextActive) schedulePoll();
     const key = [s.trackId, s.paused, s.buffering, s.ad, s.ended].join('|');
     const now = Date.now();
-    if (force || key !== last || now - lastAt >= (audible && !s.paused ? 1000 : 5000)) { last = key; lastAt = now; post({ type: 'state', state: s }); }
+    if (force || key !== last || now - lastAt >= (nextActive ? 1000 : 5000)) { last = key; lastAt = now; post({ type: 'state', state: s }); }
   };
 
   const needPlayer = () => { const p = player(); if (!p) throw new Error('no player'); return p; };
@@ -169,6 +192,7 @@
         if (p && typeof p.unMute === 'function') p.unMute();
         document.querySelectorAll('video, audio').forEach(el => { el.muted = false; el.volume = 1; });
       } else document.querySelectorAll('video, audio').forEach(el => { hold(el); el.volume = SILENT; });
+      schedulePoll();
       return audible;
     },
     // Opens the song in the web app (its own navigation: its queue and history hold it, no page
@@ -226,9 +250,8 @@
   ['play', 'playing', 'pause', 'waiting', 'seeked', 'ended', 'emptied', 'loadedmetadata', 'seeking', 'canplay', 'stalled'].forEach((t) =>
     document.addEventListener(t, (e) => {
       if (e.target && (e.target.tagName === 'VIDEO' || e.target.tagName === 'AUDIO')) hold(e.target);
-      tick(true);
-      // Media events can precede the enclosing YouTube player's state update.
-      setTimeout(() => tick(true), 0);
+      // Coalesce rapid/duplicate media events to a single tick after the player updates its state.
+      scheduleEventTick();
     }, true));
-  setInterval(tick, 1000);
+  schedulePoll();
 })();

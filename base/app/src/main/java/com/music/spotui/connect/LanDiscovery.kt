@@ -39,6 +39,9 @@ object LanDiscovery {
     /** Before Android 14 NsdManager resolves one service at a time: the others wait here. */
     private val waiting = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
+    @Volatile private var resolveGen = 0
+    private var resolveTimeout: Runnable? = null
+    private const val RESOLVE_MS = 5_000L
 
     /** Starts looking (each [start] wants one [stop]). Main thread. */
     fun start(context: Context) {
@@ -68,6 +71,10 @@ object LanDiscovery {
         listener?.let { l -> runCatching { nsd?.stopServiceDiscovery(l) } }
         listener = null
         waiting.clear()
+        resolveGen++
+        resolveTimeout?.let(main::removeCallbacks)
+        resolveTimeout = null
+        resolving = false
     }
 
     @Suppress("DEPRECATION")
@@ -76,11 +83,34 @@ object LanDiscovery {
         val info = waiting.removeFirstOrNull() ?: return
         val m = nsd ?: return
         resolving = true
-        val done = { main.post { resolving = false; next() }; Unit }
+        val gen = ++resolveGen
+        val timeout = Runnable {
+            if (resolveGen == gen && resolving) {
+                resolveTimeout = null
+                resolving = false
+                next()
+            }
+        }
+        resolveTimeout = timeout
+        main.postDelayed(timeout, RESOLVE_MS)
+        val done = {
+            main.post {
+                if (resolveGen == gen && resolving) {
+                    resolveTimeout?.let(main::removeCallbacks)
+                    resolveTimeout = null
+                    resolving = false
+                    next()
+                }
+            }
+            Unit
+        }
         runCatching {
             m.resolveService(info, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = done()
-                override fun onServiceResolved(s: NsdServiceInfo) { found(s); done() }
+                override fun onServiceResolved(s: NsdServiceInfo) {
+                    if (resolveGen == gen) found(s)
+                    done()
+                }
             })
         }.onFailure { done() }
     }
@@ -108,6 +138,23 @@ object LanDiscovery {
     suspend fun getInfo(host: InetAddress, port: Int, cpath: String?): ZeroconfInfo? =
         call(host, port, Zeroconf.infoRequest(host.hostAddress.orEmpty(), port, cpath))?.takeIf { it.first == 200 }?.let { Zeroconf.parseInfo(it.second) }
 
+    private class RawBuffer : ByteArrayOutputStream() {
+        fun raw(): ByteArray = buf
+        fun length(): Int = count
+    }
+
+    private val HEADER_END = "\r\n\r\n".toByteArray()
+    private val CHUNK_END = "\r\n0\r\n".toByteArray()
+
+    private fun indexOf(a: ByteArray, length: Int, pattern: ByteArray, from: Int): Int {
+        val last = length - pattern.size
+        outer@ for (i in maxOf(0, from)..last) {
+            for (k in pattern.indices) if (a[i + k] != pattern[k]) continue@outer
+            return i
+        }
+        return -1
+    }
+
     /**
      * One plain HTTP exchange with a device. A socket, not OkHttp: the app does not allow cleartext
      * HTTP (`usesCleartextTraffic=false`), which is right for everything but a speaker's own port.
@@ -118,13 +165,39 @@ object LanDiscovery {
                 s.connect(InetSocketAddress(host, port), timeoutMs)
                 s.soTimeout = timeoutMs
                 s.getOutputStream().apply { write(request); flush() }
-                val out = ByteArrayOutputStream()
+                val out = RawBuffer()
                 val buf = ByteArray(4096)
-                // Read to the end of the answer: its length, or the device closing (a timeout with an answer in hand is not a failure).
-                while (out.size() < MAX_ANSWER && !Zeroconf.complete(out.toByteArray())) {
-                    val n = try { s.getInputStream().read(buf) } catch (_: java.net.SocketTimeoutException) { -1 }
+                var headerEnd = -1
+                var contentLength = -1
+                var chunked = false
+                // Read to the end of the answer incrementally (no O(N^2) toByteArray copies per read).
+                while (out.length() < MAX_ANSWER) {
+                    val prev = out.length()
+                    val n = try { s.getInputStream().read(buf, 0, minOf(buf.size, MAX_ANSWER - prev)) } catch (_: java.net.SocketTimeoutException) { -1 }
                     if (n < 0) break
                     out.write(buf, 0, n)
+                    val raw = out.raw()
+                    val len = out.length()
+                    if (headerEnd < 0) {
+                        headerEnd = indexOf(raw, len, HEADER_END, prev - 3)
+                        if (headerEnd >= 0) {
+                            val head = String(raw, 0, headerEnd, Charsets.ISO_8859_1).split("\r\n")
+                            chunked = head.any { it.startsWith("Transfer-Encoding:", true) && it.contains("chunked", true) }
+                            if (!chunked) {
+                                contentLength = head.firstNotNullOfOrNull { l ->
+                                    l.takeIf { it.startsWith("Content-Length:", true) }?.substringAfter(':')?.trim()?.toIntOrNull()
+                                } ?: -1
+                            }
+                        }
+                    }
+                    if (headerEnd >= 0) {
+                        val bodyStart = headerEnd + 4
+                        if (chunked) {
+                            if (indexOf(raw, len, CHUNK_END, maxOf(headerEnd, prev - 4)) >= 0 || (len >= headerEnd + 7 && raw[bodyStart] == '0'.code.toByte())) break
+                        } else if (contentLength >= 0 && len - bodyStart >= contentLength) {
+                            break
+                        }
+                    }
                 }
                 Zeroconf.parseResponse(out.toByteArray())
             }

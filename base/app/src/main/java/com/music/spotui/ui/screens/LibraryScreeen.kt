@@ -589,7 +589,8 @@ fun SumUpLibraryScreen(
         }
         // ── Artists the user follows on Spotify ──
         if (followedArtists.isNotEmpty()) {
-            item {
+            val uniqueFollowed = followedArtists.distinctBy { it.id.ifBlank { it.name } }
+            item(key = "library:followed_header", contentType = "header") {
                 Text(
                     text = stringResource(R.string.song_dna_search_chip_followed_artists),
                     color = AppText,
@@ -598,7 +599,11 @@ fun SumUpLibraryScreen(
                     modifier = Modifier.padding(20.dp, 16.dp, 20.dp, 4.dp),
                 )
             }
-            items(followedArtists) { artist ->
+            items(
+                items = uniqueFollowed,
+                key = { artist -> "followed:${artist.id.ifBlank { artist.name }}" },
+                contentType = { "followed_artist" },
+            ) { artist ->
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.pressable(0.96f) { navController.navigate(artistRoute(artist.name, artist.id)) }
@@ -822,7 +827,8 @@ fun LibraryGridScreen(
             }
         }
         if (followedArtists.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
+            val uniqueFollowed = followedArtists.distinctBy { it.id.ifBlank { it.name } }
+            item(key = "library:followed_header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
                 Text(
                     text = stringResource(R.string.song_dna_search_chip_followed_artists),
                     color = AppText,
@@ -831,7 +837,11 @@ fun LibraryGridScreen(
                     modifier = Modifier.padding(top = 6.dp),
                 )
             }
-            items(followedArtists) { artist ->
+            items(
+                items = uniqueFollowed,
+                key = { artist -> "followed:${artist.id.ifBlank { artist.name }}" },
+                contentType = { "followed_artist" },
+            ) { artist ->
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.pressable(0.96f) { navController.navigate(artistRoute(artist.name, artist.id)) }
