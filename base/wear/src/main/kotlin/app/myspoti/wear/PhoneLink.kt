@@ -8,6 +8,7 @@ import app.myspoti.engine.AccessToken
 import app.myspoti.engine.ClientToken
 import app.myspoti.engine.EngineConfig
 import app.myspoti.engine.TokenSource
+import app.myspoti.pass.PassInvite
 import app.myspoti.pass.PassLink
 import com.google.android.gms.wearable.Wearable
 import kotlinx.coroutines.Dispatchers
@@ -63,7 +64,7 @@ class PhoneLink(private val context: Context) : TokenSource {
         val port = link.text("port").toIntOrNull() ?: 0
         fun at(host: String, p: Int) = PassLink.ask(host, p, secret, path, body).also { if (it.startsWith("error:")) throw IllegalStateException(it.removePrefix("error:").trim()) }
         val last = link.text("host")
-        runCatching { if (last.isNotBlank() && port > 0) return@withContext at(last, port) }
+        runCatching { if (last.isNotBlank() && PassInvite.isPrivate(last) && port > 0) return@withContext at(last, port) }
         val found = find(link.text("id")) ?: throw IllegalStateException("the phone is not on this network")
         store.putSecret(LINK, JsonObject(link + mapOf("host" to kotlinx.serialization.json.JsonPrimitive(found.first), "port" to kotlinx.serialization.json.JsonPrimitive(found.second.toString()))).toString())
         at(found.first, found.second)
@@ -73,29 +74,47 @@ class PhoneLink(private val context: Context) : TokenSource {
     private suspend fun find(id: String): Pair<String, Int>? {
         if (id.isBlank()) return null
         val nsd = context.getSystemService(NsdManager::class.java) ?: return null
-        return withTimeoutOrNull(FIND_MS) {
-            suspendCancellableCoroutine { cont ->
-                val listener = object : NsdManager.DiscoveryListener {
-                    override fun onServiceFound(info: NsdServiceInfo) {
-                        if (info.serviceName != "Revera-$id" && info.serviceName != "Orpheon-$id") return
-                        @Suppress("DEPRECATION")
-                        nsd.resolveService(info, object : NsdManager.ResolveListener {
-                            override fun onServiceResolved(r: NsdServiceInfo) {
-                                @Suppress("DEPRECATION") val host = r.host?.hostAddress
-                                if (host != null && cont.isActive) cont.resume(host to r.port)
-                            }
-                            override fun onResolveFailed(r: NsdServiceInfo, code: Int) {}
-                        })
-                    }
-                    override fun onDiscoveryStarted(type: String) {}
-                    override fun onDiscoveryStopped(type: String) {}
-                    override fun onServiceLost(info: NsdServiceInfo) {}
-                    override fun onStartDiscoveryFailed(type: String, code: Int) { if (cont.isActive) cont.resume(null) }
-                    override fun onStopDiscoveryFailed(type: String, code: Int) {}
-                }
-                nsd.discoverServices("_revera._tcp", NsdManager.PROTOCOL_DNS_SD, listener)
-                cont.invokeOnCancellation { runCatching { nsd.stopServiceDiscovery(listener) } }
+        val stopped = java.util.concurrent.atomic.AtomicBoolean(false)
+        var activeListener: NsdManager.DiscoveryListener? = null
+        fun stopDiscovery() {
+            if (stopped.compareAndSet(false, true)) {
+                activeListener?.let { runCatching { nsd.stopServiceDiscovery(it) } }
             }
+        }
+        return try {
+            withTimeoutOrNull(FIND_MS) {
+                suspendCancellableCoroutine { cont ->
+                    val listener = object : NsdManager.DiscoveryListener {
+                        override fun onServiceFound(info: NsdServiceInfo) {
+                            if (info.serviceName != "Revera-$id" && info.serviceName != "Orpheon-$id") return
+                            @Suppress("DEPRECATION")
+                            nsd.resolveService(info, object : NsdManager.ResolveListener {
+                                override fun onServiceResolved(r: NsdServiceInfo) {
+                                    @Suppress("DEPRECATION") val host = r.host?.hostAddress
+                                    if (host != null && PassInvite.isPrivate(host) && cont.isActive) {
+                                        stopDiscovery()
+                                        cont.resume(host to r.port)
+                                    }
+                                }
+                                override fun onResolveFailed(r: NsdServiceInfo, code: Int) {}
+                            })
+                        }
+                        override fun onDiscoveryStarted(type: String) {}
+                        override fun onDiscoveryStopped(type: String) {}
+                        override fun onServiceLost(info: NsdServiceInfo) {}
+                        override fun onStartDiscoveryFailed(type: String, code: Int) {
+                            stopDiscovery()
+                            if (cont.isActive) cont.resume(null)
+                        }
+                        override fun onStopDiscoveryFailed(type: String, code: Int) {}
+                    }
+                    activeListener = listener
+                    nsd.discoverServices("_revera._tcp", NsdManager.PROTOCOL_DNS_SD, listener)
+                    cont.invokeOnCancellation { stopDiscovery() }
+                }
+            }
+        } finally {
+            stopDiscovery()
         }
     }
 

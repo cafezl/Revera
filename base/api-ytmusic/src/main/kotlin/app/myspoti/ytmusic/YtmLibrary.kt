@@ -20,26 +20,65 @@ import app.myspoti.api.Track
 import app.myspoti.api.Uri
 import app.myspoti.api.account.AccountLibrary
 import app.myspoti.ytmusic.YtmParse.Item
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
+import java.util.concurrent.ConcurrentHashMap
 
 /** The account's library on YouTube Music, read on the user's session ([api]): Liked music, its playlists, its history. */
 class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20, private val home: YtmHome? = null) : AccountLibrary {
     override val provider: String get() = Ytm.PROVIDER
 
-    /** The songs of a browse page and of its next pages, until [needed] are there (or the list ends). */
+    private class BrowseCursor(
+        val items: ArrayList<Track> = ArrayList(),
+        val entries: HashSet<String> = HashSet(),
+        val tokens: HashSet<String> = HashSet(),
+        var continuation: String? = null,
+        var pages: Int = 0,
+        var mutationVersion: Long = 0L,
+        var updatedAtMs: Long = 0L,
+    )
+
+    private val cursors = ConcurrentHashMap<String, BrowseCursor>()
+    private val cursorLocks = ConcurrentHashMap<String, Mutex>()
+
+    /** Clears cached pagination state for [browseId], or all browse lists when null. */
+    fun invalidate(browseId: String? = null) {
+        if (browseId == null) cursors.clear() else cursors.remove(browseId)
+    }
+
+    /** The songs of a browse page and of its next pages, until [needed] are there (or the list ends), resuming from cached cursors. */
     private suspend fun songs(browseId: String, needed: Int): Pair<List<Track>, Boolean> {
-        val out = ArrayList<Track>()
-        var answer: JsonObject = api.browse(browseId)
-        var pages = 1
-        val tokens = mutableSetOf<String>()
-        val entries = mutableSetOf<String>()
-        while (true) {
-            val slice = YtmParse.playlistSlice(answer)
-            out += slice.tracks.filter { entries.add(it.uid?.takeIf(String::isNotBlank) ?: it.uri) }
-            val token = slice.continuation?.takeIf(tokens::add)
-            if (token == null || out.size >= needed || pages >= maxPages) return out to (token != null)
-            answer = api.browseMore(token)
-            pages++
+        val lock = cursorLocks.computeIfAbsent(browseId) { Mutex() }
+        return lock.withLock {
+            val now = System.currentTimeMillis()
+            val version = api.mutationVersion.get()
+            var cursor = cursors[browseId]
+            if (cursor == null || cursor.mutationVersion != version || now - cursor.updatedAtMs > CURSOR_TTL_MS) {
+                cursor = BrowseCursor(mutationVersion = version, updatedAtMs = now)
+                val first = api.browse(browseId)
+                val slice = YtmParse.playlistSlice(first)
+                cursor.items += slice.tracks.filter { cursor.entries.add(it.uid?.takeIf(String::isNotBlank) ?: it.uri) }
+                cursor.continuation = slice.continuation?.takeIf(cursor.tokens::add)
+                cursor.pages = 1
+                cursor.updatedAtMs = System.currentTimeMillis()
+                if (cursors.size >= CURSOR_MAX_ENTRIES) {
+                    val cutoff = cursor.updatedAtMs - CURSOR_TTL_MS
+                    cursors.entries.removeIf { it.value.updatedAtMs < cutoff }
+                    if (cursors.size >= CURSOR_MAX_ENTRIES) cursors.clear()
+                }
+                cursors[browseId] = cursor
+            }
+            while (cursor.continuation != null && cursor.items.size < needed && cursor.pages < maxPages) {
+                val token = cursor.continuation!!
+                val nextAnswer = api.browseMore(token)
+                val slice = YtmParse.playlistSlice(nextAnswer)
+                cursor.items += slice.tracks.filter { cursor.entries.add(it.uid?.takeIf(String::isNotBlank) ?: it.uri) }
+                cursor.continuation = slice.continuation?.takeIf(cursor.tokens::add)
+                cursor.pages++
+                cursor.updatedAtMs = System.currentTimeMillis()
+            }
+            cursor.items.toList() to (cursor.continuation != null)
         }
     }
 
@@ -82,6 +121,8 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20, pri
         YtmParse.rows(api.browse(HISTORY)).filterIsInstance<Item.Song>().map { it.track }.distinctBy { it.uri }.take(limit)
 
     companion object {
+        private const val CURSOR_TTL_MS = 60_000L
+        private const val CURSOR_MAX_ENTRIES = 32
         const val LIKED_MUSIC = "VLLM"
         const val LIKED_PLAYLISTS = "FEmusic_liked_playlists"
         const val HISTORY = "FEmusic_history"

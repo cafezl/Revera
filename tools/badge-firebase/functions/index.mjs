@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { initializeApp } from "firebase-admin/app";
-import { getFirestore } from "firebase-admin/firestore";
+import { FieldPath, getFirestore } from "firebase-admin/firestore";
 import { defineSecret } from "firebase-functions/params";
 import { onRequest } from "firebase-functions/v2/https";
 import {
@@ -21,6 +21,54 @@ const TTL_SECONDS = 604800;
 const USERS_COL = "badges_users";
 const CODES_COL = "badges_codes";
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MAX_RATE_LIMIT_BUCKETS = 10_000;
+
+function createRateLimiter(windowMs, maxRequests, maxBuckets = MAX_RATE_LIMIT_BUCKETS) {
+  const buckets = new Map();
+  let lastPrune = Date.now();
+  return (key, now = Date.now()) => {
+    if (now - lastPrune > windowMs) {
+      for (const [k, entry] of buckets) {
+        if (now >= entry.resetAt) buckets.delete(k);
+      }
+      lastPrune = now;
+    }
+    let entry = buckets.get(key);
+    if (!entry || now >= entry.resetAt) {
+      if (!entry && buckets.size >= maxBuckets) {
+        for (const [k, v] of buckets) {
+          if (now >= v.resetAt) buckets.delete(k);
+        }
+        while (buckets.size >= maxBuckets) {
+          const oldest = buckets.keys().next().value;
+          if (oldest === undefined) break;
+          buckets.delete(oldest);
+        }
+      }
+      entry = { count: 0, resetAt: now + windowMs };
+      buckets.set(key, entry);
+    }
+    entry.count += 1;
+    if (entry.count > maxRequests) {
+      return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)) };
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  };
+}
+
+const checkPublicLimit = createRateLimiter(60_000, 120);
+const checkRedeemLimit = createRateLimiter(60_000, 15);
+const checkAdminLimit = createRateLimiter(60_000, 60);
+const checkAdminFailLimit = createRateLimiter(60_000, 10);
+
+function getClientIp(req) {
+  const xff = req.headers?.["x-forwarded-for"];
+  if (typeof xff === "string" && xff.trim()) {
+    const parts = xff.split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  return req.ip || req.socket?.remoteAddress || "unknown";
+}
 
 function isValidDocId(id) {
   return Boolean(id) && !id.includes("/") && id !== "." && id !== ".." && !FORBIDDEN_KEYS.has(id);
@@ -55,8 +103,11 @@ function parseCodeOptions(body) {
   return { badge, perks, usesLeft: maxUses, maxUses, expiresAt, redeemedBy: [] };
 }
 
-function sendJson(res, status, body) {
+function sendJson(res, status, body, extraHeaders = {}) {
   res.set("Cache-Control", "no-store");
+  for (const [k, v] of Object.entries(extraHeaders)) {
+    res.set(k, v);
+  }
   res.status(status).json(body);
 }
 
@@ -77,12 +128,15 @@ function parseBody(req) {
 export const api = onRequest(
   {
     region: "europe-west1",
+    maxInstances: 10,
+    concurrency: 80,
     secrets: [ADMIN_TOKEN, PRIVATE_KEY_B64, PUBLIC_KEY_B64],
   },
   async (req, res) => {
     try {
       const pathname = req.path || "/";
       const method = req.method || "GET";
+      const clientIp = getClientIp(req);
       const publicKeyB64 = PUBLIC_KEY_B64.value().trim();
       const privateKeyB64 = PRIVATE_KEY_B64.value().trim();
       const adminToken = ADMIN_TOKEN.value().trim();
@@ -109,6 +163,11 @@ export const api = onRequest(
       }
 
       if (method === "GET" && pathname.startsWith("/api/v1/badges/")) {
+        const limit = checkPublicLimit(clientIp);
+        if (!limit.allowed) {
+          sendJson(res, 429, { error: "rate_limited" }, { "Retry-After": String(limit.retryAfterSec) });
+          return;
+        }
         const rawUserId = pathname.slice("/api/v1/badges/".length);
         let userId = "";
         try {
@@ -127,6 +186,11 @@ export const api = onRequest(
       }
 
       if (method === "POST" && pathname === "/api/v1/badges/redeem") {
+        const limit = checkRedeemLimit(clientIp);
+        if (!limit.allowed) {
+          sendJson(res, 429, { error: "rate_limited" }, { "Retry-After": String(limit.retryAfterSec) });
+          return;
+        }
         const body = parseBody(req);
         const userId = sanitizeField(body.userId, 128);
         const code = sanitizeField(body.code, 64).toUpperCase();
@@ -182,21 +246,41 @@ export const api = onRequest(
       }
 
       if (pathname.startsWith("/api/v1/admin/")) {
+        const adminLimit = checkAdminLimit(clientIp);
+        if (!adminLimit.allowed) {
+          sendJson(res, 429, { error: "rate_limited" }, { "Retry-After": String(adminLimit.retryAfterSec) });
+          return;
+        }
         if (!isAuthorized()) {
+          const failLimit = checkAdminFailLimit(clientIp);
+          if (!failLimit.allowed) {
+            sendJson(res, 429, { error: "rate_limited" }, { "Retry-After": String(failLimit.retryAfterSec) });
+            return;
+          }
           sendJson(res, 401, { error: "unauthorized" });
           return;
         }
 
         if (method === "GET" && pathname === "/api/v1/admin/users") {
-          const [usersSnap, codesSnap] = await Promise.all([
-            db.collection(USERS_COL).get(),
-            db.collection(CODES_COL).get(),
-          ]);
+          const rawLimit = Number.parseInt(String(req.query?.limit ?? "100"), 10);
+          const pageSize = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 500) : 100;
+          const usersAfter = sanitizeField(req.query?.usersAfter || "", 128);
+          const codesAfter = sanitizeField(req.query?.codesAfter || "", 64);
+
+          let usersQuery = db.collection(USERS_COL).orderBy(FieldPath.documentId()).limit(pageSize);
+          if (isValidDocId(usersAfter)) usersQuery = usersQuery.startAfter(usersAfter);
+
+          let codesQuery = db.collection(CODES_COL).orderBy(FieldPath.documentId()).limit(pageSize);
+          if (isValidDocId(codesAfter)) codesQuery = codesQuery.startAfter(codesAfter);
+
+          const [usersSnap, codesSnap] = await Promise.all([usersQuery.get(), codesQuery.get()]);
           const users = {};
           for (const doc of usersSnap.docs) users[doc.id] = doc.data();
           const codes = {};
           for (const doc of codesSnap.docs) codes[doc.id] = doc.data();
-          sendJson(res, 200, { users, codes });
+          const nextUsersCursor = usersSnap.docs.length === pageSize ? usersSnap.docs[usersSnap.docs.length - 1].id : null;
+          const nextCodesCursor = codesSnap.docs.length === pageSize ? codesSnap.docs[codesSnap.docs.length - 1].id : null;
+          sendJson(res, 200, { users, codes, nextUsersCursor, nextCodesCursor });
           return;
         }
 

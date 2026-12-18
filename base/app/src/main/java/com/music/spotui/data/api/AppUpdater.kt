@@ -4,17 +4,24 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import app.myspoti.engine.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -44,9 +51,17 @@ object AppUpdater {
     private val SAFE_VERSION_RE = Regex("[^A-Za-z0-9._-]")
 
     private const val ACTION = "app.myspoti.UPDATE_STATUS"
+    private const val MAX_REDIRECTS = 5
     private val http by lazy {
-        OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+        OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
     }
+
+    private class ApkSignatureMismatch(message: String) : SecurityException(message)
 
     /** Android lets this app install packages (the "Install unknown apps" switch). */
     fun canInstall(context: Context): Boolean = context.packageManager.canRequestPackageInstalls()
@@ -70,13 +85,18 @@ object AppUpdater {
         try {
             val result = runCatching {
                 download(release, apk)
+                verifyApk(app, apk)
                 install(app, apk)
             }
             // The installer session holds its own copy once committed; a failed download left a partial one.
             runCatching { apk.delete() }
             result.exceptionOrNull()?.let {
                 android.util.Log.w("AppUpdater", "update failed", it)
-                _state.value = State.Failed(it.message ?: it.javaClass.simpleName)
+                _state.value = if (it is ApkSignatureMismatch) {
+                    State.Failed(app.getString(app.myspoti.engine.R.string.sys_update_conflict), onlyByHand = true)
+                } else {
+                    State.Failed(it.message ?: it.javaClass.simpleName)
+                }
             }
         } finally {
             inFlight.set(false)
@@ -88,33 +108,105 @@ object AppUpdater {
     /** No release of this app comes near it; a bigger answer is not an APK of ours. */
     private const val MAX_APK_BYTES = 200L * 1024 * 1024
 
+    private fun isPinnedUpdateUrl(url: HttpUrl, base: HttpUrl): Boolean =
+        url.scheme == "https" && url.host == base.host && url.port == base.port
+
     private suspend fun download(release: UpdateChecker.Release, file: File): Unit = withContext(Dispatchers.IO) {
+        val base = BuildConfig.UPDATE_BASE_URL.toHttpUrlOrNull()
+            ?: throw IOException("Update host is not configured")
+        val validated = UpdateChecker.validateDirectApkUrl(release.apkUrl, release.version, BuildConfig.UPDATE_BASE_URL)
+        var current = validated.toHttpUrlOrNull()
+            ?: throw IOException("Refused untrusted update APK URL")
         val dir = file.parentFile!!.apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
-        http.newCall(Request.Builder().url(release.apkUrl).build()).execute().use { r ->
-            if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
-            val total = r.body.contentLength()
-            if (total > MAX_APK_BYTES) throw java.io.IOException("the download is too big ($total bytes)")
-            var done = 0L
-            var shown = -1
-            r.body.byteStream().use { input ->
-                file.outputStream().use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        out.write(buf, 0, n)
-                        done += n
-                        if (done > MAX_APK_BYTES) throw java.io.IOException("the download is too big (over $MAX_APK_BYTES bytes)")
-                        if (total > 0) {
-                            val pct = (done * 100 / total).toInt()
-                            if (pct != shown) { shown = pct; _state.value = State.Downloading(pct / 100f) }
+        var redirects = 0
+        while (true) {
+            if (!isPinnedUpdateUrl(current, base)) throw IOException("Refused off-host or non-HTTPS update URL")
+            http.newCall(Request.Builder().url(current).build()).execute().use { r ->
+                if (r.code in 301..308 && r.code != 304) {
+                    if (++redirects > MAX_REDIRECTS) throw IOException("Too many update redirects")
+                    val loc = r.header("Location") ?: throw IOException("Missing redirect location")
+                    val next = current.resolve(loc) ?: throw IOException("Invalid redirect URL")
+                    if (!isPinnedUpdateUrl(next, base)) throw IOException("Refused off-host or non-HTTPS redirect")
+                    current = next
+                    return@use
+                }
+                if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+                val total = r.body.contentLength()
+                if (total > MAX_APK_BYTES) throw IOException("the download is too big ($total bytes)")
+                var done = 0L
+                var shown = -1
+                r.body.byteStream().use { input ->
+                    file.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            done += n
+                            if (done > MAX_APK_BYTES) throw IOException("the download is too big (over $MAX_APK_BYTES bytes)")
+                            if (total > 0) {
+                                val pct = (done * 100 / total).toInt()
+                                if (pct != shown) { shown = pct; _state.value = State.Downloading(pct / 100f) }
+                            }
                         }
                     }
                 }
+                if (total > 0 && done != total) throw IOException("download cut at $done / $total bytes")
+                return@withContext
             }
-            if (total > 0 && done != total) throw java.io.IOException("download cut at $done / $total bytes")
         }
+    }
+
+    /** Verifies the downloaded APK's package name and SHA-256 signing certificate against the installed app. */
+    private suspend fun verifyApk(context: Context, apk: File) = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val archiveInfo = getArchiveInfo(pm, apk.absolutePath)
+            ?: throw IOException("Downloaded file is not a valid APK")
+        if (archiveInfo.packageName != context.packageName) {
+            throw ApkSignatureMismatch("APK package ${archiveInfo.packageName} does not match ${context.packageName}")
+        }
+        val installedInfo = getInstalledInfo(pm, context.packageName)
+            ?: throw IOException("Could not read installed package signatures")
+        val apkCerts = signingCertDigests(archiveInfo)
+        val installedCerts = signingCertDigests(installedInfo)
+        if (apkCerts.isEmpty() || installedCerts.isEmpty() || apkCerts != installedCerts) {
+            throw ApkSignatureMismatch("APK signing certificate does not match installed app")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getArchiveInfo(pm: PackageManager, path: String): PackageInfo? =
+        if (Build.VERSION.SDK_INT >= 33) {
+            pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNING_CERTIFICATES)
+        } else {
+            pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNATURES)
+        }
+
+    @Suppress("DEPRECATION")
+    private fun getInstalledInfo(pm: PackageManager, pkg: String): PackageInfo? =
+        if (Build.VERSION.SDK_INT >= 33) {
+            pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+        } else if (Build.VERSION.SDK_INT >= 28) {
+            pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
+        } else {
+            pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
+        }
+
+    @Suppress("DEPRECATION")
+    private fun signingCertDigests(info: PackageInfo): Set<String> {
+        val sigs = if (Build.VERSION.SDK_INT >= 28) {
+            val signingInfo = info.signingInfo ?: return emptySet()
+            if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners else signingInfo.signingCertificateHistory
+        } else {
+            info.signatures
+        } ?: return emptySet()
+        val md = MessageDigest.getInstance("SHA-256")
+        return sigs.map { sig ->
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     /** Streams the APK into an installer session; [StatusReceiver] gets the outcome. */

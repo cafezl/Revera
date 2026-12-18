@@ -147,9 +147,13 @@ internal val GlassTint = Color(0xFF1C1C22).copy(alpha = 0.42f)
 private const val LARGE_TINT_ALPHA = 0.60f
 
 private val GlassShadow = Shadow(radius = 18.dp, color = Color.Black.copy(alpha = 0.22f))
+private val GlassShadowProvider: () -> Shadow = { GlassShadow }
 
 /** A brighter, thicker specular rim than the library's default, like iOS 26's glass edge. */
 private val GlassHighlight = Highlight(width = 0.75f.dp, alpha = 0.9f)
+private val GlassHighlightProvider: () -> Highlight = { GlassHighlight }
+
+private val RectangleShapeProvider: () -> Shape = { androidx.compose.ui.graphics.RectangleShape }
 
 /** How much the lens bulges while the glass is pressed (fraction of its refraction). */
 private const val PRESS_BULGE = 0.35f
@@ -221,12 +225,13 @@ internal fun Modifier.immersiveLiquidGlass(
             block
         }
     }
+    val shapeProvider = remember(shape) { { shape } }
     return drawBackdrop(
         backdrop = backdrop,
-        shape = { shape },
+        shape = shapeProvider,
         effects = effects,
-        highlight = if (rim) ({ GlassHighlight }) else null,
-        shadow = if (rim) ({ GlassShadow }) else null,
+        highlight = if (rim) GlassHighlightProvider else null,
+        shadow = if (rim) GlassShadowProvider else null,
         layerBlock = layerBlock,
         onDrawSurface = surface,
         exportedBackdrop = export,
@@ -254,7 +259,7 @@ internal fun Modifier.immersivePageFrost(page: LayerBackdrop, tint: Color, blur:
     }
     return drawBackdrop(
         backdrop = backdrop,
-        shape = { androidx.compose.ui.graphics.RectangleShape },
+        shape = RectangleShapeProvider,
         effects = effects,
         highlight = null,
         shadow = null,

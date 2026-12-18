@@ -36,10 +36,13 @@ import java.util.concurrent.atomic.AtomicInteger
 @OptIn(UnstableApi::class)
 object CastServer {
     /** A song (or cover) the device may fetch: [length] -1 when the source does not say it. */
-    class Entry(val uri: Uri, val mime: String, val length: Long, val cover: Boolean = false)
+    class Entry(val uri: Uri, val mime: String, val length: Long, val cover: Boolean = false) {
+        @Volatile internal var cachedCover: Pair<String, ByteArray>? = null
+    }
 
     private var server: ServerSocket? = null
     @Volatile private var token = ""
+    @Volatile private var allowedPeer: InetAddress? = null
     private val entries = ConcurrentHashMap<Int, Entry>()
     private val nextId = AtomicInteger()
     private val pool = Executors.newCachedThreadPool { Thread(it, "cast-http").apply { isDaemon = true } }
@@ -50,13 +53,19 @@ object CastServer {
     /** The most a client may take to send its request head, and the biggest cover served. */
     private const val HEAD_MS = 5_000
     private const val MAX_COVER = 5 * 1024 * 1024
+    private const val MAX_INLINE_ID3_SKIP = 64 * 1024L
+    private val CAST_ORIGINS = setOf("https://www.gstatic.com", "https://cast.google.com")
+
+    /** Restricts incoming HTTP connections to [peer] (the active Cast device's IP). */
+    fun allowPeer(peer: InetAddress?) { allowedPeer = peer }
 
     /**
      * Listens on [address] (a new token and port when it was not listening there: true, the
      * addresses given before are dead). Blocks briefly.
      */
     @Synchronized
-    fun start(address: InetAddress): Boolean {
+    fun start(address: InetAddress, peer: InetAddress? = null): Boolean {
+        if (peer != null) allowedPeer = peer
         val before = server
         before?.let { if (!it.isClosed && it.inetAddress == address) return false; runCatching { it.close() } }
         token = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
@@ -76,6 +85,7 @@ object CastServer {
         server?.let { runCatching { it.close() }; log("server stopped") }
         server = null
         token = ""
+        allowedPeer = null
         entries.clear()
         open.toList().forEach { runCatching { it.close() } }
         open.clear()
@@ -99,18 +109,42 @@ object CastServer {
     fun probe(uri: Uri, fallbackName: String): Entry {
         val head = ByteArray(CastFormats.HEAD)
         val length: Long
-        var mime: String?
+        var mime: String? = null
+        var needSecondOpen = false
+        var tag = 0L
         source().let { src ->
             try {
                 val n = src.open(DataSpec.Builder().setUri(uri).build())
                 length = if (n == C.LENGTH_UNSET.toLong()) -1 else n
+                val headerMime = src.responseHeaders.entries
+                    .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+                    ?.value?.firstOrNull()?.substringBefore(';')?.trim()?.lowercase()
+                    ?.takeIf { it.startsWith("audio/") }
                 val got = readFully(src, head)
-                mime = CastFormats.mime(head.copyOf(got))
+                mime = CastFormats.mime(head.copyOf(got)) ?: headerMime
+                // An ID3 tag first: check what follows it, reusing this open stream when the tag is small.
+                tag = CastFormats.id3Size(head)
+                if (tag > 0 && (length < 0 || tag < length) && headerMime == null) {
+                    val toSkip = tag - got
+                    if (toSkip in 0..MAX_INLINE_ID3_SKIP) {
+                        var left = toSkip
+                        val skipBuf = ByteArray(minOf(8192L, maxOf(1L, left)).toInt())
+                        while (left > 0) {
+                            val r = src.read(skipBuf, 0, minOf(skipBuf.size.toLong(), left).toInt())
+                            if (r == C.RESULT_END_OF_INPUT) break
+                            left -= r
+                        }
+                        if (left == 0L) {
+                            val after = ByteArray(CastFormats.HEAD)
+                            CastFormats.mime(after.copyOf(readFully(src, after)))?.let { mime = it }
+                        }
+                    } else if (toSkip > MAX_INLINE_ID3_SKIP) {
+                        needSecondOpen = true
+                    }
+                }
             } finally { runCatching { src.close() } }
         }
-        // An ID3 tag first: the type is that of what follows it.
-        val tag = CastFormats.id3Size(head)
-        if (tag > 0 && (length < 0 || tag < length)) runCatching {
+        if (needSecondOpen) runCatching {
             val src = source()
             try {
                 src.open(DataSpec.Builder().setUri(uri).setPosition(tag).build())
@@ -133,9 +167,19 @@ object CastServer {
         return got
     }
 
+    private fun isAllowedPeer(addr: InetAddress?): Boolean {
+        if (addr == null) return false
+        val expected = allowedPeer
+        if (expected != null) return addr == expected
+        if (addr.isSiteLocalAddress || addr.isLinkLocalAddress || addr.isLoopbackAddress) return true
+        val b = addr.address
+        return b.size == 16 && (b[0].toInt() and 0xFE) == 0xFC
+    }
+
     private fun accept(s: ServerSocket) {
         while (!s.isClosed) {
             val c = try { s.accept() } catch (e: IOException) { break }
+            if (!isAllowedPeer(c.inetAddress)) { runCatching { c.close() }; continue }
             if (busy.get() >= MAX_BUSY) { runCatching { c.close() }; continue }
             busy.incrementAndGet()
             pool.execute { try { serve(c) } finally { busy.decrementAndGet() } }
@@ -161,15 +205,22 @@ object CastServer {
             if (parts.size < 3) return status(out, 400, "Bad Request")
             val method = parts[0]
             val headers = lines.drop(1).mapNotNull { l -> l.indexOf(':').takeIf { it > 0 }?.let { l.substring(0, it).trim().lowercase() to l.substring(it + 1).trim() } }.toMap()
-            if (method == "OPTIONS") return write(out, 204, "No Content", listOf(
-                "Access-Control-Allow-Origin" to "*", "Access-Control-Allow-Methods" to "GET, HEAD, OPTIONS",
-                "Access-Control-Allow-Headers" to "Range, Content-Type", "Content-Length" to "0"))
+            val corsOrigin = headers["origin"]?.takeIf { it in CAST_ORIGINS }
+            if (method == "OPTIONS") {
+                val optHeaders = mutableListOf(
+                    "Access-Control-Allow-Methods" to "GET, HEAD, OPTIONS",
+                    "Access-Control-Allow-Headers" to "Range, Content-Type",
+                    "Content-Length" to "0",
+                )
+                corsOrigin?.let { optHeaders += "Access-Control-Allow-Origin" to it }
+                return write(out, 204, "No Content", optHeaders)
+            }
             if (method != "GET" && method != "HEAD") return status(out, 405, "Method Not Allowed")
             val path = parts[1].substringBefore('?').trim('/').split('/')
             val entry = path.takeIf { it.size == 3 && sameToken(it[0]) }?.let { p -> p[2].toIntOrNull()?.let { entries[it] } }
             if (entry == null || (path[1] == "c") != entry.cover) return status(out, 404, "Not Found")
             try {
-                if (entry.cover) cover(out, entry, method == "HEAD") else audio(out, entry, headers["range"], method == "HEAD")
+                if (entry.cover) cover(out, entry, method == "HEAD") else audio(out, entry, headers["range"], method == "HEAD", corsOrigin)
             } catch (e: IOException) {
                 // The device closes a request it no longer needs (a seek): nothing to say.
             } catch (t: Throwable) {
@@ -178,7 +229,7 @@ object CastServer {
         }
     }
 
-    private fun audio(out: OutputStream, e: Entry, rangeHeader: String?, headOnly: Boolean) {
+    private fun audio(out: OutputStream, e: Entry, rangeHeader: String?, headOnly: Boolean, corsOrigin: String?) {
         val total = e.length
         val range = ByteRange.parse(rangeHeader, total)
         if (range is ByteRange.Unsatisfiable) {
@@ -187,7 +238,8 @@ object CastServer {
         }
         val start = (range as? ByteRange.Part)?.start ?: 0L
         val length = (range as? ByteRange.Part)?.length ?: total
-        val headers = mutableListOf("Content-Type" to e.mime, "Access-Control-Allow-Origin" to "*")
+        val headers = mutableListOf("Content-Type" to e.mime)
+        corsOrigin?.let { headers += "Access-Control-Allow-Origin" to it }
         if (total >= 0) headers += "Accept-Ranges" to "bytes"
         if (length >= 0) headers += "Content-Length" to length.toString()
         if (range is ByteRange.Part) headers += "Content-Range" to "bytes ${range.start}-${range.end}/$total"
@@ -213,9 +265,13 @@ object CastServer {
     }
 
     private fun cover(out: OutputStream, e: Entry, headOnly: Boolean) {
-        val bytes = readCover(e.uri) ?: return status(out, 404, "Not Found")
-        val headers = listOf("Content-Type" to CastFormats.imageMime(bytes.copyOf(minOf(bytes.size, 16))),
-            "Content-Length" to bytes.size.toString(), "Access-Control-Allow-Origin" to "*")
+        val cached = e.cachedCover ?: run {
+            val bytes = readCover(e.uri) ?: return status(out, 404, "Not Found")
+            val mime = CastFormats.imageMime(bytes.copyOf(minOf(bytes.size, 16)))
+            (mime to bytes).also { e.cachedCover = it }
+        }
+        val (mime, bytes) = cached
+        val headers = listOf("Content-Type" to mime, "Content-Length" to bytes.size.toString())
         write(out, 200, "OK", headers, flush = headOnly)
         if (!headOnly) { out.write(bytes); out.flush() }
     }

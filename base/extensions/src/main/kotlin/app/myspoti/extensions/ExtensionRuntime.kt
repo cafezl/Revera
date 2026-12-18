@@ -15,12 +15,14 @@ import org.mozilla.javascript.Context
 import org.mozilla.javascript.ContextFactory
 import org.mozilla.javascript.LambdaFunction
 import org.mozilla.javascript.RhinoException
+import org.mozilla.javascript.Script
 import org.mozilla.javascript.Scriptable
 import org.mozilla.javascript.ScriptRuntime
 import org.mozilla.javascript.ScriptableObject
 import org.mozilla.javascript.Undefined
 import java.net.URI
 import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -94,9 +96,12 @@ class ExtensionRuntime(
     )
 
     private val id = manifest.id
-    private val thread: ExecutorService = Executors.newSingleThreadExecutor { r ->
+    private val thread: ExecutorService? = if (raceChild) null else Executors.newSingleThreadExecutor { r ->
         Thread(r, "ext-$id").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
     }
+    @Volatile private var stopped = false
+    private var precompiled: Script? = null
+    @Volatile private var compiledMain: Script? = null
     private var scope: ScriptableObject? = null
     @Volatile private var deadline = Long.MAX_VALUE
     private val requestTimes = ArrayDeque<Long>()
@@ -115,9 +120,10 @@ class ExtensionRuntime(
     fun start() {
         // Compiling is not the script's time: on a phone busy starting the app it alone can take
         // seconds, and an extension was turned off for it. [Limits.loadMs] counts its top level only.
-        val (prelude, main) = run(limits.compileMs) { cx ->
-            cx.compileString(PRELUDE, "prelude.js", 1, null) to cx.compileString(script, manifest.main, 1, null)
-        }
+        val prelude = COMPILED_PRELUDE
+        val main = precompiled ?: run(limits.compileMs) { cx ->
+            cx.compileString(script, manifest.main, 1, null)
+        }.also { compiledMain = it }
         run(limits.loadMs) { cx ->
             val s = cx.initSafeStandardObjects(null, false)
             ScriptableObject.putProperty(s, "__host", hostObject(cx, s))
@@ -175,7 +181,7 @@ class ExtensionRuntime(
                     key == "url" || key == "image" -> if (e.content.startsWith("http", ignoreCase = true)) verify(e.content)
                     key == "manifest" && sources -> runCatching { String(java.util.Base64.getMimeDecoder().decode(e.content)) }.getOrNull()
                         ?.takeIf { it.contains("<MPD") }
-                        ?.let { mpd -> Regex("(?:initialization|media)=\"([^\"]+)\"").findAll(mpd).forEach { verify(it.groupValues[1].replace("&amp;", "&")) } }
+                        ?.let { mpd -> extractMpdUrls(mpd).forEach(::verify) }
                 }
             }
         }
@@ -200,10 +206,11 @@ class ExtensionRuntime(
     }
 
     /** Whether [close] ran: a call it cut short is not the script's failure. */
-    val closed: Boolean get() = thread.isShutdown
+    val closed: Boolean get() = stopped || thread?.isShutdown == true
 
     override fun close() {
-        thread.shutdownNow()
+        stopped = true
+        thread?.shutdownNow()
         pool?.shutdownNow()
     }
 
@@ -217,11 +224,43 @@ class ExtensionRuntime(
     /** [quietWhileQueued]: a run that never started within [timeoutMs] is dropped without a failure. */
     private fun <T> run(timeoutMs: Long, quietWhileQueued: Boolean = false, block: (Context) -> T): T {
         val pause = Pause()
+        val executor = thread
+        if (executor == null) {
+            val prev = RUNNING.get()
+            RUNNING.set(this)
+            activePause = pause
+            deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            return try {
+                FACTORY.call { cx -> block(cx) }
+            } catch (e: TimeLimit) {
+                fail("took longer than $timeoutMs ms", e, timeout = true)
+            } catch (e: Error) {
+                val msg = when (e) {
+                    is OutOfMemoryError -> "ran out of memory"
+                    is StackOverflowError -> "overflowed the stack"
+                    else -> "crashed the sandbox (${e.javaClass.simpleName})"
+                }
+                faulted = msg
+                fail(msg, e, fault = true)
+            } catch (e: RhinoException) {
+                fail("${e.details()} (${e.sourceName()}:${e.lineNumber()})", e)
+            } catch (e: ExtensionException) {
+                fail(e.message ?: "failed", e)
+            } catch (e: Exception) {
+                fail(e.toString(), e)
+            } finally {
+                deadline = Long.MAX_VALUE
+                activePause = null
+                if (prev == null) RUNNING.remove() else RUNNING.set(prev)
+            }
+        }
         // The time limit counts from when the call runs: one waiting behind a slow call (a song
         // looked up for 15 s) has used none of its own time.
-        val began = java.util.concurrent.atomic.AtomicLong(0)
-        val task = thread.submit<T> {
+        val began = AtomicLong(0)
+        val startedLatch = CountDownLatch(1)
+        val task = executor.submit<T> {
             began.set(System.nanoTime())
+            startedLatch.countDown()
             activePause = pause
             deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
             try {
@@ -243,23 +282,15 @@ class ExtensionRuntime(
                 activePause = null
             }
         }
-        val queued = System.nanoTime()
         return try {
-            // Still waiting for its turn after its own time plus the longest call: it is dropped.
-            while (began.get() == 0L) {
-                val waited = System.nanoTime() - queued
-                // An event not run within its own time is dropped without a failure.
-                if (quietWhileQueued && waited > TimeUnit.MILLISECONDS.toNanos(timeoutMs)) {
-                    task.cancel(false)
-                    if (began.get() == 0L) throw ExtensionException("dropped: the extension was busy")
-                    break
+            // Still waiting for its turn after its own time (or plus the longest call): it is dropped.
+            val queueBudgetMs = if (quietWhileQueued) timeoutMs else timeoutMs + QUEUE_MS
+            if (!startedLatch.await(queueBudgetMs, TimeUnit.MILLISECONDS)) {
+                task.cancel(false)
+                if (began.get() == 0L) {
+                    if (quietWhileQueued) throw ExtensionException("dropped: the extension was busy")
+                    throw ExtensionBusy("busy with earlier calls: not run")
                 }
-                if (waited > TimeUnit.MILLISECONDS.toNanos(timeoutMs + QUEUE_MS)) {
-                    task.cancel(false)
-                    if (began.get() == 0L) throw ExtensionBusy("busy with earlier calls: not run")
-                    break
-                }
-                try { return task.get(10, TimeUnit.MILLISECONDS) } catch (_: TimeoutException) { /* not its turn yet */ }
             }
             await(task, timeoutMs, began.get(), pause)
         } catch (e: InterruptedException) {
@@ -527,7 +558,7 @@ class ExtensionRuntime(
         val completion = java.util.concurrent.ExecutorCompletionService<String?>(parallel())
         val keys = granted.intersect(setOf("download.source", "audio.source", "network", "network.any", "storage", "notify"))
         val jobs = lanes.map { lane -> completion.submit(java.util.concurrent.Callable {
-            val child = ExtensionRuntime(manifest,script,sharedHost,keys,limits,guard,raceChild=true)
+            val child = ExtensionRuntime(manifest, script, sharedHost, keys, limits, guard, raceChild = true).also { it.precompiled = compiledMain }
             children.add(child)
             try {
                 if (Thread.currentThread().isInterrupted) return@Callable null
@@ -729,6 +760,10 @@ class ExtensionRuntime(
 
         private val PRELUDE: String = ExtensionRuntime::class.java.getResource("prelude.js")!!.readText()
 
+        private val COMPILED_PRELUDE: Script by lazy {
+            FACTORY.call { cx -> cx.compileString(PRELUDE, "prelude.js", 1, null) }
+        }
+
         private val FACTORY = object : ContextFactory() {
             override fun makeContext(): Context = LimitedContext(this).apply {
                 // Android cannot load generated classes, and instruction counting needs the interpreter.
@@ -743,7 +778,7 @@ class ExtensionRuntime(
             override fun observeInstructionCount(cx: Context, instructionCount: Int) {
                 val runtime = RUNNING.get() ?: return
                 // Interrupted: its caller gave up and cancelled it (see run).
-                if (System.nanoTime() > runtime.deadline || Thread.currentThread().isInterrupted) throw TimeLimit()
+                if (runtime.stopped || System.nanoTime() > runtime.deadline || Thread.currentThread().isInterrupted) throw TimeLimit()
             }
         }
 
@@ -766,6 +801,6 @@ class ExtensionRuntime(
 
     init {
         // The instruction observer finds the runtime through its thread.
-        thread.submit { RUNNING.set(this) }
+        thread?.submit { RUNNING.set(this) }
     }
 }

@@ -119,16 +119,25 @@ object GeniusMeaning {
         prefetchJob?.cancel()
         prefetchJob = scope.launch {
             val m = runCatching { find(title, artist) }.getOrNull() ?: return@launch
-            current.value = trackId to m
+            withContext(Dispatchers.Main.immediate) { current.value = trackId to m }
             if (!com.music.spotui.data.DataSaver.metered) pretranslate(m, lang)
         }
     }
 
-    /** Translations already done ("lang|text" → text), shown as each one arrives. */
+    private const val MAX_TRANSLATED = 240
+    private const val MAX_SAME_LANGUAGE = 40
+
+    /** Translations already done ("lang|text" → text), shown as each one arrives (LRU-bounded on Main). */
     private val translated = androidx.compose.runtime.mutableStateMapOf<String, String>()
-    /** Meanings (url|lang) Genius wrote in the reader's own language: nothing to translate. */
+    private val translatedOrder = ArrayDeque<String>()
+    private val translatedMirror = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Meanings (url|lang) Genius wrote in the reader's own language: nothing to translate (LRU-bounded on Main). */
     private val sameLanguage = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
-    private val inFlight = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    private val sameLanguageOrder = ArrayDeque<String>()
+    private val sameLanguageMirror = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    /** Plain concurrent set for IO-thread deduplication; UI state is mirrored on Main. */
+    private val inFlight = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val inFlightState = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
     private val translateSlots = Dispatchers.IO.limitedParallelism(4)
 
     /** null: in the reader's language already. true/false: translation known to be needed (or not yet known). */
@@ -146,20 +155,53 @@ object GeniusMeaning {
     }
 
     /** Whether [text] is being translated into [lang] right now. */
-    fun isTranslating(text: String, lang: String): Boolean = inFlight["$lang|$text"] == true
+    fun isTranslating(text: String, lang: String): Boolean = inFlightState["$lang|$text"] == true
 
-    private fun translateNow(m: Meaning, text: String, lang: String) {
-        val k = "$lang|$text"
-        synchronized(inFlight) {
-            if (translated.containsKey(k) || sameLanguage["${m.url}|$lang"] == true || inFlight[k] == true) return
-            inFlight[k] = true
+    private suspend fun putTranslated(k: String, value: String) {
+        translatedMirror[k] = value
+        withContext(Dispatchers.Main.immediate) {
+            translated[k] = value
+            translatedOrder.remove(k)
+            translatedOrder.addLast(k)
+            while (translatedOrder.size > MAX_TRANSLATED) {
+                val evicted = translatedOrder.removeFirst()
+                translated.remove(evicted)
+                translatedMirror.remove(evicted)
+            }
         }
+    }
+
+    private suspend fun putSameLanguage(k: String, same: Boolean) {
+        if (sameLanguageMirror.putIfAbsent(k, same) != null) return
+        withContext(Dispatchers.Main.immediate) {
+            if (sameLanguage[k] == null) {
+                sameLanguage[k] = same
+                sameLanguageOrder.remove(k)
+                sameLanguageOrder.addLast(k)
+                while (sameLanguageOrder.size > MAX_SAME_LANGUAGE) {
+                    val evicted = sameLanguageOrder.removeFirst()
+                    sameLanguage.remove(evicted)
+                    sameLanguageMirror.remove(evicted)
+                }
+            }
+        }
+    }
+
+    private suspend fun translateNow(m: Meaning, text: String, lang: String) {
+        val k = "$lang|$text"
+        val langKey = "${m.url}|$lang"
+        if (translatedMirror.containsKey(k) || sameLanguageMirror[langKey] == true) return
+        if (inFlight.putIfAbsent(k, true) != null) return
+        withContext(Dispatchers.Main.immediate) { inFlightState[k] = true }
         try {
             val r = LyricTranslate.translateLines(text.split('\n'), lang) ?: return
             val same = r.sourceLanguage?.substringBefore('-')?.equals(lang.substringBefore('-'), ignoreCase = true) == true
-            if (sameLanguage["${m.url}|$lang"] == null) sameLanguage["${m.url}|$lang"] = same
-            if (!same) translated[k] = r.lines.joinToString("\n")
-        } finally { inFlight.remove(k) }
+            putSameLanguage(langKey, same)
+            if (!same) putTranslated(k, r.lines.joinToString("\n"))
+        } finally {
+            inFlight.remove(k)
+            withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main.immediate) { inFlightState.remove(k) }
+        }
     }
 
     /** Everything of [m] translated in the background, the "About" first, then the lines in order. */
@@ -168,7 +210,7 @@ object GeniusMeaning {
         scope.launch(translateSlots) {
             // The first answer says the language: nothing more is sent when it is the reader's.
             translateNow(m, texts.firstOrNull() ?: return@launch, lang)
-            if (sameLanguage["${m.url}|$lang"] == false) texts.drop(1).forEach { requestTranslation(m, it, lang) }
+            if (sameLanguageMirror["${m.url}|$lang"] == false) texts.drop(1).forEach { requestTranslation(m, it, lang) }
         }
     }
 

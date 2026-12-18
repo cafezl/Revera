@@ -27,6 +27,22 @@ export function canonicalPayload({ userId, perks, issuedAt, expiresAt, badges })
   ].join("\n");
 }
 
+let cachedPrivateKeyB64 = null;
+let cachedPrivateKeyObj = null;
+
+function getPrivateKeyObj(privateKeyB64) {
+  if (cachedPrivateKeyObj && cachedPrivateKeyB64 === privateKeyB64) {
+    return cachedPrivateKeyObj;
+  }
+  cachedPrivateKeyObj = crypto.createPrivateKey({
+    key: Buffer.from(privateKeyB64, "base64"),
+    format: "der",
+    type: "pkcs8",
+  });
+  cachedPrivateKeyB64 = privateKeyB64;
+  return cachedPrivateKeyObj;
+}
+
 export function signAssertion({ userId, perks, badges, ttlSeconds, privateKeyB64, publicKeyB64, now = Date.now() }) {
   const cleanBadges = (Array.isArray(badges) ? badges : []).map((b) => normalizeBadge(b, b?.id || "badge"));
   const cleanPerks = Boolean(perks);
@@ -39,11 +55,7 @@ export function signAssertion({ userId, perks, badges, ttlSeconds, privateKeyB64
     expiresAt,
     badges: cleanBadges,
   });
-  const keyObj = crypto.createPrivateKey({
-    key: Buffer.from(privateKeyB64, "base64"),
-    format: "der",
-    type: "pkcs8",
-  });
+  const keyObj = getPrivateKeyObj(privateKeyB64);
   const signature = crypto.sign("sha256", Buffer.from(payload, "utf8"), keyObj).toString("base64");
   return {
     userId: String(userId),

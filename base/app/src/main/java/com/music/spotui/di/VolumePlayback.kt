@@ -63,7 +63,7 @@ object VolumePlayback {
         }
         androidx.core.content.ContextCompat.registerReceiver(context, receiver,
             IntentFilter("android.media.VOLUME_CHANGED_ACTION"),
-            androidx.core.content.ContextCompat.RECEIVER_EXPORTED)
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         audio.registerAudioDeviceCallback(object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { cancelResume() }
             override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { cancelResume() }

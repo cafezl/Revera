@@ -48,15 +48,12 @@ class LibrarySyncEngine(
                     job = dao.job()!!
                     if (!job.fast) return@repeat
                 }
-                val pending = dao.mappings().filter { it.status == "PENDING_RESOLVE" }.map { it.sourceTrackId }.toSet()
-                val window = dao.tracks().filter { it.sourceId in pending }
-                    .sortedWith(compareBy<SourceTrack> { it.likedOrder ?: Long.MAX_VALUE }.thenBy { it.sourceId }).take(40)
+                val window = dao.pendingTracks(40)
                 if (window.isNotEmpty()) resolve(window)
                 applyLikes(maxWrites)
                 applyPlaylists(maxWrites)
-                val remaining = dao.operations().any { it.status != "APPLIED" && it.status != "SKIPPED" } ||
-                    dao.playlists().any { p -> p.targetId == null || dao.operations().none { it.key == "rename:${p.sourceId}" && it.status == "APPLIED" } }
-                val unresolved = dao.mappings().any { it.status == "PENDING_RESOLVE" }
+                val remaining = dao.hasRemainingOps() || dao.hasUnfinishedPlaylists()
+                val unresolved = dao.hasUnresolvedMappings()
                 job = dao.job()!!
                 if (job.snapshotDone && !remaining && !unresolved) {
                     dao.save(job.copy(finished = true, nextScanAt = now() + DAY, message = "DONE"))
@@ -87,7 +84,7 @@ class LibrarySyncEngine(
 
     private suspend fun snapshot(job: SyncJob) {
         checkAccounts(job, requireSource = true)
-        val playlist = if (!job.likes || job.likesDone) dao.playlists().firstOrNull { !it.complete } else null
+        val playlist = if (!job.likes || job.likesDone) dao.firstIncompletePlaylist() else null
         if ((!job.likes || job.likesDone) && playlist == null) {
             dao.save(job.copy(snapshotDone = true, message = "RESOLVE")); return
         }
@@ -114,25 +111,27 @@ class LibrarySyncEngine(
         }
         // Rechecking also prevents a read from another account being merged into this snapshot.
         checkAccounts(job, requireSource = true)
-        val old = dao.tracks().associateBy { it.sourceId }
-        val maps = dao.mappings().associateBy { it.sourceTrackId }
-        val existingOps = dao.operations().map { it.key }.toSet()
+        val songIds = page.songs.map { it.uri }.distinct()
+        val old = songIds.chunked(500).flatMap { dao.tracksByIds(it) }.associateBy { it.sourceId }
+        val existingMappings = songIds.chunked(500).flatMap { dao.existingMappingIds(it) }.toSet()
         val rows = page.songs.mapIndexed { index, t ->
             val previous = old[t.uri]
             SourceTrack(t.uri, t.name, Match.title(t.name), t.artists.firstOrNull()?.name.orEmpty(),
                 t.album?.uri, t.album?.name, t.durationMs, if (source.id == "ytmusic" && !t.explicit) null else t.explicit,
                 likedOrder = if (playlist == null) previous?.likedOrder ?: job.orderBase - (job.likesRead + index) else previous?.likedOrder)
         }
+        val likeKeys = if (playlist == null) rows.map { "like:${it.sourceId}" }.distinct() else emptyList()
+        val existingOps = if (likeKeys.isEmpty()) emptySet() else likeKeys.chunked(500).flatMap { dao.existingOperationKeys(it) }.toSet()
         db.withTransaction {
             dao.saveTracks(rows)
-            dao.saveMappings(rows.mapNotNull { if (it.sourceId in maps) null else TrackMapping(it.sourceId) })
+            dao.saveMappings(rows.mapNotNull { if (it.sourceId in existingMappings) null else TrackMapping(it.sourceId) })
             if (playlist == null) {
                 dao.saveOperations(rows.map { SyncOperation("like:${it.sourceId}", "LIKE", it.sourceId, position = it.likedOrder!!) }
                     .filter { op -> op.key !in existingOps })
                 dao.save(job.copy(likesCursor = page.next, likesRead = job.likesRead + page.songs.size,
                     likesDone = page.next == null, likesHead = head, message = "SNAPSHOT"))
             } else {
-                val oldItems = dao.items().filter { it.playlistId == playlist.sourceId }
+                val oldItems = dao.playlistItems(playlist.sourceId)
                 val rowKeys = oldItems.map { it.sourceRowKey }.toMutableSet()
                 var position = (oldItems.maxOfOrNull { it.position } ?: -1) + 1
                 val counts = json.decodeFromString<Map<String, Int>>(playlist.scanCountsJson).toMutableMap()
@@ -166,7 +165,7 @@ class LibrarySyncEngine(
     private suspend fun resolve(window: List<SourceTrack>) {
         dao.job()?.let { dao.save(it.copy(message = "RESOLVE")) }
         for ((key, tracks) in window.groupBy { it.albumId ?: "${it.artist}|${it.albumTitle.orEmpty()}" }) {
-            val cached = dao.albums().firstOrNull { it.sourceAlbumKey == key }
+            val cached = dao.albumByKey(key)
             val candidates: List<SyncCandidate> = if (cached != null) json.decodeFromString(cached.candidatesJson) else {
                 val first = tracks.first()
                 val found = mutableListOf<SyncCandidate>()
@@ -220,11 +219,18 @@ class LibrarySyncEngine(
         return sending
     }
 
+    private suspend fun mappingsFor(ops: List<SyncOperation>): Map<String, TrackMapping> {
+        val ids = ops.map { it.sourceTrackId }.filter { it.isNotEmpty() }.distinct()
+        if (ids.isEmpty()) return emptyMap()
+        return ids.chunked(500).flatMap { dao.mappingsByIds(it) }.associateBy { it.sourceTrackId }
+    }
+
     private suspend fun applyLikes(limit: Int) {
-        val maps = dao.mappings().associateBy { it.sourceTrackId }
         val job = dao.job()!!
-        val ops = dao.operations().filter { it.kind == "LIKE" && it.status != "APPLIED" && it.status != "SKIPPED" }
-        for (op in if (job.fast) ops.sortedBy { it.key } else ops.sortedBy { it.position }) {
+        val ops = if (job.fast) dao.pendingLikeOperationsFast() else dao.pendingLikeOperations()
+        if (ops.isEmpty()) return
+        val maps = mappingsFor(ops)
+        for (op in ops) {
             if (writes >= limit) return
             val mapping = maps[op.sourceTrackId] ?: continue
             if (mapping.status == "NOT_FOUND") { dao.saveOperations(listOf(op.copy(status = "SKIPPED"))); continue }
@@ -239,16 +245,17 @@ class LibrarySyncEngine(
     }
 
     private suspend fun applyPlaylists(limit: Int) {
-        val maps = dao.mappings().associateBy { it.sourceTrackId }
-        for (initial in dao.playlists().filter { it.complete }) {
+        for (initial in dao.completePlaylists()) {
             var playlist = initial
-            var ops = dao.operations().filter { it.kind == "APPEND" && it.playlistId == playlist.sourceId }.sortedBy { it.position }
+            var ops = dao.playlistAppendOperations(playlist.sourceId)
+            val renameOp = dao.operation("rename:${playlist.sourceId}")
             if (ops.all { it.status in setOf("APPLIED", "SKIPPED") } && playlist.targetId != null &&
-                dao.operations().any { it.key == "rename:${playlist.sourceId}" && it.status == "APPLIED" }) continue
+                renameOp?.status == "APPLIED") continue
             if (writes >= limit) return
+            val maps = mappingsFor(ops)
             if (playlist.targetId == null) {
                 val key = "create:${playlist.sourceId}"
-                val creation = dao.operations().firstOrNull { it.key == key } ?: SyncOperation(key, "CREATE", playlistId = playlist.sourceId)
+                val creation = dao.operation(key) ?: SyncOperation(key, "CREATE", playlistId = playlist.sourceId)
                 checkAccounts(dao.job()!!)
                 val matches = target.playlists().filter { it.name == playlist.creationTitle && target.editablePlaylist(it.uri) }
                 if (matches.size > 1) throw TargetChanged()
@@ -295,10 +302,10 @@ class LibrarySyncEngine(
                     if (confirmed.size < remote.size) error("Playlist write not confirmed")
                 }
             }
-            ops = dao.operations().filter { it.kind == "APPEND" && it.playlistId == playlist.sourceId }
+            ops = dao.playlistAppendOperations(playlist.sourceId)
             if (ops.all { it.status in setOf("APPLIED", "SKIPPED") } && writes < limit) {
                 val key = "rename:${playlist.sourceId}"
-                val op = dao.operations().firstOrNull { it.key == key } ?: SyncOperation(key, "RENAME", playlistId = playlist.sourceId)
+                val op = dao.operation(key) ?: SyncOperation(key, "RENAME", playlistId = playlist.sourceId)
                 if (op.status != "APPLIED") {
                     reserve(op); target.renamePlaylist(targetId, playlist.title)
                     check(target.playlists().any { it.uri == targetId && it.name == playlist.title })

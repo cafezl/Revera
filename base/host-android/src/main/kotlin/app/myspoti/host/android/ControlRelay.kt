@@ -274,13 +274,26 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
     /** Sends one relayed request over [route]; [done] gets the answer, or null and why it failed. */
     private fun fetch(route: RelayRoute, url: String, method: String, headers: Headers, sent: String?, done: (Answer?, String?) -> Unit) {
         if (route == RelayRoute.HTTP_ENGINE && android.os.Build.VERSION.SDK_INT >= 34) {
-            PlatformStack.fetch(view.context.applicationContext, url, method, headers, sent) { code, heads, text, protocol, error ->
+            PlatformStack.fetch(
+                context = view.context.applicationContext,
+                url = url,
+                method = method,
+                headers = headers,
+                sent = sent,
+                allowRedirect = ::isSpotifyHttps,
+            ) { code, heads, text, protocol, error ->
                 done(if (error == null) Answer(code, heads, text, protocol, null, null) else null, error)
             }
             return
         }
         if (route == RelayRoute.CRONET) {
-            CronetStack.fetch(url, method, headers, sent) { code, heads, text, protocol, error ->
+            CronetStack.fetch(
+                url = url,
+                method = method,
+                headers = headers,
+                sent = sent,
+                allowRedirect = ::isSpotifyHttps,
+            ) { code, heads, text, protocol, error ->
                 done(if (error == null) Answer(code, heads, text, protocol, null, null) else null, error)
             }
             return
@@ -349,19 +362,22 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         // What Spotify holds for this account's devices (this player's license, whether
         // it may play, another device active): the cluster comes back on joining and
         // on every cluster read, the one the page makes after a refused command.
-        if (it.code in 200..299 && (url.contains("/connect-state/v1/cluster") || (method == "PUT" && url.contains("/connect-state/v1/devices/"))))
-            clusterSummary(text, self, staleOwn)?.let { s ->
-                // The same cluster again (every state PUT and cluster read returns it) is not logged twice.
-                if (s != lastCluster) { lastCluster = s; AppLog.d("cluster: $s") }
-                clusterBrief(text, self, staleOwn)?.let(app.myspoti.spotify.report.Refusal402::cluster)
-                DiagnosticReport.fact("devices", s)
-                // Debug builds: which devices these are, as short hashes (a ghost left by a
-                // previous start shows under the hash its own start logged).
-                if (debuggable) runCatching {
-                    val c = JSONObject(text).let { j -> j.optJSONObject("cluster") ?: j }
-                    AppLog.d("cluster devices: " + c.getJSONObject("devices").keys().asSequence().joinToString(" ") { k -> "#${shortHash(k)}" })
+        if (it.code in 200..299 && (url.contains("/connect-state/v1/cluster") || (method == "PUT" && url.contains("/connect-state/v1/devices/")))) {
+            val cluster = clusterRoot(text)
+            if (cluster != null) {
+                clusterSummary(cluster, self, staleOwn)?.let { s ->
+                    // The same cluster again (every state PUT and cluster read returns it) is not logged twice.
+                    if (s != lastCluster) { lastCluster = s; AppLog.d("cluster: $s") }
+                    clusterBrief(cluster, s, self, staleOwn)?.let(app.myspoti.spotify.report.Refusal402::cluster)
+                    DiagnosticReport.fact("devices", s)
+                    // Debug builds: which devices these are, as short hashes (a ghost left by a
+                    // previous start shows under the hash its own start logged).
+                    if (debuggable) runCatching {
+                        AppLog.d("cluster devices: " + cluster.getJSONObject("devices").keys().asSequence().joinToString(" ") { k -> "#${shortHash(k)}" })
+                    }
                 }
             }
+        }
         if (debuggable && registration) AppLog.d("registration answered: ${text.take(500)}")
         if (debuggable && AD_MARK.containsMatchIn(text)) keepAdSample(method, url, body, text)
         val replyText = if (it.code in 200..299 && url.contains("/track-playback/")) {
@@ -552,6 +568,12 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
 
         fun isRelayed(url: String) = (RELAYED.containsMatchIn(url) || REPORTS.containsMatchIn(url)) && !NOT_RELAYED.containsMatchIn(url)
 
+        private fun isSpotifyHttps(url: String): Boolean = runCatching {
+            val u = java.net.URI(url)
+            val h = u.host?.lowercase() ?: return false
+            u.scheme == "https" && (h == "spotify.com" || h.endsWith(".spotify.com")) && !NOT_RELAYED.containsMatchIn(url)
+        }.getOrDefault(false)
+
         /**
          * The route kept for this session, shared by every page and WebView of the process. The
          * Chromium stack a refusal goes to first: the platform's on Android 14+, else Cronet once
@@ -588,13 +610,22 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
             else runCatching { (JSONObject(body ?: "").optJSONObject("command") ?: JSONObject(body ?: "")).optString("endpoint") }
                 .getOrNull()?.takeIf { it.isNotEmpty() && it.length <= 40 } ?: "command"
 
+        private fun clusterRoot(text: String): JSONObject? = runCatching {
+            val j = JSONObject(text)
+            j.optJSONObject("cluster") ?: j
+        }.getOrNull()
+
         /**
          * The cluster for the 402 summary: how many devices, their types, what each is to this
          * player (self, stale-own, foreign-webplayer, foreign) and whether a player state exists.
          */
         internal fun clusterBrief(text: String, self: String?, staleOwn: String?): String? {
-            val full = clusterSummary(text, self, staleOwn) ?: return null
-            val c = runCatching { JSONObject(text).let { j -> j.optJSONObject("cluster") ?: j } }.getOrNull() ?: return null
+            val c = clusterRoot(text) ?: return null
+            val full = clusterSummary(c, self, staleOwn) ?: return null
+            return clusterBrief(c, full, self, staleOwn)
+        }
+
+        private fun clusterBrief(c: JSONObject, full: String, self: String?, staleOwn: String?): String? {
             val devices = c.optJSONObject("devices") ?: return null
             val ownSoftware = self?.let { devices.optJSONObject(it)?.optString("device_software_version") }?.takeIf { it.isNotEmpty() }
             val types = sortedMapOf<String, Int>()
@@ -734,9 +765,10 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
          * `foreign-webplayer` for another device running this player's software (an older ghost of
          * this app, or the user's own Web Player in a browser), else `foreign`.
          */
-        internal fun clusterSummary(text: String, self: String?, staleOwn: String? = null): String? = runCatching {
-            val j = JSONObject(text)
-            val c = j.optJSONObject("cluster") ?: j
+        internal fun clusterSummary(text: String, self: String?, staleOwn: String? = null): String? =
+            clusterRoot(text)?.let { clusterSummary(it, self, staleOwn) }
+
+        private fun clusterSummary(c: JSONObject, self: String?, staleOwn: String? = null): String? = runCatching {
             val devices = c.optJSONObject("devices") ?: return null
             val active = c.optString("active_device_id")
             val ownSoftware = self?.let { devices.optJSONObject(it)?.optString("device_software_version") }?.takeIf { it.isNotEmpty() }

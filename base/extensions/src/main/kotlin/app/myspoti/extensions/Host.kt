@@ -130,12 +130,15 @@ data class AuthRequest(val url: String, val callback: String, val hidden: Boolea
     fun checked(): AuthRequest {
         val start = runCatching { URI(url) }.getOrNull() ?: throw IllegalArgumentException("auth.open: not a URL: $url")
         require(start.scheme == "https" && !start.host.isNullOrEmpty()) { "auth.open: the url must be https" }
+        require(!SafeNet.isPrivateHost(start.host)) { "auth.open: ${start.host} is a local address" }
         require(!RawRequest.isSpotifyHost(start.host.lowercase())) { "auth.open: not on a Spotify address" }
         val end = runCatching { URI(callback) }.getOrNull() ?: throw IllegalArgumentException("auth.open: not a URL: $callback")
         val scheme = end.scheme?.lowercase() ?: throw IllegalArgumentException("auth.open: the callback needs a scheme")
         require(scheme !in UNSAFE_SCHEMES) { "auth.open: a $scheme: callback is not allowed" }
-        if (scheme == "https") require(!end.host.isNullOrEmpty() && !RawRequest.isSpotifyHost(end.host.lowercase())) { "auth.open: the callback must name a host that is not Spotify's" }
-        else require(scheme.matches(Regex("[a-z][a-z0-9+.-]{1,40}"))) { "auth.open: the callback is https or a custom scheme (myextension://done)" }
+        if (scheme == "https") {
+            require(!end.host.isNullOrEmpty() && !RawRequest.isSpotifyHost(end.host.lowercase())) { "auth.open: the callback must name a host that is not Spotify's" }
+            require(!SafeNet.isPrivateHost(end.host)) { "auth.open: callback cannot be a local address" }
+        } else require(scheme.matches(Regex("[a-z][a-z0-9+.-]{1,40}"))) { "auth.open: the callback is https or a custom scheme (myextension://done)" }
         require(url.length <= 8_192 && callback.length <= 1_024) { "auth.open: address too long" }
         return this
     }

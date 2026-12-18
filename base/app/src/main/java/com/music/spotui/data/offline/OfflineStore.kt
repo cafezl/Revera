@@ -110,6 +110,19 @@ sealed interface OfflineStatus {
 object OfflineStore {
     private lateinit var root: File
     private val lock = Any()
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "OfflineStore-IO").apply { isDaemon = true }
+    }
+    private val writeScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var writeDirty = false
+    @Volatile private var indexClean = false
+    @Volatile private var loadGen = 0
+
+    private fun mainLooperOrNull(): android.os.Looper? = runCatching { android.os.Looper.getMainLooper() }.getOrNull()
+
+    private fun drainIo() {
+        runCatching { ioExecutor.submit {}.get() }
+    }
 
     /** "Visible files" asked for in Settings (the effective state also needs All files access). */
     @Volatile private var publicPref = false
@@ -156,26 +169,32 @@ object OfflineStore {
 
     fun init(context: Context) {
         if (::root.isInitialized) return
-        refreshPublicMode(context)
-        // Only the private store's files: a file in the Download folder must never be encrypted.
-        val plain = load(File(context.filesDir, "offline")).filter { it.parentFile == audioDir }
-        // Songs downloaded before encryption existed: encrypted once, in the background. One file at a
-        // time under [folderLock], and not after the folder was moved (another account's in its place,
-        // where a file of the same name would be read as this one's): what is left goes at the next launch.
-        // Skipped while visible files are on: new songs go to Download/ in plain, and the old private
-        // files are encrypted again at the next launch with the setting off.
-        val start = moves
-        if (!isPublicAudio && plain.isNotEmpty()) Thread {
-            for (f in plain) {
-                val done = synchronized(folderLock) {
-                    if (moves != start) return@synchronized false
-                    runCatching { OfflineCrypto.encryptInPlace(context.applicationContext, f) }
-                        .onFailure { android.util.Log.w("Offline", "could not encrypt ${f.name}: ${it.message}") }
-                    true
+        val app = context.applicationContext
+        val dir = File(app.filesDir, "offline")
+        root = dir
+        refreshPublicMode(app)
+        val gen = loadGen
+        ioExecutor.execute {
+            if (loadGen != gen) return@execute
+            val plain = loadInternal(dir, publishOnMain = true, expectedGen = gen).filter { it.parentFile == audioDir }
+            // Songs downloaded before encryption existed: encrypted once, in the background. One file at a
+            // time under [folderLock], and not after the folder was moved (another account's in its place,
+            // where a file of the same name would be read as this one's): what is left goes at the next launch.
+            // Skipped while visible files are on: new songs go to Download/ in plain, and the old private
+            // files are encrypted again at the next launch with the setting off.
+            val start = moves
+            if (!isPublicAudio && plain.isNotEmpty()) Thread {
+                for (f in plain) {
+                    val done = synchronized(folderLock) {
+                        if (moves != start) return@synchronized false
+                        runCatching { OfflineCrypto.encryptInPlace(app, f) }
+                            .onFailure { android.util.Log.w("Offline", "could not encrypt ${f.name}: ${it.message}") }
+                        true
+                    }
+                    if (!done) break
                 }
-                if (!done) break
-            }
-        }.apply { name = "offline-encrypt"; priority = Thread.MIN_PRIORITY }.start()
+            }.apply { name = "offline-encrypt"; priority = Thread.MIN_PRIORITY }.start()
+        }
     }
 
     /** Held while a downloaded file is encrypted in place, and while the downloads folder is moved. */
@@ -184,19 +203,39 @@ object OfflineStore {
     @Volatile private var moves = 0
 
     /** Runs [block], which moves the downloads folder (OfflineAccounts), never during a file's encryption. */
-    internal fun <T> moving(block: () -> T): T = synchronized(folderLock) { moves++; block() }
+    internal fun <T> moving(block: () -> T): T {
+        drainIo()
+        return synchronized(folderLock) { moves++; block() }
+    }
 
     /** Reads the downloads folder again (main thread): another account's downloads were put in its place. */
     fun reopen(context: Context) {
         refreshPublicMode(context)
+        val dir = File(context.filesDir, "offline")
+        root = dir
+        loadGen++
         status.clear()
-        load(File(context.filesDir, "offline"))
+        tracks.clear()
+        val gen = loadGen
+        if (mainLooperOrNull() != null) {
+            ioExecutor.execute {
+                if (loadGen != gen) return@execute
+                loadInternal(dir, publishOnMain = true, expectedGen = gen)
+            }
+        } else {
+            load(dir)
+        }
     }
 
     /** Reads the downloads in [dir] into [tracks]; returns the audio files of the songs found. */
     internal fun load(dir: File): List<File> {
+        drainIo()
+        loadGen++
+        return loadInternal(dir, publishOnMain = false, expectedGen = loadGen)
+    }
+
+    private fun loadInternal(dir: File, publishOnMain: Boolean, expectedGen: Int): List<File> {
         root = dir
-        tracks.clear()
         audioDir.mkdirs(); coverDir.mkdirs()
         // The index lists only finished files; anything else in the folders is a leftover.
         // An index that cannot be read fully is never trusted to delete anything: the last
@@ -215,12 +254,26 @@ object OfflineStore {
         // A public file cannot be checked without All files access: the entry is kept rather
         // than dropped from the index (it comes back when access is granted again).
         val kept = list.filter { t -> (t.public && !isPublicAudio) || audioFile(t).isFile }
-        kept.forEach { tracks[it.trackId] = it }
+        val mainLooper = if (publishOnMain) mainLooperOrNull() else null
+        if (mainLooper != null) {
+            android.os.Handler(mainLooper).post {
+                if (loadGen != expectedGen) return@post
+                synchronized(lock) {
+                    kept.forEach { tracks.putIfAbsent(it.trackId, it) }
+                }
+            }
+        } else {
+            synchronized(lock) {
+                tracks.clear()
+                kept.forEach { tracks[it.trackId] = it }
+            }
+        }
         val names = kept.filter { !it.public }.map { it.file }.toSet()
         val publicNames = kept.filter { it.public }.map { it.file }.toSet()
         val covers = kept.map { it.cover }.toSet()
-        if (read != null && read.complete && read.file == indexFile) {
-            if (kept.size != list.size) writeIndex()
+        indexClean = read != null && read.complete && read.file == indexFile
+        if (indexClean) {
+            if (kept.size != list.size) writeIndexNow(kept)
             audioDir.listFiles()?.forEach { if (it.name !in names) it.delete() }
             if (isPublicAudio) publicSongDir.listFiles()?.forEach { if (it.name !in publicNames) it.delete() }
             coverDir.listFiles()?.forEach { if (it.name !in covers) it.delete() }
@@ -231,7 +284,7 @@ object OfflineStore {
                 (if (isPublicAudio) keepAside(publicSongDir, publicNames, File(recoveredDir, "public-audio")) else 0) +
                 keepAside(coverDir, covers, File(recoveredDir, "covers"))
             if (aside > 0) runCatching { AppLog.d("offline: download index not read in full; $aside files the index does not list kept in ${recoveredDir.name}/") }
-            if (read != null && read.complete) writeIndex()
+            if (read != null && read.complete) writeIndexNow(kept)
         }
         return kept.map { audioFile(it) }
     }
@@ -278,35 +331,48 @@ object OfflineStore {
         synchronized(lock) {
             tracks[t.trackId] = t
             status.remove(t.trackId)
-            writeIndex()
         }
+        writeIndex()
     }
 
     fun remove(trackId: String) {
-        synchronized(lock) {
-            val t = tracks.remove(trackId) ?: return
-            audioFile(t).delete()
-            if (t.cover.isNotBlank()) File(coverDir, t.cover).delete()
-            lyricsFile(trackId)?.delete()
-            writeIndex()
-            deleted(listOf(t))
+        val t = synchronized(lock) { tracks.remove(trackId) } ?: return
+        val audio = audioFile(t)
+        val cover = if (t.cover.isNotBlank()) File(coverDir, t.cover) else null
+        val lyrics = lyricsFile(trackId)
+        if (mainLooperOrNull() != null) {
+            ioExecutor.execute {
+                audio.delete()
+                cover?.delete()
+                lyrics?.delete()
+            }
+        } else {
+            audio.delete()
+            cover?.delete()
+            lyrics?.delete()
         }
+        writeIndex()
+        deleted(listOf(t))
     }
 
     fun removeAll() {
-        synchronized(lock) {
-            val all = tracks.values.toList()
+        val all = synchronized(lock) {
+            val snapshot = tracks.values.toList()
             tracks.clear()
             status.clear()
+            snapshot
+        }
+        val deleteFiles = {
             audioDir.listFiles()?.forEach { it.delete() }
             // The indexed public files go even with the setting off; strays go when public mode is on.
             all.filter { it.public }.forEach { audioFile(it).delete() }
             if (isPublicAudio) publicSongDir.listFiles()?.forEach { it.delete() }
             coverDir.listFiles()?.forEach { it.delete() }
             lyricsDir.listFiles()?.forEach { it.delete() }
-            writeIndex()
-            deleted(all)
         }
+        if (mainLooperOrNull() != null) ioExecutor.execute(deleteFiles) else deleteFiles()
+        writeIndex()
+        deleted(all)
     }
 
     /**
@@ -373,11 +439,53 @@ object OfflineStore {
     }
 
     private fun writeIndex() {
+        if (mainLooperOrNull() == null) {
+            val snapshot = synchronized(lock) { tracks.values.toList() }
+            writeIndexNow(snapshot)
+            return
+        }
+        writeDirty = true
+        if (writeScheduled.compareAndSet(false, true)) {
+            ioExecutor.execute {
+                try {
+                    while (writeDirty) {
+                        writeDirty = false
+                        val snapshot = synchronized(lock) { tracks.values.toList() }
+                        writeIndexNow(snapshot)
+                    }
+                } finally {
+                    writeScheduled.set(false)
+                    if (writeDirty && writeScheduled.compareAndSet(false, true)) {
+                        ioExecutor.execute {
+                            try {
+                                while (writeDirty) {
+                                    writeDirty = false
+                                    val snapshot = synchronized(lock) { tracks.values.toList() }
+                                    writeIndexNow(snapshot)
+                                }
+                            } finally {
+                                writeScheduled.set(false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun writeIndexNow(snapshot: List<OfflineTrack>) {
         val a = JSONArray()
-        tracks.values.forEach { a.put(it.toJson()) }
-        if (indexFile.exists() && readIndex(indexFile)?.complete == true) indexFile.copyTo(backupFile, overwrite = true)
+        snapshot.forEach { a.put(it.toJson()) }
+        if (indexClean && indexFile.exists()) {
+            if (backupFile.exists()) backupFile.delete()
+            if (!indexFile.renameTo(backupFile)) {
+                runCatching { indexFile.copyTo(backupFile, overwrite = true) }
+            }
+        }
         // A failed write keeps the last good index (and its backup) rather than a half-moved one.
-        runCatching { com.music.spotui.data.writeTextSafely(indexFile, a.toString()) }
-            .onFailure { AppLog.d("offline: index not saved: ${it.message}") }
+        runCatching {
+            com.music.spotui.data.writeTextSafely(indexFile, a.toString())
+            indexClean = true
+        }.onFailure { AppLog.d("offline: index not saved: ${it.message}") }
     }
 }

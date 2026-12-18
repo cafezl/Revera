@@ -10,9 +10,16 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.InetAddress
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 
 /**
  * Lyrics resolver, in the order of the spec (SPEC-V1 §5), with the provider map of
@@ -546,26 +553,37 @@ object LyricsApi {
         val title = cleanTitle(track.title)
         val artist = track.artist.substringBefore(",").trim()
         val durationMs = track.durationMs
+        // Tier 1: Spotify + AMLL (single lightweight raw lookup by track id).
+        // Avoids fanning out to 5 external hosts when Spotify or AMLL already has word-synced lyrics.
         val spotify = async { fromSpotify(track) }
-        val better = async { within(WORD_WAIT_MS) { asking("betterlyrics", track) { fromBetterLyrics(asked, artist, durationMs) } } }
-        val plus = async { within(WORD_WAIT_MS) { asking("lyricsplus", track) { fromLyricsPlus(asked, title, artist, durationMs) } } }
-        val red = async { within(WORD_WAIT_MS) { asking("lrcred", track) { fromLrcRed(asked, title, artist, durationMs) } } }
-        val kugou = async { within(WORD_WAIT_MS) { asking("kugou", track) { fromKugou(title, artist, durationMs) } } }
-        // Hand-timed syllable by syllable by its community (CC0), found by the song's Spotify id.
-        val amll = async { within(WORD_WAIT_MS) { asking("amll", track) { fromAmll(track.trackId) } } }
-        val netease = async { within(WORD_WAIT_MS) { asking("netease", track) { fromNetEaseWords(title, artist, durationMs) } } }
+        val amll = if (track.trackId.isNotBlank()) {
+            async { within(WORD_WAIT_MS) { asking("amll", track) { fromAmll(track.trackId) } } }
+        } else null
         val sp = spotify.await()
         // Shown at once while the word timings or the backing vocals are looked for (reported: lyrics slow to come).
         if (sp != null) showEarly(track, sp)
         if (sp != null && sp.wordSynced && sp.uncapped) {
-            kugou.cancel(); netease.cancel()
-            return@coroutineScope withBacks(sp, amll, better, plus, red)
+            if (LyricsExtras.hasBacks(sp) || amll == null) {
+                amll?.cancel()
+                return@coroutineScope sp
+            }
+            return@coroutineScope withBacks(sp, amll)
         }
-        // Without Spotify's own (no account, or none for the song) every catalogue still answers.
-        val words = (amll.await()?.takeIf { it.wordSynced } ?: better.await()?.takeIf { it.wordSynced } ?: plus.await()?.takeIf { it.wordSynced } ?: red.await()?.takeIf { it.wordSynced }
+        val amllWords = amll?.await()?.takeIf { it.wordSynced }
+        if (amllWords != null) {
+            val aligned = alignTo(amllWords, sp)?.copy(colors = sp?.colors)
+            if (aligned != null) return@coroutineScope aligned
+        }
+        // Tier 2: fallback word-synced providers only on miss or non-word-synced Spotify result.
+        val better = async { within(WORD_WAIT_MS) { asking("betterlyrics", track) { fromBetterLyrics(asked, artist, durationMs) } } }
+        val plus = async { within(WORD_WAIT_MS) { asking("lyricsplus", track) { fromLyricsPlus(asked, title, artist, durationMs) } } }
+        val red = async { within(WORD_WAIT_MS) { asking("lrcred", track) { fromLrcRed(asked, title, artist, durationMs) } } }
+        val kugou = async { within(WORD_WAIT_MS) { asking("kugou", track) { fromKugou(title, artist, durationMs) } } }
+        val netease = async { within(WORD_WAIT_MS) { asking("netease", track) { fromNetEaseWords(title, artist, durationMs) } } }
+        val words = (better.await()?.takeIf { it.wordSynced } ?: plus.await()?.takeIf { it.wordSynced } ?: red.await()?.takeIf { it.wordSynced }
             ?: netease.await()?.takeIf { it.wordSynced } ?: kugou.await())?.takeIf { it.wordSynced }
         when {
-            words != null -> alignTo(words, sp)?.copy(colors = sp?.colors)?.let { withBacks(it, amll, better, plus, red) } ?: sp
+            words != null -> alignTo(words, sp)?.copy(colors = sp?.colors)?.let { withBacks(it, better, plus, red) } ?: sp
             sp != null -> sp
             else -> lineFallbacks(track)
         }
@@ -748,7 +766,10 @@ object LyricsApi {
             val r = hits.optJSONObject(i)?.optJSONObject("result") ?: continue
             val primary = r.optJSONObject("primary_artist")?.optString("name").orEmpty()
             if (!geniusMatch(r.optString("title"), r.optString("artist_names"), primary, title, artist)) continue
-            val html = httpGet(r.optString("url"), timeoutMs = 8000, provider = "genius") ?: continue
+            val pageUrl = r.optString("url")
+            val parsedUrl = pageUrl.toHttpUrlOrNull() ?: continue
+            if (parsedUrl.scheme != "https" || (parsedUrl.host != "genius.com" && !parsedUrl.host.endsWith(".genius.com"))) continue
+            val html = httpGet(pageUrl, timeoutMs = 8000, provider = "genius", allowedHostSuffix = "genius.com") ?: continue
             val text = geniusText(html) ?: continue
             val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() && !(it.startsWith("[") && it.endsWith("]")) }
             if (lines.isEmpty()) continue
@@ -1103,8 +1124,9 @@ object LyricsApi {
         val content = runCatching { JSONObject(dl).optString("content") }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
         val krc = runCatching {
             val raw = android.util.Base64.decode(content, android.util.Base64.DEFAULT)
+            if (raw.size <= 4) return null
             val x = ByteArray(raw.size - 4) { i -> (raw[i + 4].toInt() xor KRC_KEY[i % KRC_KEY.size]).toByte() }
-            java.util.zip.InflaterInputStream(x.inputStream()).readBytes().decodeToString()
+            java.util.zip.InflaterInputStream(x.inputStream()).use { readBounded(it, MAX_KRC_BYTES) }.decodeToString()
         }.getOrNull() ?: return null
         val lines = krc.lines().mapNotNull { raw ->
             val m = krcLine.find(raw.trim()) ?: return@mapNotNull null
@@ -1184,40 +1206,123 @@ object LyricsApi {
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
+    private const val MAX_BODY_BYTES = 2 * 1024 * 1024
+    private const val MAX_KRC_BYTES = 1024 * 1024
+    private const val MAX_REDIRECTS = 5
+
+    private fun isPublicAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress) return false
+        val b = addr.address
+        if (b.size == 4) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            if (b0 == 0 || b0 == 127 || b0 == 10) return false
+            if (b0 == 100 && b1 in 64..127) return false // CGNAT 100.64.0.0/10
+            if (b0 == 169 && b1 == 254) return false // link-local
+            if (b0 == 172 && b1 in 16..31) return false
+            if (b0 == 192 && b1 == 168) return false
+            if (b0 >= 224) return false
+        } else if (b.size == 16) {
+            val b0 = b[0].toInt() and 0xFF
+            if ((b0 and 0xFE) == 0xFC) return false // IPv6 ULA fc00::/7
+        }
+        return true
+    }
+
+    private val safeDns = Dns { hostname ->
+        val all = Dns.SYSTEM.lookup(hostname)
+        val safe = all.filter(::isPublicAddress)
+        if (safe.isEmpty()) throw IOException("Refused non-public host: $hostname")
+        safe
+    }
+
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(safeDns)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(com.music.spotui.data.DataSaver.interceptor)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(8, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun readBounded(stream: java.io.InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) throw IOException("Response exceeded $maxBytes bytes")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private fun isAllowedUrl(url: HttpUrl, allowedHostSuffix: String?): Boolean {
+        if (url.scheme != "https") return false
+        val host = url.host.lowercase()
+        if (host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1" || host == "::1") return false
+        if (allowedHostSuffix != null) {
+            val suffix = allowedHostSuffix.lowercase()
+            if (host != suffix && !host.endsWith(".$suffix")) return false
+        }
+        return true
+    }
+
     /**
      * A GET, its body on a 200, else null. [provider] (the health id, see [LyricsHealth]): a 5xx, a
      * 429 or an exception counts against it, any other answer (a 404 too) is an answer; a provider
      * set aside is not asked at all, unless asked for by hand ([fetchFrom]).
      */
-    private fun httpGet(spec: String, timeoutMs: Int = 5000, provider: String? = null): String? {
+    private fun httpGet(spec: String, timeoutMs: Int = 5000, provider: String? = null, allowedHostSuffix: String? = null): String? {
         if (provider != null && bypass.get() != true) health.reason(provider)?.let {
             Log.d("LyricsApi", "$provider set aside ($it)")
             health.skipped()
             return null
         }
         return runCatching {
-            com.music.spotui.data.DataSaver.check()
-            val conn = (URL(spec).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                setRequestProperty("User-Agent", UA)
-                setRequestProperty("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
-            }
-            try {
-                val code = conn.responseCode
-                if (code != 200) {
-                    Log.d("LyricsApi", "HTTP $code for $spec")
-                    if (provider == null) health.skipped()
-                    else if (code >= 500 || code == 429 || code == 408) health.failed(provider)
-                    else health.answered(provider)
-                    return null
+            val client = if (timeoutMs == 5000) http else http.newBuilder()
+                .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .callTimeout((timeoutMs + 2000L), TimeUnit.MILLISECONDS)
+                .build()
+            var current = spec.toHttpUrlOrNull() ?: return null
+            if (!isAllowedUrl(current, allowedHostSuffix)) return null
+            var redirects = 0
+            while (true) {
+                val req = Request.Builder()
+                    .url(current)
+                    .header("User-Agent", UA)
+                    .header("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val code = resp.code
+                    if (code in 301..308 && code != 304) {
+                        if (++redirects > MAX_REDIRECTS) return null
+                        val loc = resp.header("Location") ?: return null
+                        val next = current.resolve(loc) ?: return null
+                        if (!isAllowedUrl(next, allowedHostSuffix)) return null
+                        current = next
+                        return@use
+                    }
+                    if (code != 200) {
+                        Log.d("LyricsApi", "HTTP $code for $spec")
+                        if (provider == null) health.skipped()
+                        else if (code >= 500 || code == 429 || code == 408) health.failed(provider)
+                        else health.answered(provider)
+                        return null
+                    }
+                    val contentLen = resp.body.contentLength()
+                    if (contentLen > MAX_BODY_BYTES) throw IOException("Response too large: $contentLen")
+                    val body = resp.body.byteStream().use { readBounded(it, MAX_BODY_BYTES) }.decodeToString()
+                    provider?.let(health::answered)
+                    return body
                 }
-                val body = conn.inputStream.bufferedReader().use { it.readText() }
-                provider?.let(health::answered)
-                body
-            } finally {
-                conn.disconnect()
             }
         }.getOrElse {
             Log.d("LyricsApi", "request failed: ${it.message}")

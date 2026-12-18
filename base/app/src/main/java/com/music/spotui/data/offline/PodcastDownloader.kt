@@ -20,13 +20,17 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
+import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /** Download keys of podcast episodes ("episode:<id>"): never a Spotify track id. */
 internal const val EPISODE_PREFIX = "episode:"
@@ -248,13 +252,14 @@ object PodcastDownloader {
             // Spotify-exclusive show: its only copy is Widevine-encrypted. Refuse, never try DRM.
             throw Unavailable(app.myspoti.engine.R.string.podcast_download_protected, "no publisher file (passthrough NONE, ${audio.format})")
         }
-        val url = audio.url?.takeIf { it.startsWith("http") }
-            ?: throw Unavailable(app.myspoti.engine.R.string.podcast_download_unavailable, "passthrough ${audio.passthrough} without a url")
+        val rawUrl = audio.url?.takeIf { isSafeHttpsUrl(it) }
+            ?: throw Unavailable(app.myspoti.engine.R.string.podcast_download_unavailable, "passthrough ${audio.passthrough} without a safe https url")
         Log.i(TAG, "${r.title}: publisher file (passthrough ${audio.passthrough}, ${audio.format})")
 
         // What the server says it is before a byte is fetched: an expired link answers with a
         // login page or an error page, and that must not end up in the index as an episode.
-        val probe = probe(url)
+        val probe = probe(rawUrl)
+        val url = probe.finalUrl
         if (!contentTypeOk(probe.type)) {
             throw Unavailable(app.myspoti.engine.R.string.podcast_download_unavailable, "the server sent ${probe.type}, not audio")
         }
@@ -310,39 +315,121 @@ object PodcastDownloader {
         }
     }
 
-    private class Probe(val bytes: Long, val type: String)
+    private const val MAX_REDIRECTS = 5
+    private const val MAX_COVER_BYTES = 10L * 1024 * 1024
 
-    /** HEAD with redirects followed: the content type and size, or -1 / "" when unknown. */
+    private fun isPublicAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress) return false
+        val b = addr.address
+        if (b.size == 4) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            if (b0 == 0 || b0 == 127 || b0 == 10) return false
+            if (b0 == 100 && b1 in 64..127) return false
+            if (b0 == 169 && b1 == 254) return false
+            if (b0 == 172 && b1 in 16..31) return false
+            if (b0 == 192 && b1 == 168) return false
+            if (b0 >= 224) return false
+        } else if (b.size == 16) {
+            val b0 = b[0].toInt() and 0xFF
+            if ((b0 and 0xFE) == 0xFC) return false
+        }
+        return true
+    }
+
+    private fun isSafeHttpsUrl(spec: String): Boolean = spec.toHttpUrlOrNull()?.let(::isSafeHttpsUrl) == true
+
+    private fun isSafeHttpsUrl(url: HttpUrl): Boolean {
+        if (url.scheme != "https") return false
+        val host = url.host.lowercase()
+        return host != "localhost" && !host.endsWith(".localhost") && host != "127.0.0.1" && host != "::1"
+    }
+
+    private val safeDns = Dns { hostname ->
+        val safe = Dns.SYSTEM.lookup(hostname).filter(::isPublicAddress)
+        if (safe.isEmpty()) throw IOException("Refused non-public host: $hostname")
+        safe
+    }
+
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(safeDns)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private class Probe(val bytes: Long, val type: String, val finalUrl: String)
+
+    /** HEAD with HTTPS-only, public-host redirects followed: the content type, size, and final URL. */
     private fun probe(url: String): Probe = runCatching {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "HEAD"
-            connectTimeout = 20_000
-            readTimeout = 20_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", OfflineDownloader.DownloadUa)
-            setRequestProperty("Accept", "*/*")
+        var current = url.toHttpUrlOrNull()?.takeIf(::isSafeHttpsUrl)
+            ?: throw IOException("Unsafe podcast URL")
+        var redirects = 0
+        while (true) {
+            val req = okhttp3.Request.Builder()
+                .url(current)
+                .head()
+                .header("User-Agent", OfflineDownloader.DownloadUa)
+                .header("Accept", "*/*")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (resp.code in 301..308 && resp.code != 304) {
+                    if (++redirects > MAX_REDIRECTS) throw IOException("Too many redirects")
+                    val loc = resp.header("Location") ?: throw IOException("Missing redirect location")
+                    val next = current.resolve(loc) ?: throw IOException("Invalid redirect URL")
+                    if (!isSafeHttpsUrl(next)) throw IOException("Refused redirect to non-HTTPS or local host")
+                    current = next
+                    return@use
+                }
+                val len = resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 } ?: -1L
+                return Probe(len, resp.header("Content-Type").orEmpty(), current.toString())
+            }
         }
-        try {
-            Probe(conn.contentLengthLong.takeIf { it > 0 } ?: -1L, conn.contentType.orEmpty())
-        } finally {
-            conn.disconnect()
-        }
-    }.onFailure { Log.w(TAG, "HEAD failed: ${it.message}") }.getOrDefault(Probe(-1L, ""))
+    }.onFailure { Log.w(TAG, "HEAD failed: ${it.message}") }.getOrDefault(Probe(-1L, "", url))
 
     /** The cover, when the publisher has one; a missing cover must not fail the download. */
     private fun fetchCover(url: String, out: File) {
-        if (!url.startsWith("http")) return
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15_000
-            readTimeout = 30_000
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", OfflineDownloader.DownloadUa)
-        }
-        try {
-            if (conn.responseCode !in 200..299) return
-            conn.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
-        } finally {
-            conn.disconnect()
+        var current = url.toHttpUrlOrNull()?.takeIf(::isSafeHttpsUrl) ?: return
+        var redirects = 0
+        while (true) {
+            val req = okhttp3.Request.Builder()
+                .url(current)
+                .header("User-Agent", OfflineDownloader.DownloadUa)
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (resp.code in 301..308 && resp.code != 304) {
+                    if (++redirects > MAX_REDIRECTS) return
+                    val loc = resp.header("Location") ?: return
+                    val next = current.resolve(loc) ?: return
+                    if (!isSafeHttpsUrl(next)) return
+                    current = next
+                    return@use
+                }
+                if (!resp.isSuccessful) return
+                if (resp.body.contentLength() > MAX_COVER_BYTES) return
+                var total = 0L
+                val buf = ByteArray(8192)
+                resp.body.byteStream().use { input ->
+                    out.outputStream().use { output ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_COVER_BYTES) {
+                                out.delete()
+                                return
+                            }
+                            output.write(buf, 0, n)
+                        }
+                    }
+                }
+                return
+            }
         }
     }
 

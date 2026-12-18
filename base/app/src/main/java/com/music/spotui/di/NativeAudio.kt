@@ -591,7 +591,13 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
         engine?.let { return it }
         val spotify = MyspotiRuntime.spotify
         val config = NativeTokens.config(spotify.http)
-        val chromium = ChromiumHttp(context).also { http = it }
+        val existingHttp = http
+        val chromium = if (existingHttp != null && !existingHttp.status.startsWith("unavailable")) {
+            existingHttp
+        } else {
+            existingHttp?.close()
+            ChromiumHttp(context).also { http = it }
+        }
         val logged = LoggedHttp(chromium)
         val p = Media3DrmPlayer(context, chromium, log = ::log, forceL3 = forceL3,
             relaxAudioFocus = { SongPlayer.relaxCallFocus }).also {

@@ -91,10 +91,12 @@ object OfflineCrypto {
             o.write(MAGIC); o.write(iv)
             plain.inputStream().use { i ->
                 val buf = ByteArray(256 * 1024)
+                val outBuf = ByteArray(c.getOutputSize(buf.size))
                 while (true) {
                     val n = i.read(buf)
                     if (n < 0) break
-                    o.write(c.update(buf, 0, n))
+                    val written = c.update(buf, 0, n, outBuf, 0)
+                    if (written > 0) o.write(outBuf, 0, written)
                 }
             }
             c.doFinal().takeIf { it.isNotEmpty() }?.let(o::write)
@@ -235,15 +237,20 @@ object OfflineCrypto {
                 val skip = dataSpec.position - aligned
                 val available = net.open(spec.buildUpon().setPosition(aligned).setLength(C.LENGTH_UNSET.toLong()).build())
                 val input = object : java.io.InputStream() {
-                    override fun read(): Int {
-                        val b = ByteArray(1)
-                        return if (net.read(b,0,1) < 0) -1 else b[0].toInt() and 255
-                    }
-                    override fun read(b: ByteArray, off: Int, len: Int) = net.read(b,off,len)
+                    private val one = ByteArray(1)
+                    override fun read(): Int = if (net.read(one, 0, 1) < 0) -1 else one[0].toInt() and 255
+                    override fun read(b: ByteArray, off: Int, len: Int) = net.read(b, off, len)
                 }
-                val decoded = app.myspoti.extensions.PatternedBlowfish.open(input,transform,aligned)
-                var leftToSkip = skip
-                while (leftToSkip-- > 0) if (decoded.read() < 0) throw java.io.EOFException("transform: seek past end")
+                val decoded = app.myspoti.extensions.PatternedBlowfish.open(input, transform, aligned)
+                if (skip > 0) {
+                    val discard = ByteArray(minOf(skip, 8192L).toInt())
+                    var leftToSkip = skip
+                    while (leftToSkip > 0) {
+                        val r = decoded.read(discard, 0, minOf(leftToSkip, discard.size.toLong()).toInt())
+                        if (r < 0) throw java.io.EOFException("transform: seek past end")
+                        leftToSkip -= r
+                    }
+                }
                 transformed = decoded
                 val rest = if (available == C.LENGTH_UNSET.toLong()) available else (available-skip).coerceAtLeast(0)
                 transformedLeft = if (dataSpec.length == C.LENGTH_UNSET.toLong()) rest else

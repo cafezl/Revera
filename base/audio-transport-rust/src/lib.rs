@@ -8,8 +8,12 @@ use jni::JNIEnv;
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RANGE};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::sync::OnceLock;
 use std::time::Duration;
+
+const MAX_RANGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FULL_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
 fn response_bytes(status: u16, bytes: Vec<u8>, start: u64, end: u64) -> Result<Vec<u8>, String> {
     let count = end.checked_sub(start).and_then(|n| n.checked_add(1))
@@ -29,9 +33,14 @@ fn response_bytes(status: u16, bytes: Vec<u8>, start: u64, end: u64) -> Result<V
 static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
 
 fn fetch(url: &str, headers: &str, start: u64, end: u64) -> Result<Vec<u8>, String> {
+    let count = end.checked_sub(start).and_then(|n| n.checked_add(1))
+        .and_then(|n| usize::try_from(n).ok()).ok_or("invalid audio range")?;
+    if count > MAX_RANGE_BYTES {
+        return Err("audio range too large".into());
+    }
     let client = CLIENT.get_or_init(|| Client::builder()
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(6))
+        .connect_timeout(Duration::from_millis(2500))
+        .timeout(Duration::from_millis(3800))
         .pool_idle_timeout(Duration::from_secs(15))
         .tcp_nodelay(true)
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
@@ -54,7 +63,20 @@ fn fetch(url: &str, headers: &str, start: u64, end: u64) -> Result<Vec<u8>, Stri
     h.insert(RANGE, HeaderValue::from_str(&format!("bytes={start}-{end}")).map_err(|e| e.to_string())?);
     let response = client.get(parsed).headers(h).send().map_err(|e| format!("CDN transport: {}", e.without_url()))?;
     let status = response.status().as_u16();
-    let bytes = response.bytes().map_err(|e| e.without_url().to_string())?.to_vec();
+    let max_read = match status {
+        206 => (count as u64).checked_add(1).ok_or("range overflow")?,
+        200 => {
+            let needed = end.checked_add(1).ok_or("range overflow")?;
+            if needed > MAX_FULL_RESPONSE_BYTES {
+                return Err("full CDN response exceeds limit".into());
+            }
+            needed
+        }
+        _ => return Err(format!("CDN HTTP {status}")),
+    };
+    let cap = if status == 206 { count } else { (max_read as usize).min(262_144) };
+    let mut bytes = Vec::with_capacity(cap);
+    response.take(max_read).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     response_bytes(status, bytes, start, end)
 }
 

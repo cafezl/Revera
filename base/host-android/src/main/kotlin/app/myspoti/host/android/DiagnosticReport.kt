@@ -24,8 +24,10 @@ object DiagnosticReport {
 
     fun export(context: Context): File {
         // The external dir is what a FileProvider can expose; the internal one is the
-        // fallback for a device with no external storage.
-        val dir = context.getExternalFilesDir(null) ?: context.filesDir
+        // fallback for a device with no external storage. Keep reports inside diagnostics/
+        // so FileProvider only grants access to diagnostic exports.
+        val base = context.getExternalFilesDir(null) ?: context.filesDir
+        val dir = File(base, "diagnostics").apply { mkdirs() }
         val file = File(dir, "diagnostic-${LocalDateTime.now().format(fileStamp)}.txt")
         file.writeText(text(context))
         return file

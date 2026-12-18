@@ -8,12 +8,14 @@ env:   DISCORD_WEBHOOK_URL (required unless --dry-run), GITHUB_TOKEN (optional, 
 The embed carries the release's notes (its CHANGELOG section, without GitHub's generated
 part), a link to the release page and a direct link to the APK. No third-party packages.
 """
-import json, os, re, sys, urllib.request
+import json, os, re, sys, urllib.parse, urllib.request
 
 REPO = os.environ.get("GITHUB_REPOSITORY", "kota-zo/myspoti")
 GREEN = 0x1ED760
 LOGO = f"https://raw.githubusercontent.com/{REPO}/main/docs/brand/myspoti-logo-512.png"
 MAX_DESCRIPTION = 3900  # Discord allows 4096 in an embed description
+TAG_RE = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-beta\.([1-9]\d*))?$")
+WEBHOOK_RE = re.compile(r"^https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/webhooks/\d+/[\w-]+(?:\?[^\s]*)?$")
 
 
 def github(path):
@@ -77,7 +79,12 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     dry = "--dry-run" in sys.argv
     tag = args[0] if args else None
-    release = github(f"releases/tags/{tag}") if tag else github("releases/latest")
+    if tag is not None:
+        if not TAG_RE.match(tag):
+            sys.exit(f"Invalid release tag: {tag!r}")
+        release = github(f"releases/tags/{urllib.parse.quote(tag, safe='')}")
+    else:
+        release = github("releases/latest")
     data = payload(release)
     if dry:
         print(json.dumps(data, indent=2, ensure_ascii=False))
@@ -86,6 +93,8 @@ def main():
     if not hook:
         print("DISCORD_WEBHOOK_URL is not set: nothing posted.")
         return
+    if not WEBHOOK_RE.match(hook):
+        sys.exit("Invalid DISCORD_WEBHOOK_URL: must be an https Discord webhook URL.")
     req = urllib.request.Request(hook, data=json.dumps(data).encode(), method="POST",
                                  headers={"Content-Type": "application/json", "User-Agent": "myspoti-release-bot"})
     with urllib.request.urlopen(req, timeout=20) as r:

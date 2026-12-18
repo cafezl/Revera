@@ -167,13 +167,17 @@ fun SumUpSearchScreen(
     }
     // One relevance-mixed list (songs, artists, albums interleaved) instead of
     // separate type sections — matches how most music apps present search.
-    val mixed = remember(results, filter) { filterSearchResults(results, filter) }
+    val mixed = remember(results, filter) { filterSearchResults(results, filter).distinctBy { it.stableKey() } }
+    val uniqueRecents = remember(recents) { recents.distinctBy { "${it.type}:${it.key}" } }
+    val uniqueShows = remember(results.shows) { results.shows.distinctBy { it.id.ifBlank { it.name } } }
+    val uniqueEpisodes = remember(results.episodes) { results.episodes.distinctBy { it.id } }
     // Profiles are searched only when their chip is on (Spotify keeps them out of Top).
     val profiles by androidx.compose.runtime.produceState(emptyList<app.myspoti.api.MediaCard>(), text, filter) {
         value = emptyList()
         if (filter != SearchFilter.Profiles || text.isBlank()) return@produceState
         kotlinx.coroutines.delay(250)
         value = runCatching { app.myspoti.host.android.MyspotiRuntime.api.search.users(text.trim(), limit = 30).items }.getOrDefault(emptyList())
+            .distinctBy { it.uri }
     }
     val suggestions by androidx.compose.runtime.produceState(emptyList<String>(), text) {
         value = emptyList()
@@ -181,6 +185,7 @@ fun SumUpSearchScreen(
         kotlinx.coroutines.delay(300)
         value = runCatching { app.myspoti.host.android.MyspotiRuntime.api.search.suggestions(text.trim(), 6) }.getOrDefault(emptyList())
             .filter { !it.equals(text.trim(), ignoreCase = true) }
+            .distinct()
     }
 
     LazyColumn(
@@ -240,8 +245,12 @@ fun SumUpSearchScreen(
                         )
                     }
                 }
-                items(recents.size) { i ->
-                    val item = recents[i]
+                items(
+                    count = uniqueRecents.size,
+                    key = { i -> "recent:${uniqueRecents[i].type}:${uniqueRecents[i].key}" },
+                    contentType = { i -> "recent:${uniqueRecents[i].type}" },
+                ) { i ->
+                    val item = uniqueRecents[i]
                     val row: @Composable () -> Unit = { RecentItemRow(
                         item = item,
                         onClick = {
@@ -284,7 +293,11 @@ fun SumUpSearchScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(top = 8.dp),
                 ) {
-                    items(suggestions.size) { i ->
+                    items(
+                        count = suggestions.size,
+                        key = { i -> "suggestion:${suggestions[i]}" },
+                        contentType = { "suggestion" },
+                    ) { i ->
                         val q = suggestions[i]
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -305,7 +318,11 @@ fun SumUpSearchScreen(
                 SearchStatus(text, loading, failed) { searchViewModel.retry() }
             }
             if (filter == SearchFilter.Profiles) {
-                items(profiles.size) { i ->
+                items(
+                    count = profiles.size,
+                    key = { i -> "profile:${profiles[i].uri}" },
+                    contentType = { "profile" },
+                ) { i ->
                     val u = profiles[i]
                     SearchProfileRow(u.title, u.images.firstOrNull()?.url) {
                         dismissKeyboard()
@@ -313,7 +330,11 @@ fun SumUpSearchScreen(
                     }
                 }
             }
-            items(mixed.size) { i ->
+            items(
+                count = mixed.size,
+                key = { i -> mixed[i].stableKey() },
+                contentType = { i -> mixed[i]::class },
+            ) { i ->
                 when (val row = mixed[i]) {
                     is SearchRow.Song -> com.music.spotui.ui.components.SwipeToQueue(row.song) {
                         SearchSongRow(row.song, searchViewModel, onPlayed = {
@@ -353,10 +374,14 @@ fun SumUpSearchScreen(
             }
             // ── Podcasts: shows (→ detail) then individual episodes (→ play) ──
             if (com.music.spotui.data.api.Features.PODCASTS && (filter == SearchFilter.Top || filter == SearchFilter.Podcasts)) {
-            if (results.shows.isNotEmpty()) {
+            if (uniqueShows.isNotEmpty()) {
                 item { SearchSectionHeader(stringResource(R.string.assisted_curation_search_filter_podcasts)) }
-                items(results.shows.size) { i ->
-                    val show = results.shows[i]
+                items(
+                    count = uniqueShows.size,
+                    key = { i -> "show:${uniqueShows[i].id.ifBlank { uniqueShows[i].name }}" },
+                    contentType = { "show" },
+                ) { i ->
+                    val show = uniqueShows[i]
                     SearchShowRow(show) {
                         recordRecent(com.music.spotui.data.preferences.RecentItem(
                             type = "show",
@@ -369,10 +394,14 @@ fun SumUpSearchScreen(
                     }
                 }
             }
-            if (results.episodes.isNotEmpty()) {
+            if (uniqueEpisodes.isNotEmpty()) {
                 item { SearchSectionHeader(stringResource(R.string.assisted_curation_search_filter_episodes)) }
-                items(results.episodes.size) { i ->
-                    val ep = results.episodes[i]
+                items(
+                    count = uniqueEpisodes.size,
+                    key = { i -> "episode:${uniqueEpisodes[i].id}" },
+                    contentType = { "episode" },
+                ) { i ->
+                    val ep = uniqueEpisodes[i]
                     SearchSongRow(ep, searchViewModel, onPlayed = {
                         recordRecent(ep.toRecentItem())
                     }, onLongClick = { menuSong = ep })
@@ -398,6 +427,13 @@ sealed class SearchRow {
     data class Artist(val artist: com.music.spotui.data.entity.ArtistsModel) : SearchRow()
     data class Album(val album: com.music.spotui.data.entity.AlbumsModel) : SearchRow()
     data class Playlist(val playlist: com.music.spotui.data.entity.LibraryEntry) : SearchRow()
+
+    fun stableKey(): String = when (this) {
+        is Song -> "song:${song.id}"
+        is Artist -> "artist:${artist.id.ifBlank { artist.name }}"
+        is Album -> "album:${album.spotifyId.ifBlank { album.name }}"
+        is Playlist -> "playlist:${playlist.spotifyId.ifBlank { playlist.name }}"
+    }
 }
 
 /** The search filter chips (official labels). Podcasts shows shows + episodes. */
@@ -441,7 +477,11 @@ private fun SearchFilterChips(selected: SearchFilter, onSelect: (SearchFilter) -
         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
         val filters = SearchFilter.entries.filter { it != SearchFilter.Podcasts || com.music.spotui.data.api.Features.PODCASTS }
-        items(filters.size) { i ->
+        items(
+            count = filters.size,
+            key = { i -> filters[i].name },
+            contentType = { "filter_chip" },
+        ) { i ->
             val f = filters[i]
             val on = f == selected
             Box(

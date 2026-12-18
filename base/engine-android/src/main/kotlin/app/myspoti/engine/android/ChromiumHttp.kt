@@ -30,10 +30,11 @@ import kotlin.coroutines.resumeWithException
  * the stack supports it), so the core's headers go out as given and bodies come back decoded. It
  * adds no X-Requested-With (that one is the WebView's) and no cookie.
  */
-class ChromiumHttp(context: Context, private val timeoutMs: Long = 30_000) : Http {
+class ChromiumHttp(context: Context, private val timeoutMs: Long = 30_000) : Http, AutoCloseable {
     private val app = context.applicationContext
     private val executor = Executors.newFixedThreadPool(2) { r -> Thread(r, "engine-http").apply { isDaemon = true } }
     private val backend = CompletableDeferred<Backend>()
+    @Volatile private var closed = false
 
     /** "HttpEngine", "Cronet <provider> <version>", "starting", or "unavailable: <why>". */
     @Volatile var status: String = "starting"
@@ -42,23 +43,43 @@ class ChromiumHttp(context: Context, private val timeoutMs: Long = 30_000) : Htt
     init {
         if (Build.VERSION.SDK_INT >= 34) {
             runCatching { PlatformBackend(app) }
-                .onSuccess { status = "HttpEngine"; backend.complete(it) }
+                .onSuccess {
+                    if (closed) runCatching { it.close() }
+                    else { status = "HttpEngine"; backend.complete(it) }
+                }
                 .onFailure { fail(it) }
         } else {
             runCatching {
                 com.google.android.gms.net.CronetProviderInstaller.installProvider(app).addOnCompleteListener { task ->
+                    if (closed) return@addOnCompleteListener
                     if (!task.isSuccessful) return@addOnCompleteListener fail(task.exception ?: IOException("no Google Play services"))
                     runCatching {
                         val provider = org.chromium.net.CronetProvider.getAllProviders(app)
                             .firstOrNull { it.isEnabled && it.name != org.chromium.net.CronetProvider.PROVIDER_NAME_FALLBACK }
                             ?: error("no native Cronet provider")
                         val engine = provider.createBuilder().enableHttp2(true).enableQuic(true).enableBrotli(true).build()
-                        status = "Cronet ${provider.name} ${provider.version}"
-                        backend.complete(CronetBackend(engine))
+                        val b = CronetBackend(engine)
+                        if (closed) {
+                            runCatching { b.close() }
+                        } else {
+                            status = "Cronet ${provider.name} ${provider.version}"
+                            backend.complete(b)
+                        }
                     }.onFailure { fail(it) }
                 }
             }.onFailure { fail(it) }
         }
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        if (backend.isCompleted) {
+            runCatching { backend.getCompleted().close() }
+        } else {
+            backend.completeExceptionally(IOException("ChromiumHttp closed"))
+        }
+        executor.shutdown()
     }
 
     private fun fail(t: Throwable) {
@@ -111,6 +132,7 @@ class ChromiumHttp(context: Context, private val timeoutMs: Long = 30_000) : Htt
     private interface Backend {
         /** Starts [r]; returns how to cancel it. */
         fun start(r: HttpRequest, headers: Map<String, String>, c: Collector, executor: java.util.concurrent.Executor): () -> Unit
+        fun close()
     }
 
     @RequiresApi(34)
@@ -120,7 +142,16 @@ class ChromiumHttp(context: Context, private val timeoutMs: Long = 30_000) : Htt
 
         override fun start(r: HttpRequest, headers: Map<String, String>, c: Collector, executor: java.util.concurrent.Executor): () -> Unit {
             val callback = object : android.net.http.UrlRequest.Callback {
-                override fun onRedirectReceived(q: android.net.http.UrlRequest, i: android.net.http.UrlResponseInfo, url: String) = q.followRedirect()
+                private var hops = 0
+                override fun onRedirectReceived(q: android.net.http.UrlRequest, i: android.net.http.UrlResponseInfo, url: String) {
+                    val err = validateRedirect(r.url, url, headers, ++hops)
+                    if (err != null) {
+                        c.onError(IOException(err))
+                        q.cancel()
+                    } else {
+                        q.followRedirect()
+                    }
+                }
                 override fun onResponseStarted(q: android.net.http.UrlRequest, i: android.net.http.UrlResponseInfo) = q.read(ByteBuffer.allocateDirect(64 * 1024))
                 override fun onReadCompleted(q: android.net.http.UrlRequest, i: android.net.http.UrlResponseInfo, b: ByteBuffer) { c.chunk(b); q.read(b) }
                 override fun onSucceeded(q: android.net.http.UrlRequest, i: android.net.http.UrlResponseInfo) = c.done(i.httpStatusCode, i.headers.asList)
@@ -134,6 +165,10 @@ class ChromiumHttp(context: Context, private val timeoutMs: Long = 30_000) : Htt
             val request = builder.build()
             request.start()
             return { request.cancel() }
+        }
+
+        override fun close() {
+            runCatching { engine.shutdown() }
         }
     }
 
@@ -153,7 +188,16 @@ class ChromiumHttp(context: Context, private val timeoutMs: Long = 30_000) : Htt
     private class CronetBackend(private val engine: org.chromium.net.CronetEngine) : Backend {
         override fun start(r: HttpRequest, headers: Map<String, String>, c: Collector, executor: java.util.concurrent.Executor): () -> Unit {
             val callback = object : org.chromium.net.UrlRequest.Callback() {
-                override fun onRedirectReceived(q: org.chromium.net.UrlRequest, i: org.chromium.net.UrlResponseInfo, url: String) = q.followRedirect()
+                private var hops = 0
+                override fun onRedirectReceived(q: org.chromium.net.UrlRequest, i: org.chromium.net.UrlResponseInfo, url: String) {
+                    val err = validateRedirect(r.url, url, headers, ++hops)
+                    if (err != null) {
+                        c.onError(IOException(err))
+                        q.cancel()
+                    } else {
+                        q.followRedirect()
+                    }
+                }
                 override fun onResponseStarted(q: org.chromium.net.UrlRequest, i: org.chromium.net.UrlResponseInfo) = q.read(ByteBuffer.allocateDirect(64 * 1024))
                 override fun onReadCompleted(q: org.chromium.net.UrlRequest, i: org.chromium.net.UrlResponseInfo, b: ByteBuffer) { c.chunk(b); q.read(b) }
                 override fun onSucceeded(q: org.chromium.net.UrlRequest, i: org.chromium.net.UrlResponseInfo) = c.done(i.httpStatusCode, i.allHeadersAsList)
@@ -167,6 +211,34 @@ class ChromiumHttp(context: Context, private val timeoutMs: Long = 30_000) : Htt
             val request = builder.build()
             request.start()
             return { request.cancel() }
+        }
+
+        override fun close() {
+            runCatching { engine.shutdown() }
+        }
+    }
+
+    companion object {
+        private const val MAX_REDIRECTS = 10
+
+        internal fun validateRedirect(originalUrl: String, targetUrl: String, headers: Map<String, String>, hops: Int): String? {
+            if (hops > MAX_REDIRECTS) return "too many redirects"
+            val target = runCatching { java.net.URI(targetUrl) }.getOrNull() ?: return "invalid redirect URL"
+            if (!"https".equals(target.scheme, ignoreCase = true)) return "redirect must use HTTPS"
+            val hasCredentials = headers.keys.any {
+                it.equals("authorization", ignoreCase = true) || it.equals("client-token", ignoreCase = true)
+            }
+            if (hasCredentials) {
+                val origin = runCatching { java.net.URI(originalUrl) }.getOrNull() ?: return "invalid origin URL"
+                val sameScheme = origin.scheme.equals(target.scheme, ignoreCase = true)
+                val sameHost = origin.host != null && origin.host.equals(target.host, ignoreCase = true)
+                val originPort = if (origin.port == -1) 443 else origin.port
+                val targetPort = if (target.port == -1) 443 else target.port
+                if (!sameScheme || !sameHost || originPort != targetPort) {
+                    return "cross-origin redirect rejected for credentialed request"
+                }
+            }
+            return null
         }
     }
 }

@@ -15,9 +15,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Base64
 
 /**
@@ -53,9 +56,9 @@ class GqlOpsUpdater(private val http: OkHttpClient, private val cache: File) {
         val html = get("https://open.spotify.com/")
         val build = script(html, "appServerConfig")?.let { (it["buildVersion"] as? JsonPrimitive)?.content }
         val urls = LinkedHashSet<String>()
-        BUNDLE.findAll(html).forEach { urls += it.value }
+        BUNDLE.findAll(html).forEach { m -> if (isAllowedBundleUrl(m.value)) urls += m.value }
         script(html, "__CDN_FILE_URLS__")?.values?.forEach { v ->
-            (v as? JsonPrimitive)?.content?.takeIf { it.endsWith(".js") && it.contains("/web-player/") }?.let(urls::add)
+            (v as? JsonPrimitive)?.content?.takeIf(::isAllowedBundleUrl)?.let(urls::add)
         }
         if (urls.isEmpty()) return@withContext null
         // Without a parseable build id, the bundle set is the cache key: otherwise
@@ -74,8 +77,19 @@ class GqlOpsUpdater(private val http: OkHttpClient, private val cache: File) {
         val found = HashMap<String, String>()
         val gate = Semaphore(6)
         coroutineScope {
-            urls.map { url -> async { gate.withPermit { runCatching { get(url) }.getOrNull() } } }.awaitAll()
-        }.filterNotNull().forEach { body -> OP.findAll(body).forEach { m -> found[m.groupValues[1]] = m.groupValues[3] } }
+            urls.map { url ->
+                async {
+                    gate.withPermit {
+                        runCatching {
+                            val body = get(url)
+                            val ops = HashMap<String, String>()
+                            OP.findAll(body).forEach { m -> ops[m.groupValues[1]] = m.groupValues[3] }
+                            ops
+                        }.getOrNull()
+                    }
+                }
+            }.awaitAll()
+        }.filterNotNull().forEach { ops -> found.putAll(ops) }
         // A partial download must not drop operations: keep the known ones it did not see.
         if (found.size < current.names.size / 2) return@withContext null
         val merged = current.names.associateWith { current.hash(it) } + found
@@ -84,13 +98,29 @@ class GqlOpsUpdater(private val http: OkHttpClient, private val cache: File) {
             put("bundleKey", bundleKey)
             putJsonObject("operations") { merged.forEach { (name, hash) -> putJsonObject(name) { put("hash", hash) } } }
         }
-        cache.parentFile?.mkdirs()
-        cache.writeText(json.toString())
+        writeAtomically(cache, json.toString())
         markChecked(now)
         GqlOps(merged)
     }
 
-    private fun markChecked(now: Long) { runCatching { cache.parentFile?.mkdirs(); checked.writeText(now.toString()) } }
+    private fun markChecked(now: Long) { runCatching { writeAtomically(checked, now.toString()) } }
+
+    private fun writeAtomically(target: File, content: String) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.${System.nanoTime()}.tmp")
+        try {
+            tmp.writeText(content)
+            runCatching {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            }.onFailure {
+                if (!tmp.renameTo(target)) {
+                    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
 
     private fun parse(text: String): GqlOps {
         val ops = Bridge.json.parseToJsonElement(text).jsonObject["operations"] as? JsonObject ?: throw GqlException("ops", "no operations in the table")
@@ -119,5 +149,14 @@ class GqlOpsUpdater(private val http: OkHttpClient, private val cache: File) {
 
         private val BUNDLE = Regex("https://open\\.spotifycdn\\.com/cdn/build/web-player/[^\"']+?\\.js")
         private val OP = Regex("new [\\w$]+(?:\\.[\\w$]+)?\\(\"(\\w+)\",\"(query|mutation|subscription)\",\"([0-9a-f]{64})\"")
+
+        private fun isAllowedBundleUrl(url: String): Boolean {
+            val parsed = url.toHttpUrlOrNull() ?: return false
+            if (parsed.scheme != "https") return false
+            val host = parsed.host.lowercase()
+            if (host != "spotifycdn.com" && !host.endsWith(".spotifycdn.com")) return false
+            val path = parsed.encodedPath
+            return path.contains("/web-player/") && path.endsWith(".js")
+        }
     }
 }

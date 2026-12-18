@@ -7,6 +7,7 @@ import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.Lyrics
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -48,6 +49,7 @@ class LyricsViewModel(
     val state: StateFlow<State> = _state
 
     private var loadedKey: String? = null
+    private var loadJob: Job? = null
 
     init {
         // Romanizations an extension gave after the lyrics showed join the lines still shown.
@@ -132,6 +134,8 @@ class LyricsViewModel(
     fun load(track: LyricsApi.Track, force: Boolean = false) {
         val key = track.key
         if (!force && loadedKey == key && _state.value !is State.NotFound) return
+        loadJob?.cancel()
+        loadJob = null
         loadedKey = key
         stopSelecting()
         _triedNothing.value = null
@@ -148,30 +152,34 @@ class LyricsViewModel(
         }
         // The app's own lines shown as soon as they are there (another, better early answer replaces
         // them too); the final ones replace them. Read by song: the next song's prefetch publishes in between.
-        val earlyJob = viewModelScope.launch {
-            var shownEarly: Lyrics? = null
-            LyricsApi.early.collect {
-                val e = LyricsApi.earlyFor(track) ?: return@collect
-                val shown = (_state.value as? State.Loaded)?.lyrics
-                if (loadedKey == key && e != shown && (_state.value is State.Loading || (shown != null && shown === shownEarly))) {
-                    shownEarly = e
-                    _state.value = loadedState(e)
+        loadJob = viewModelScope.launch {
+            val earlyJob = launch {
+                var shownEarly: Lyrics? = null
+                LyricsApi.early.collect {
+                    val e = LyricsApi.earlyFor(track) ?: return@collect
+                    val shown = (_state.value as? State.Loaded)?.lyrics
+                    if (loadedKey == key && e != shown && (_state.value is State.Loading || (shown != null && shown === shownEarly))) {
+                        shownEarly = e
+                        _state.value = loadedState(e)
+                    }
                 }
             }
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            // The cache holds the latest: romanizations that came while this answer was on its way.
-            val lyrics = LyricsApi.fetch(track)?.let { LyricsApi.cached(track) ?: it }
-            earlyJob.cancel()
-            withContext(Dispatchers.Main) {
+            try {
+                // The cache holds the latest: romanizations that came while this answer was on its way.
+                val lyrics = withContext(Dispatchers.IO) {
+                    LyricsApi.fetch(track)?.let { LyricsApi.cached(track) ?: it }
+                }
+                earlyJob.cancel()
                 // A skip during the fetch: don't show the previous song's lyrics.
-                if (loadedKey != key) return@withContext
+                if (loadedKey != key) return@launch
                 val shown = (_state.value as? State.Loaded)?.lyrics
                 _state.value = when {
                     lyrics == null || lyrics.isEmpty -> if (shown != null) _state.value else State.NotFound
                     shown == lyrics -> _state.value
                     else -> loadedState(lyrics)
                 }
+            } finally {
+                earlyJob.cancel()
             }
         }
     }

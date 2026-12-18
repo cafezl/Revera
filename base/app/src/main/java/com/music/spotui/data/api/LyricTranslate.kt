@@ -1,10 +1,13 @@
 package com.music.spotui.data.api
 
 import android.util.Log
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.net.URLEncoder
+import java.util.concurrent.TimeUnit
 
 /** Translates lyric fragments in batches through Google's public endpoint. */
 object LyricTranslate {
@@ -80,20 +83,42 @@ object LyricTranslate {
         }
     }
 
+    private const val MAX_RESPONSE_BYTES = 1024 * 1024
+
+    private val http: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(com.music.spotui.data.DataSaver.interceptor)
+            .build()
+    }
+
     private fun translateText(text: String, targetLang: String): Response? = runCatching {
-        com.music.spotui.data.DataSaver.check()
         val q = URLEncoder.encode(text, "UTF-8")
         val tl = URLEncoder.encode(translatorTag(targetLang), "UTF-8")
-        val conn = (URL(
-            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$tl&dt=t&q=$q"
-        ).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 12_000
-            readTimeout = 12_000
-            setRequestProperty("User-Agent", "Mozilla/5.0")
-        }
-        try {
-            if (conn.responseCode !in 200..299) return null
-            val responseBody = conn.inputStream.bufferedReader().use { it.readText() }
+        val req = Request.Builder()
+            .url("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$tl&dt=t&q=$q")
+            .header("User-Agent", "Mozilla/5.0")
+            .build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            if (resp.body.contentLength() > MAX_RESPONSE_BYTES) throw IOException("Translate response too large")
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            resp.body.byteStream().use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > MAX_RESPONSE_BYTES) throw IOException("Translate response too large")
+                    out.write(buf, 0, n)
+                }
+            }
+            val responseBody = out.toByteArray().decodeToString()
             val root = JSONArray(responseBody)
             val chunks = root.optJSONArray(0)
                 ?: return null
@@ -104,8 +129,6 @@ object LyricTranslate {
                 }
             }.ifBlank { return null }
             Response(translated, root.optString(2).ifBlank { null })
-        } finally {
-            conn.disconnect()
         }
     }.getOrElse {
         Log.e(TAG, "translate failed", it)

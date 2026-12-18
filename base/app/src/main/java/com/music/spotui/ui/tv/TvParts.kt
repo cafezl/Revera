@@ -13,7 +13,6 @@
 // Parts adapted from Android's JetStream sample (https://github.com/android/tv-samples), Copyright 2023 Google LLC, Apache License 2.0.
 package com.music.spotui.ui.tv
 
-import android.os.Build
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -57,7 +56,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -359,8 +357,13 @@ private fun TvHeroSlide(item: TvHeroItem) {
     val tint = rememberTvTint(item.imageUrl, item.title)
     Box(Modifier.fillMaxSize().background(lerp(tint, Color.Black, 0.45f))) {
         if (item.imageUrl.isNotBlank()) {
-            GlideImage(model = item.imageUrl, contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().alpha(0.6f).then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(40.dp) else Modifier))
+            GlideImage(
+                model = item.imageUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().alpha(0.6f),
+                requestBuilderTransform = { it.override(128, 128) },
+            )
         } else {
             val (a, b) = tvSeedColors(item.title)
             Box(Modifier.fillMaxSize().background(Brush.linearGradient(listOf(b, a))))
@@ -388,24 +391,42 @@ private fun TvHeroSlide(item: TvHeroItem) {
 @Composable
 internal fun TvShelfSkeleton(rows: Int = 3, hero: Boolean = false) {
     val t = rememberInfiniteTransition(label = "sk")
-    val a by t.animateFloat(0.05f, 0.16f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "a")
-    val bar = Color.White.copy(alpha = a)
+    val alphaState = t.animateFloat(0.05f, 0.16f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "a")
+    val alphaProvider = remember(alphaState) { { alphaState.value } }
     Column(Modifier.fillMaxSize().padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(TvSpace.section)) {
-        if (hero) Box(Modifier.padding(horizontal = TvSpace.start).fillMaxWidth().height(300.dp).clip(RoundedCornerShape(14.dp)).background(bar))
-        else SkeletonRow(bar, 196.dp, 5)
-        repeat(rows) { SkeletonRow(bar, 156.dp, 7) }
+        if (hero) {
+            Box(
+                Modifier.padding(horizontal = TvSpace.start).fillMaxWidth().height(300.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .drawBehind { drawRect(Color.White.copy(alpha = alphaProvider())) }
+            )
+        } else {
+            SkeletonRow(alphaProvider, 196.dp, 5)
+        }
+        repeat(rows) { SkeletonRow(alphaProvider, 156.dp, 7) }
     }
 }
 
 @Composable
-private fun SkeletonRow(bar: Color, cardSize: Dp, cards: Int) {
+private fun SkeletonRow(alphaProvider: () -> Float, cardSize: Dp, cards: Int) {
     Column {
-        Box(Modifier.padding(start = TvSpace.start, bottom = 16.dp).width(200.dp).height(22.dp).clip(RoundedCornerShape(5.dp)).background(bar))
+        Box(
+            Modifier.padding(start = TvSpace.start, bottom = 16.dp).width(200.dp).height(22.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .drawBehind { drawRect(Color.White.copy(alpha = alphaProvider())) }
+        )
         Row(Modifier.padding(start = TvSpace.start), horizontalArrangement = Arrangement.spacedBy(TvSpace.item)) {
             repeat(cards) {
                 Column {
-                    Box(Modifier.size(cardSize).clip(RoundedCornerShape(12.dp)).background(bar))
-                    Box(Modifier.padding(top = 12.dp).width(cardSize * 0.7f).height(12.dp).clip(RoundedCornerShape(4.dp)).background(bar))
+                    Box(
+                        Modifier.size(cardSize).clip(RoundedCornerShape(12.dp))
+                            .drawBehind { drawRect(Color.White.copy(alpha = alphaProvider())) }
+                    )
+                    Box(
+                        Modifier.padding(top = 12.dp).width(cardSize * 0.7f).height(12.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .drawBehind { drawRect(Color.White.copy(alpha = alphaProvider())) }
+                    )
                 }
             }
         }

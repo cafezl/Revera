@@ -71,6 +71,7 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
 
     private val currentGain = FloatArray(slots)
     private var currentPreamp = 0f
+    private val baseTan = FloatArray(slots)
     private val a1 = FloatArray(slots)
     private val a2 = FloatArray(slots)
     private val a3 = FloatArray(slots)
@@ -79,6 +80,9 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
     private val m2 = FloatArray(slots)
     private val active = IntArray(slots)
     private val running = BooleanArray(slots)
+    private var activeCount = 0
+    private var cachedPreamp = 1f
+    private var coeffsDirty = true
     /** Two integrator states per band and channel. */
     private var state = FloatArray(0)
     private var frame = FloatArray(0)
@@ -99,6 +103,11 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
         // Held 50 ms after a peak (longer than a period of the lowest band), then back up in about 200 ms.
         holdFrames = sampleRate / 20
         release = 1f - kotlin.math.exp(-1f / (0.2f * sampleRate))
+        for (i in 0 until slots) {
+            val hz = EqBands.FREQUENCIES[i].coerceIn(10f, sampleRate * 0.45f)
+            baseTan[i] = tan(Math.PI * hz / sampleRate).toFloat()
+        }
+        coeffsDirty = true
         return inputAudioFormat
     }
 
@@ -108,10 +117,12 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
         val t = source()
         for (i in 0 until slots) currentGain[i] = t?.gainsDb?.get(i) ?: 0f
         currentPreamp = t?.preampDb ?: 0f
+        coeffsDirty = true
     }
 
     override fun onReset() {
         channels = 0; sampleRate = 0; state = FloatArray(0); frame = FloatArray(0)
+        activeCount = 0; cachedPreamp = 1f; coeffsDirty = true
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -137,10 +148,27 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
         var left = frames
         while (left > 0) {
             val block = min(left, GLIDE_FRAMES)
-            for (i in 0 until slots) currentGain[i] += ((gains?.get(i) ?: 0f) - currentGain[i]) * GLIDE_RATE
-            currentPreamp += (preampTarget - currentPreamp) * GLIDE_RATE
-            val n = prepare()
-            val preamp = 10f.pow(currentPreamp / 20f)
+            var changed = false
+            for (i in 0 until slots) {
+                val tgt = gains?.get(i) ?: 0f
+                val diff = tgt - currentGain[i]
+                if (diff != 0f) {
+                    currentGain[i] = if (abs(diff) < SNAP_DB) tgt else currentGain[i] + diff * GLIDE_RATE
+                    changed = true
+                }
+            }
+            val preampDiff = preampTarget - currentPreamp
+            if (preampDiff != 0f) {
+                currentPreamp = if (abs(preampDiff) < SNAP_DB) preampTarget else currentPreamp + preampDiff * GLIDE_RATE
+                changed = true
+            }
+            if (changed || coeffsDirty) {
+                activeCount = prepare()
+                cachedPreamp = if (currentPreamp == 0f) 1f else 10f.pow(currentPreamp / 20f)
+                coeffsDirty = false
+            }
+            val n = activeCount
+            val preamp = cachedPreamp
             repeat(block) {
                 var peak = 0f
                 for (c in 0 until channels) {
@@ -191,8 +219,7 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
 
     private fun coefficients(i: Int) {
         val a = 10f.pow(currentGain[i] / 40f)
-        val hz = EqBands.FREQUENCIES[i].coerceIn(10f, sampleRate * 0.45f)
-        val base = tan(Math.PI * hz / sampleRate).toFloat()
+        val base = baseTan[i]
         val g: Float
         val k: Float
         when (i) {
@@ -238,6 +265,8 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
         const val GLIDE_FRAMES = 64
         /** The part of what is left of a change made at each step (about 18 ms to get there). */
         const val GLIDE_RATE = 0.08f
+        /** Snap to target once within this threshold so static curves settle and skip recalculation. */
+        const val SNAP_DB = 0.005f
         /** About an octave wide. */
         const val BELL_Q = 1.41f
         const val SHELF_Q = 0.707f

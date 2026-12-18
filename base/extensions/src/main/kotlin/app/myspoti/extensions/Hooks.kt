@@ -172,7 +172,7 @@ data class AudioStream(
                 if (manifest.length > MAX_MANIFEST) throw ExtensionException("audio-source: manifest over 1 MB")
                 val mpd = runCatching { String(java.util.Base64.getMimeDecoder().decode(manifest)) }.getOrNull()
                 if (mpd == null || !mpd.contains("<MPD")) throw ExtensionException("audio-source: manifest is not a base64 MPEG-DASH manifest")
-                Regex("(?:initialization|media)=\"([^\"]+)\"").findAll(mpd).forEach { checkUrl("audio-source", it.groupValues[1].replace("&amp;", "&")) }
+                extractMpdUrls(mpd).forEach { checkUrl("audio-source", it) }
                 return base.copy(manifest = manifest)
             }
             val url = (o["url"] as? JsonPrimitive)?.contentOrNull ?: return null
@@ -209,6 +209,62 @@ internal fun checkUrl(hook: String, url: String) {
     if (scheme != "https" && scheme != "http") throw ExtensionException("$hook: the url must be http(s)")
     val host = runCatching { java.net.URI(url).host?.lowercase() }.getOrNull() ?: throw ExtensionException("$hook: not a URL")
     if (ExtensionRuntime.isPrivate(host)) throw ExtensionException("$hook: $host is a local address")
+}
+
+/**
+ * Parses an MPEG-DASH MPD XML document (with XXE/DOCTYPE disabled) and extracts all URLs that
+ * must be validated: `<BaseURL>` elements plus `initialization`, `media`, and `sourceURL` attributes.
+ */
+internal fun extractMpdUrls(mpd: String): List<String> {
+    if (mpd.contains("<!DOCTYPE", ignoreCase = true) || mpd.contains("<!ENTITY", ignoreCase = true)) {
+        throw ExtensionException("manifest: DOCTYPE and ENTITY declarations are not allowed")
+    }
+    val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+        isNamespaceAware = false
+        isXIncludeAware = false
+        isExpandEntityReferences = false
+        runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+        runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+        runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+        runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
+    }
+    val doc = runCatching {
+        factory.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(mpd)))
+    }.getOrElse { throw ExtensionException("manifest: not a valid MPEG-DASH XML", it) }
+    val root = doc.documentElement
+    if (root == null || root.tagName.substringAfter(':') != "MPD") {
+        throw ExtensionException("manifest: root element is not MPD")
+    }
+    val baseUrls = mutableListOf<String>()
+    val attrUrls = mutableListOf<String>()
+    fun walk(node: org.w3c.dom.Node) {
+        if (node.nodeType == org.w3c.dom.Node.ELEMENT_NODE) {
+            val el = node as org.w3c.dom.Element
+            if (el.tagName.substringAfter(':') == "BaseURL") {
+                val text = el.textContent?.trim().orEmpty()
+                if (text.isNotEmpty()) baseUrls += text
+            }
+            val attrs = el.attributes
+            for (i in 0 until attrs.length) {
+                val a = attrs.item(i)
+                val attrName = a.nodeName.substringAfter(':')
+                if (attrName == "initialization" || attrName == "media" || attrName == "sourceURL") {
+                    val v = a.nodeValue?.trim().orEmpty()
+                    if (v.isNotEmpty()) attrUrls += v
+                }
+            }
+        }
+        val children = node.childNodes
+        for (i in 0 until children.length) walk(children.item(i))
+    }
+    walk(root)
+    val out = mutableListOf<String>()
+    out += baseUrls
+    for (u in attrUrls) {
+        val hasScheme = u.startsWith("//") || u.indexOf(':').let { idx -> idx > 0 && u.indexOf('/').let { sl -> sl < 0 || idx < sl } }
+        if (hasScheme || baseUrls.isEmpty()) out += u
+    }
+    return out
 }
 
 /** Headers an extension may not set on a media request (the app or the transport sets them). */
@@ -292,6 +348,10 @@ data class DownloadFile(
             if (format == "dash-flac") {
                 if (manifest == null) throw ExtensionException("download-source: dash-flac needs \"manifest\" (base64)")
                 if (manifest.length > MAX_MANIFEST) throw ExtensionException("download-source: manifest over 1 MB")
+                val mpd = runCatching { String(java.util.Base64.getMimeDecoder().decode(manifest)) }.getOrNull()
+                if (mpd != null && mpd.contains("<MPD")) {
+                    extractMpdUrls(mpd).forEach { checkUrl("download-source", it) }
+                }
             } else {
                 url ?: return null
                 checkUrl("download-source", url)
