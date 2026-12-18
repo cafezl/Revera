@@ -37,6 +37,13 @@ object AudioAlign {
     private const val BANDS = 32
     private const val FRAME_S = HOP.toDouble() / SR
 
+    private val rustAvailable: Boolean = runCatching {
+        System.loadLibrary("orpheon_audio")
+        true
+    }.getOrDefault(false)
+
+    private external fun featuresNative(samples: FloatArray): DoubleArray?
+
     data class Segment(val songStartMs: Long, val songEndMs: Long, val offsetMs: Long)
 
     /** Piecewise-constant map; outside the segments the nearest one applies. */
@@ -295,6 +302,14 @@ object AudioAlign {
     /** [frames][BANDS] spectral flux, z-scored per band. */
     fun features(x: FloatArray): Array<DoubleArray> {
         val nf = if (x.size < N) 0 else 1 + (x.size - N) / HOP
+        if (nf == 0) return emptyArray()
+        if (rustAvailable) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException("Audio feature extraction interrupted")
+            val flat = runCatching { featuresNative(x) }.getOrNull()
+            if (flat != null && flat.size == nf * BANDS) {
+                return Array(nf) { fr -> flat.copyOfRange(fr * BANDS, (fr + 1) * BANDS) }
+            }
+        }
         val win = DoubleArray(N) { 0.5 - 0.5 * cos(2 * PI * it / (N - 1)) }
         val edges = DoubleArray(BANDS + 1) { 80.0 * Math.pow(5000.0 / 80.0, it.toDouble() / BANDS) }
         val binOf = IntArray(N / 2 + 1) { b ->

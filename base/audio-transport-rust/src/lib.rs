@@ -1,5 +1,9 @@
-use jni::objects::{JClass, JString};
-use jni::sys::jbyteArray;
+pub mod dash_flac;
+pub mod dsp;
+pub mod safe_net;
+
+use jni::objects::{JByteArray, JClass, JFloatArray, JString};
+use jni::sys::{jbyteArray, jdouble, jdoubleArray, jfloatArray, jint};
 use jni::JNIEnv;
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RANGE};
@@ -30,6 +34,15 @@ fn fetch(url: &str, headers: &str, start: u64, end: u64) -> Result<Vec<u8>, Stri
         .timeout(Duration::from_secs(6))
         .pool_idle_timeout(Duration::from_secs(15))
         .tcp_nodelay(true)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.url().scheme() != "https" {
+                attempt.error("audio CDN redirect must use HTTPS")
+            } else if attempt.previous().len() >= 10 {
+                attempt.error("too many audio CDN redirects")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)?;
     let parsed = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
     if parsed.scheme() != "https" { return Err("audio CDN must use HTTPS".into()); }
@@ -64,6 +77,113 @@ pub extern "system" fn Java_app_myspoti_engine_android_RustAudioTransport_fetchN
             let _ = env.throw_new("java/io/IOException", error);
             std::ptr::null_mut()
         }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_music_spotui_video_AudioAlign_featuresNative(
+    env: JNIEnv,
+    _class: JClass,
+    samples: JFloatArray,
+) -> jdoubleArray {
+    let len = match env.get_array_length(&samples) {
+        Ok(n) if n >= 0 => n as usize,
+        _ => return std::ptr::null_mut(),
+    };
+    let mut pcm = vec![0.0f32; len];
+    if env.get_float_array_region(&samples, 0, &mut pcm).is_err() {
+        return std::ptr::null_mut();
+    }
+    let flat = dsp::audio_align_features(&pcm);
+    let out = match env.new_double_array(flat.len() as i32) {
+        Ok(a) => a,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if !flat.is_empty() && env.set_double_array_region(&out, 0, &flat).is_err() {
+        return std::ptr::null_mut();
+    }
+    out.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_myspoti_automix_RustDsp_onsetFeaturesNative(
+    env: JNIEnv,
+    _class: JClass,
+    mid: JFloatArray,
+    length: jint,
+    bass_low_hz: jdouble,
+    bass_high_hz: jdouble,
+) -> jfloatArray {
+    let arr_len = match env.get_array_length(&mid) {
+        Ok(n) if n >= 0 => n as usize,
+        _ => return std::ptr::null_mut(),
+    };
+    let effective = (length.max(0) as usize).min(arr_len);
+    let mut pcm = vec![0.0f32; effective];
+    if effective > 0 && env.get_float_array_region(&mid, 0, &mut pcm).is_err() {
+        return std::ptr::null_mut();
+    }
+    let packed = dsp::automix_onset_features(&pcm, effective, bass_low_hz, bass_high_hz);
+    let out = match env.new_float_array(packed.len() as i32) {
+        Ok(a) => a,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    if !packed.is_empty() && env.set_float_array_region(&out, 0, &packed).is_err() {
+        return std::ptr::null_mut();
+    }
+    out.into_raw()
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_music_spotui_data_offline_DashFlacRemux_extractStreamInfoNative(
+    env: JNIEnv,
+    _class: JClass,
+    init: JByteArray,
+) -> jbyteArray {
+    let bytes = match env.convert_byte_array(init) {
+        Ok(b) => b,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    match dash_flac::extract_stream_info(&bytes) {
+        Some(info) => match env.byte_array_from_slice(&info) {
+            Ok(a) => a.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        },
+        None => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_music_spotui_data_offline_DashFlacRemux_extractMdatNative(
+    env: JNIEnv,
+    _class: JClass,
+    seg: JByteArray,
+) -> jbyteArray {
+    let bytes = match env.convert_byte_array(seg) {
+        Ok(b) => b,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let payload = dash_flac::extract_mdat_payloads(&bytes);
+    match env.byte_array_from_slice(&payload) {
+        Ok(a) => a.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_myspoti_extensions_SafeNet_isPrivateAddressNative(
+    env: JNIEnv,
+    _class: JClass,
+    addr: JByteArray,
+) -> jint {
+    let bytes = match env.convert_byte_array(addr) {
+        Ok(b) => b,
+        Err(_) => return -1,
+    };
+    match safe_net::is_private_address(&bytes) {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => -1,
     }
 }
 

@@ -20,13 +20,25 @@ internal object DashFlacRemux {
     private const val TAG = "DashFlacRemux"
     private val UA get() = OfflineDownloader.DownloadUa
     private const val PARALLEL_SEGMENTS = 3
+    private val INIT_RE = Regex("initialization=\"([^\"]+)\"")
+    private val MEDIA_RE = Regex("media=\"([^\"]+)\"")
+    private val START_NUM_RE = Regex("startNumber=\"(\\d+)\"")
+    private val SEG_RE = Regex("<S\\b[^>]*/?>")
+    private val REPEAT_RE = Regex("\\br=\"(\\d+)\"")
+    private val rustAvailable: Boolean = runCatching {
+        System.loadLibrary("orpheon_audio")
+        true
+    }.getOrDefault(false)
+
+    private external fun extractStreamInfoNative(init: ByteArray): ByteArray?
+    private external fun extractMdatNative(seg: ByteArray): ByteArray?
 
     /** [streamUrl] is either a `data:application/dash+xml;base64,…` URI or the MPD text itself. */
     fun download(streamUrl: String, outFile: java.io.File, headers: Map<String, String> = emptyMap()): Boolean = runCatching {
         val mpd = mpdFromUrl(streamUrl) ?: return false
-        val initUrl = htmlUnescape(Regex("initialization=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1) ?: return false)
-        val mediaTmpl = htmlUnescape(Regex("media=\"([^\"]+)\"").find(mpd)?.groupValues?.get(1) ?: return false)
-        val startNumber = Regex("startNumber=\"(\\d+)\"").find(mpd)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+        val initUrl = htmlUnescape(INIT_RE.find(mpd)?.groupValues?.get(1) ?: return false)
+        val mediaTmpl = htmlUnescape(MEDIA_RE.find(mpd)?.groupValues?.get(1) ?: return false)
+        val startNumber = START_NUM_RE.find(mpd)?.groupValues?.get(1)?.toIntOrNull() ?: 1
         val segCount = segmentCount(mpd)
         if (segCount <= 0) return false
 
@@ -67,14 +79,17 @@ internal object DashFlacRemux {
     /** Segment count from a SegmentTimeline (`<S d= r=/>`; r is a repeat count). */
     private fun segmentCount(mpd: String): Int {
         var total = 0
-        for (m in Regex("<S\\b[^>]*/?>").findAll(mpd)) {
-            total += 1 + (Regex("\\br=\"(\\d+)\"").find(m.value)?.groupValues?.get(1)?.toIntOrNull() ?: 0)
+        for (m in SEG_RE.findAll(mpd)) {
+            total += 1 + (REPEAT_RE.find(m.value)?.groupValues?.get(1)?.toIntOrNull() ?: 0)
         }
         return total
     }
 
     /** Pull the 34-byte STREAMINFO out of an init segment's `dfLa` box. */
     private fun flacStreamInfoFromInit(init: ByteArray): ByteArray? {
+        if (rustAvailable) {
+            return runCatching { extractStreamInfoNative(init) }.getOrNull()
+        }
         val tag = byteArrayOf(0x64, 0x66, 0x4c, 0x61) // "dfLa"
         val k = indexOf(init, tag)
         if (k < 0 || k + 12 > init.size) return null
@@ -87,6 +102,13 @@ internal object DashFlacRemux {
 
     /** Append every `mdat` box payload (the FLAC frames) from an MP4 fragment. */
     private fun writeMdatPayloads(seg: ByteArray, out: java.io.OutputStream) {
+        if (rustAvailable) {
+            val payload = runCatching { extractMdatNative(seg) }.getOrNull()
+            if (payload != null) {
+                out.write(payload)
+                return
+            }
+        }
         var i = 0
         while (i + 8 <= seg.size) {
             var size = ((seg[i].toLong() and 0xFF) shl 24) or ((seg[i + 1].toLong() and 0xFF) shl 16) or
@@ -99,7 +121,8 @@ internal object DashFlacRemux {
             } else if (size == 0L) {
                 size = (seg.size - i).toLong()
             }
-            if (size < hdr) break
+            val remaining = (seg.size - i).toLong()
+            if (size < hdr || size > remaining) break
             if (seg[i + 4] == 0x6D.toByte() && seg[i + 5] == 0x64.toByte() &&
                 seg[i + 6] == 0x61.toByte() && seg[i + 7] == 0x74.toByte() // "mdat"
             ) {
