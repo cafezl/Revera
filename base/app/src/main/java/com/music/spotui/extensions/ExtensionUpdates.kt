@@ -77,7 +77,7 @@ object ExtensionUpdates {
         if (initial == null || initial.scheme != "https" || initial.host.isBlank()) throw ExtensionException("an https address is needed")
         SafeNet.checkUrlHost(initial.host)
         if (com.music.spotui.data.DataSaver.active) throw ExtensionException("the data saver is on")
-        var currentUrl = initial
+        var currentUrl: okhttp3.HttpUrl = initial
         var currentMethod = method
         var currentBody = body
         var redirects = 0

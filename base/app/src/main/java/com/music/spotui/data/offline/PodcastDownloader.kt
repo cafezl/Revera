@@ -366,7 +366,7 @@ object PodcastDownloader {
     private class Probe(val bytes: Long, val type: String, val finalUrl: String)
 
     /** HEAD with HTTPS-only, public-host redirects followed: the content type, size, and final URL. */
-    private fun probe(url: String): Probe = runCatching {
+    private fun probe(url: String): Probe = try {
         var current = url.toHttpUrlOrNull()?.takeIf(::isSafeHttpsUrl)
             ?: throw IOException("Unsafe podcast URL")
         var redirects = 0
@@ -390,7 +390,12 @@ object PodcastDownloader {
                 return Probe(len, resp.header("Content-Type").orEmpty(), current.toString())
             }
         }
-    }.onFailure { Log.w(TAG, "HEAD failed: ${it.message}") }.getOrDefault(Probe(-1L, "", url))
+        @Suppress("UNREACHABLE_CODE")
+        Probe(-1L, "", url)
+    } catch (t: Throwable) {
+        Log.w(TAG, "HEAD failed: ${t.message}")
+        Probe(-1L, "", url)
+    }
 
     /** The cover, when the publisher has one; a missing cover must not fail the download. */
     private fun fetchCover(url: String, out: File) {

@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import app.myspoti.engine.BuildConfig
+import app.myspoti.engine.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -92,7 +93,7 @@ object AppUpdater {
             result.exceptionOrNull()?.let {
                 android.util.Log.w("AppUpdater", "update failed", it)
                 _state.value = if (it is ApkSignatureMismatch) {
-                    State.Failed(app.getString(app.myspoti.engine.R.string.sys_update_conflict), onlyByHand = true)
+                    State.Failed(app.getString(R.string.sys_update_conflict), onlyByHand = true)
                 } else {
                     State.Failed(it.message ?: it.javaClass.simpleName)
                 }

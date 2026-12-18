@@ -1285,7 +1285,7 @@ object LyricsApi {
             health.skipped()
             return null
         }
-        return runCatching {
+        return try {
             val client = if (timeoutMs == 5000) http else http.newBuilder()
                 .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
                 .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
@@ -1324,9 +1324,11 @@ object LyricsApi {
                     return body
                 }
             }
-        }.getOrElse {
-            Log.d("LyricsApi", "request failed: ${it.message}")
-            if (provider == null || it is com.music.spotui.data.DataSaver.Blocked) health.skipped() else health.failed(provider)
+            @Suppress("UNREACHABLE_CODE")
+            null
+        } catch (t: Throwable) {
+            Log.d("LyricsApi", "request failed: ${t.message}")
+            if (provider == null || t is com.music.spotui.data.DataSaver.Blocked) health.skipped() else health.failed(provider)
             null
         }
     }
