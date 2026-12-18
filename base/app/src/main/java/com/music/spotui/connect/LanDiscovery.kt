@@ -39,7 +39,7 @@ object LanDiscovery {
     /** Before Android 14 NsdManager resolves one service at a time: the others wait here. */
     private val waiting = ArrayDeque<NsdServiceInfo>()
     private var resolving = false
-    private var resolveGen = 0
+    @Volatile private var resolveGen = 0
     private var resolveTimeout: Runnable? = null
     private const val RESOLVE_MS = 5_000L
 

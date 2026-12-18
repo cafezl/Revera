@@ -293,6 +293,7 @@ class FileStore(private val file: File) : Storage, AutoCloseable {
     }
     private var dirty = false
     private var scheduled: java.util.concurrent.ScheduledFuture<*>? = null
+    private val ioLock = Any()
 
     @Synchronized override fun get(key: String): String? = values[key]
     @Synchronized override fun set(key: String, json: String) { values[key] = json; scheduleSave() }
@@ -309,17 +310,19 @@ class FileStore(private val file: File) : Storage, AutoCloseable {
 
     /** Writes any pending changes to disk immediately. */
     fun flush() {
-        val snapshot: Map<String, String>
-        synchronized(this) {
-            scheduled?.cancel(false)
-            scheduled = null
-            if (!dirty) return
-            dirty = false
-            snapshot = LinkedHashMap(values)
-        }
-        writeAtomically(file, RegistryJson.encodeToString(MAP, snapshot))
-        synchronized(this) {
-            if (!dirty) PENDING.remove(key, this)
+        synchronized(ioLock) {
+            val snapshot: Map<String, String>
+            synchronized(this) {
+                scheduled?.cancel(false)
+                scheduled = null
+                if (!dirty) return
+                dirty = false
+                snapshot = LinkedHashMap(values)
+            }
+            writeAtomically(file, RegistryJson.encodeToString(MAP, snapshot))
+            synchronized(this) {
+                if (!dirty) PENDING.remove(key, this)
+            }
         }
     }
 

@@ -112,13 +112,18 @@ class OkHttpScripts(
             try {
                 call.execute().use { resp ->
                     val code = resp.code
-                    if (code in REDIRECT_CODES && allowedUrl != null) {
+                    if (code in REDIRECT_CODES) {
                         val location = resp.header("Location")
                         if (!location.isNullOrBlank()) {
                             if (hops >= MAX_REDIRECTS) throw IOException("too many redirects")
-                            val resolved = resp.request.url.resolve(location)?.toString()
+                            val resolvedUrl = resp.request.url.resolve(location)
                                 ?: throw IOException("invalid redirect url")
-                            if (!allowedUrl.invoke(resolved)) throw IOException("redirect host not allowed")
+                            val resolved = resolvedUrl.toString()
+                            if (allowedUrl != null) {
+                                if (!allowedUrl.invoke(resolved)) throw IOException("redirect host not allowed")
+                            } else if (resolvedUrl.scheme != "https") {
+                                throw IOException("redirect must use https")
+                            }
                             hops++
                             currentUrl = resolved
                             if (code == 303 || ((code == 301 || code == 302) && currentMethod == "POST")) {

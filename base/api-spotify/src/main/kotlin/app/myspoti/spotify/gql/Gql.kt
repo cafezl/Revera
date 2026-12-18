@@ -121,9 +121,11 @@ class SpotifyHttp(
         val store = tokenStore ?: return
         ioScope.launch {
             val loaded = parseStoredWebToken(runCatching { store.load("$id-web") }.getOrNull())
-            if (deviceId == id) {
-                storedWebCache = loaded
-                storedWebDevice = id
+            lock.withLock {
+                if (deviceId == id && storedWebDevice != id) {
+                    storedWebCache = loaded
+                    storedWebDevice = id
+                }
             }
         }
     }

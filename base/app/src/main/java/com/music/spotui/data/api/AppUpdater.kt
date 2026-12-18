@@ -21,7 +21,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -179,36 +178,10 @@ object AppUpdater {
     @Suppress("DEPRECATION")
     private fun getArchiveInfo(pm: PackageManager, path: String): PackageInfo? =
         if (Build.VERSION.SDK_INT >= 33) {
-            pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
-        } else if (Build.VERSION.SDK_INT >= 28) {
-            pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNING_CERTIFICATES)
+            pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(0L))
         } else {
-            pm.getPackageArchiveInfo(path, PackageManager.GET_SIGNATURES)
+            pm.getPackageArchiveInfo(path, 0)
         }
-
-    @Suppress("DEPRECATION")
-    private fun getInstalledInfo(pm: PackageManager, pkg: String): PackageInfo? =
-        if (Build.VERSION.SDK_INT >= 33) {
-            pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
-        } else if (Build.VERSION.SDK_INT >= 28) {
-            pm.getPackageInfo(pkg, PackageManager.GET_SIGNING_CERTIFICATES)
-        } else {
-            pm.getPackageInfo(pkg, PackageManager.GET_SIGNATURES)
-        }
-
-    @Suppress("DEPRECATION")
-    private fun signingCertDigests(info: PackageInfo): Set<String> {
-        val sigs = if (Build.VERSION.SDK_INT >= 28) {
-            val signingInfo = info.signingInfo ?: return emptySet()
-            if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners else signingInfo.signingCertificateHistory
-        } else {
-            info.signatures
-        } ?: return emptySet()
-        val md = MessageDigest.getInstance("SHA-256")
-        return sigs.map { sig ->
-            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
-        }.toSet()
-    }
 
     /** Streams the APK into an installer session; [StatusReceiver] gets the outcome. */
     private suspend fun install(context: Context, apk: File) = withContext(Dispatchers.IO) {

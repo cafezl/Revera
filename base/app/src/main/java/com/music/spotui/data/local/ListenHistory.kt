@@ -71,9 +71,9 @@ object ListenHistory {
                 list.add(listen)
                 if (list.size > MAX_RETAINED_LISTENS) list.removeAt(0)
             }
-        }
-        ioExecutor.execute {
-            runCatching { f.appendText(line + "\n") }
+            ioExecutor.execute {
+                runCatching { f.appendText(line + "\n") }
+            }
         }
     }
 
@@ -81,12 +81,9 @@ object ListenHistory {
     private var loaded: MutableList<Listen>? = null
 
     fun all(): List<Listen> {
-        synchronized(lock) {
-            loaded?.let { return it.toList() }
-        }
-        drainIo()
         return synchronized(lock) {
             loaded?.let { return@synchronized it.toList() }
+            drainIo()
             val f = file?.takeIf { it.exists() } ?: return@synchronized emptyList()
             val list = ArrayList<Listen>()
             runCatching {
@@ -114,8 +111,7 @@ object ListenHistory {
     }
 
     fun clear() {
-        drainIo()
-        synchronized(lock) { loaded = null; file?.delete(); owner()?.delete() }
+        synchronized(lock) { drainIo(); loaded = null; file?.delete(); owner()?.delete() }
     }
 
     /*
@@ -141,8 +137,8 @@ object ListenHistory {
 
     /** Leaving the account [key] (its stamp wins): its history goes aside, the next account starts with none. */
     fun park(key: String?) {
-        drainIo()
         synchronized(lock) {
+            drainIo()
             val f = file ?: return@synchronized
             val owner = ownerKey() ?: key ?: "unclaimed-${System.currentTimeMillis()}"
             runCatching { if (f.exists()) moveInto(f, parked(owner)!!) }
@@ -153,8 +149,8 @@ object ListenHistory {
 
     /** The account [key] is signed in: its own history is the one shown; one with no owner yet becomes its own. */
     fun claim(key: String) {
-        drainIo()
         synchronized(lock) {
+            drainIo()
             val f = file ?: return@synchronized
             val owner = ownerKey()
             if (owner == key) return@synchronized
@@ -169,8 +165,7 @@ object ListenHistory {
 
     /** The account [key] is removed from the phone: its history put aside goes with it. */
     fun forget(key: String) {
-        drainIo()
-        synchronized(lock) { parked(key)?.delete(); Unit }
+        synchronized(lock) { drainIo(); parked(key)?.delete(); Unit }
     }
 
     data class Ranked(val name: String, val subtitle: String, val cover: String, val count: Int, val minutes: Long)

@@ -132,10 +132,10 @@ internal fun TvSettings(onBlackout: () -> Unit) {
                 val name = when (id) {
                     ACCOUNT_SOURCE -> accountLabel
                     BuiltinAudioSources.YTM -> "YouTube Music"
-                    else -> registry.firstOrNull { it.id == id }?.name ?: id
+                    else -> registry.find(id)?.name ?: id
                 }
-                val actionHint = if (idx > 0) stringResource(R.string.extensions_move_up) else stringResource(R.string.extensions_move_down)
                 item("audio_source_$id") {
+                    val actionHint = if (idx > 0) stringResource(R.string.extensions_move_up) else stringResource(R.string.extensions_move_down)
                     TvSettingsActionRow(
                         title = "${idx + 1}. $name",
                         subtitle = actionHint,

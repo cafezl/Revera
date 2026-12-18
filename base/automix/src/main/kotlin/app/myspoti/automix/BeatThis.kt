@@ -214,11 +214,21 @@ internal fun parallel(count: Int, threads: Int, task: (Int) -> Unit) {
         }
     }
     val helpers = min(threads, count) - 1
-    val futures = List(helpers) { automixPool.submit(runLoop) }
+    val handles = List(helpers) {
+        val started = java.util.concurrent.atomic.AtomicBoolean(false)
+        val done = java.util.concurrent.CountDownLatch(1)
+        val future = automixPool.submit {
+            if (!started.compareAndSet(false, true)) return@submit
+            try { runLoop.run() } finally { done.countDown() }
+        }
+        Triple(started, done, future)
+    }
     runLoop.run()
-    for (f in futures) {
-        if (!f.cancel(false)) {
-            try { f.get() } catch (_: java.util.concurrent.CancellationException) {}
+    for ((started, done, future) in handles) {
+        if (started.compareAndSet(false, true)) {
+            future.cancel(false)
+        } else {
+            done.await()
         }
     }
     error.get()?.let { throw it }

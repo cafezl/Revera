@@ -110,8 +110,8 @@ class PassServer(
         answer(if (ok) 200 else 500, if (ok) "ok" else "not applied")
         if (ok && over.compareAndSet(false, true)) {
             runCatching { server.close() }
-            pool.shutdownNow()
             onDone(payload)
+            pool.shutdownNow()
         }
     }
 

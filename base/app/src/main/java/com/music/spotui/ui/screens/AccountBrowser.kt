@@ -45,6 +45,7 @@ class AccountBrowser : ComponentActivity() {
             host.cookies().setAcceptThirdPartyCookies(this, true)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    if (!request.isForMainFrame) return false
                     val uri = request.url ?: return true
                     if (isAllowedSpotifyUrl(uri.toString())) return false
                     if (uri.scheme == "https" || uri.scheme == "http") {

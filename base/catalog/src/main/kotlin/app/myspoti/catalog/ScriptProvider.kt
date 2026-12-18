@@ -17,6 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -125,6 +126,7 @@ class ScriptProvider(
                 val out = try {
                     primaryRunner.run(function, args).also { networkFailed = primaryRunner.engine.networkFailed }
                 } catch (e: ScriptFailed) {
+                    coroutineContext.ensureActive()
                     val other = bundled?.takeIf { setAside == null } ?: throw e
                     if (e.definite) setAside = e.message ?: "failed"
                     activeRunner.set(other)
