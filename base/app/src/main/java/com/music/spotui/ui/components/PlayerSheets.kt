@@ -874,8 +874,22 @@ private fun QueueList(
         drawRoundRect(androidx.compose.ui.graphics.lerp(accent, Color.Black, 0.35f).copy(alpha = 0.8f), topLeft = androidx.compose.ui.geometry.Offset(inset, y - h / 2),
             size = androidx.compose.ui.geometry.Size(size.width - inset * 2, h), cornerRadius = androidx.compose.ui.geometry.CornerRadius(h / 2))
     }
+    val rowKeys = remember(entries) {
+        val counts = mutableMapOf<String, Int>()
+        entries.map { e ->
+            val base = when (e) {
+                is QEntry.Header -> "header:${e.queuedSection}"
+                is QEntry.Row -> "row:${e.queued}:${e.item.uri}:${e.item.uid}"
+            }
+            val occurrence = counts.getOrDefault(base, 0)
+            counts[base] = occurrence + 1
+            "$base:$occurrence"
+        }
+    }
     Column(dropBar) {
         entries.forEachIndexed { index, e ->
+            // UID identifies duplicate occurrences of the same song. Unknown UIDs use a local slot.
+            key(rowKeys[index]) {
             when (e) {
                 is QEntry.Header -> Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -967,6 +981,7 @@ private fun QueueList(
                         }
                     }
                 }
+            }
             }
         }
     }
