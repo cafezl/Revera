@@ -46,11 +46,15 @@ import androidx.compose.ui.unit.sp
 import app.myspoti.power.EnergySettings
 import app.myspoti.engine.BuildConfig
 import app.myspoti.engine.R
+import app.myspoti.extensions.Action
 import com.music.spotui.data.preferences.AutoplayPref
 import com.music.spotui.data.preferences.ConnectMirrorPref
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SessionActions
 import com.music.spotui.di.SongPlayer
+import com.music.spotui.extensions.ACCOUNT_SOURCE
+import com.music.spotui.extensions.BuiltinAudioSources
+import com.music.spotui.extensions.Extensions
 import kotlinx.coroutines.delay
 
 @Composable
@@ -59,6 +63,13 @@ internal fun TvSettings(onBlackout: () -> Unit) {
     val first = remember { FocusRequester() }
     val energy by EnergySettings.state.collectAsState()
     val sleepEndsAt by SongPlayer.sleepEndsAt
+    val registry by Extensions.registry.collectAsState()
+    val audioLine = remember(
+        registry,
+        com.music.spotui.data.preferences.YtmAudioSourcePref.on,
+        com.music.spotui.data.preferences.AccountProviderPref.id,
+    ) { Extensions.savedSourceLine(Action.AUDIO_SOURCE) }
+    val accountLabel = stringResource(R.string.sources_account)
     LaunchedEffect(Unit) { runCatching { delay(80); first.requestFocus() } }
 
     LazyColumn(
@@ -106,6 +117,35 @@ internal fun TvSettings(onBlackout: () -> Unit) {
                 value = tvSleepLabel(sleepEndsAt),
                 onClick = { cycleTvSleepTimer(sleepEndsAt) },
             )
+        }
+        if (audioLine.size > 1) {
+            item("audio_sources_header") {
+                Text(
+                    stringResource(R.string.settings_sources_tab),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TvSubtle,
+                    modifier = Modifier.padding(top = 10.dp, start = 4.dp),
+                )
+            }
+            audioLine.forEachIndexed { idx, id ->
+                val name = when (id) {
+                    ACCOUNT_SOURCE -> accountLabel
+                    BuiltinAudioSources.YTM -> "YouTube Music"
+                    else -> registry.firstOrNull { it.id == id }?.name ?: id
+                }
+                val actionHint = if (idx > 0) stringResource(R.string.extensions_move_up) else stringResource(R.string.extensions_move_down)
+                item("audio_source_$id") {
+                    TvSettingsActionRow(
+                        title = "${idx + 1}. $name",
+                        subtitle = actionHint,
+                        value = if (idx == 0) "#1" else "#${idx + 1}",
+                        onClick = {
+                            Extensions.moveSource(Action.AUDIO_SOURCE, id, if (idx > 0) -1 else 1)
+                        },
+                    )
+                }
+            }
         }
         item("signout") {
             TvSettingsActionRow(

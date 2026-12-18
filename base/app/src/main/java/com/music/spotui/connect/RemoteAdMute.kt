@@ -187,16 +187,30 @@ object RemoteAdMute {
         if (muted !== m) return@withContext
         muted = null
         val api = MyspotiRuntime.api
-        runCatching { api.devices.refresh() }
-        val activeId = api.devices.devices.value.firstOrNull { it.active }?.id
-        if (activeId != m.deviceId) {
-            owed = m
-            log("$why: the device no longer plays, its level is put back when it does")
-            return@withContext
+        // Retry briefly: Spotify Connect often lags right as an ad break finishes, which previously
+        // left `owed` set with no further flow emission to trigger a restore (leaving playback silent).
+        val retryDelaysMs = longArrayOf(0L, 1_500L, 3_000L, 5_000L)
+        for (waitMs in retryDelaysMs) {
+            if (waitMs > 0L) delay(waitMs)
+            // Abort if the user manually adjusted volume or a new ad muted the device.
+            if (muted != null) return@withContext
+            runCatching { api.devices.refresh() }
+            val activeId = api.devices.devices.value.firstOrNull { it.active }?.id
+            if (activeId != null && activeId != m.deviceId) {
+                owed = m
+                log("$why: the device no longer plays, its level is put back when it does")
+                return@withContext
+            }
+            val sent = runCatching { api.player.setVolume(m.level) }
+            if (sent.isSuccess) {
+                forget()
+                log("$why: level put back")
+                return@withContext
+            }
+            log("$why: level not put back (${sent.exceptionOrNull()?.message?.take(80)}), retrying")
         }
-        val sent = runCatching { api.player.setVolume(m.level) }
-        if (sent.isSuccess) { forget(); log("$why: level put back") }
-        else { owed = m; log("$why: level not put back (${sent.exceptionOrNull()?.message?.take(80)}), tried again later") }
+        owed = m
+        log("$why: level not put back after retries, tried again later")
     }
 
     private fun remember(m: Muted) = runCatching {
