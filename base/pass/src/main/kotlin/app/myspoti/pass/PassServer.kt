@@ -41,7 +41,7 @@ class PassServer(
         val until = System.currentTimeMillis() + lifetimeMs
         while (!over.get() && System.currentTimeMillis() < until) {
             val s = runCatching { server.accept() }.getOrNull() ?: continue
-            s.use { handle(it) }
+            runCatching { s.use { handle(it) } }
         }
         stop()
     }
@@ -56,7 +56,7 @@ class PassServer(
             out.write(body); out.flush()
         }
         val request = readLine(input) ?: return
-        val headers = generateSequence { readLine(input)?.takeIf { it.isNotEmpty() } }.associate { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
+        val headers = generateSequence { readLine(input)?.takeIf { it.isNotEmpty() } }.take(64).associate { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
         if (!request.startsWith("POST /pass ")) return answer(404, "not here")
         val length = headers["content-length"]?.toIntOrNull()?.takeIf { it in 1..MAX_BODY } ?: return answer(413, "too large")
         val body = ByteArray(length).also { var read = 0; while (read < length) { val n = input.read(it, read, length - read); if (n < 0) return; read += n } }

@@ -143,7 +143,8 @@ object GitHub {
         val l = location ?: return null
         // GitHub and Codeberg: …/releases/tag/<tag>; GitLab: …/-/releases/<tag>.
         val marker = listOf("/releases/tag/", "/-/releases/").firstOrNull { l.contains(it) } ?: return null
-        val tag = java.net.URLDecoder.decode(l.substring(l.indexOf(marker) + marker.length).substringBefore('?').substringBefore('#'), "UTF-8")
+        val raw = l.substring(l.indexOf(marker) + marker.length).substringBefore('?').substringBefore('#')
+        val tag = runCatching { java.net.URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8") }.getOrNull() ?: return null
         return tag.takeIf { it.isNotBlank() && it != "permalink" && !it.startsWith("permalink/") }
     }
 
@@ -196,6 +197,7 @@ object Archive {
         var top: String? = null
         ZipInputStream(ByteArrayInputStream(zip)).use { z ->
             var count = 0
+            var totalBytes = 0
             while (true) {
                 val e = z.nextEntry ?: break
                 if (++count > MAX_ENTRIES) throw ExtensionException("repository archive has more than $MAX_ENTRIES files")
@@ -205,7 +207,10 @@ object Archive {
                 if (top == null) top = first else if (top != first) throw ExtensionException("not a GitHub archive (several top folders)")
                 val rest = name.substringAfter('/', "")
                 if (e.isDirectory || rest.isEmpty() || rest.contains('/')) continue
-                files[rest] = z.readUpTo(ExtensionPackage.MAX_SCRIPT + 1)
+                val data = z.readUpTo(ExtensionPackage.MAX_SCRIPT + 1)
+                totalBytes += data.size
+                if (totalBytes > GitHub.MAX_ARCHIVE) throw ExtensionException("repository archive expands past ${GitHub.MAX_ARCHIVE / 1024 / 1024} MB")
+                files[rest] = data
             }
         }
         return ExtensionPackage.packFiles(files)

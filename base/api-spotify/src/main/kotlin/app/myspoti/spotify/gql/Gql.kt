@@ -209,9 +209,10 @@ class SpotifyHttp(
 
     /** Sends a request with browser headers. Returns the status and body text. */
     suspend fun send(method: String, url: String, body: String? = null, contentType: String = JSON_TYPE, accept: String = "application/json"): Pair<Int, String> {
-        // The account's token only ever goes to Spotify itself.
-        val host = url.toHttpUrl().host
-        require(host == "spotify.com" || host.endsWith(".spotify.com")) { "not a Spotify host: $host" }
+        // The account's token only ever goes to Spotify itself over HTTPS.
+        val parsed = url.toHttpUrl()
+        val host = parsed.host
+        require(parsed.scheme == "https" && (host == "spotify.com" || host.endsWith(".spotify.com"))) { "not a Spotify HTTPS host: $host" }
         val (w, c) = tokens()
         val builder = Request.Builder().url(url)
             .header("authorization", "Bearer ${w.access}")

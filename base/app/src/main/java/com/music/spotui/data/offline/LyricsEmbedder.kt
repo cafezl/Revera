@@ -229,6 +229,7 @@ object LyricsEmbedder {
         val res = java.io.ByteArrayOutputStream()
         res.write("fLaC".toByteArray(Charsets.US_ASCII))
         out.forEachIndexed { i, b ->
+            require(b.payload.size <= 0xFFFFFF) { "FLAC metadata block too large (${b.payload.size} bytes)" }
             val isLast = i == out.lastIndex
             res.write((if (isLast) 0x80 else 0) or b.type)
             res.write(byteArrayOf(((b.payload.size ushr 16) and 0xFF).toByte(), ((b.payload.size ushr 8) and 0xFF).toByte(), (b.payload.size and 0xFF).toByte()))
