@@ -165,7 +165,10 @@ object AudioAlign {
                     runCatching { decoder.release() }
                     released.countDown()
                 }
-                released.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                // runInterruptible may interrupt the decode wait. Do not skip extractor/thread
+                // cleanup if another interrupt arrives while waiting for codec teardown.
+                try { released.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+                catch (_: InterruptedException) { Thread.currentThread().interrupt() }
             } else if (decoder != null) {
                 runCatching { decoder.stop() }
                 runCatching { decoder.release() }
