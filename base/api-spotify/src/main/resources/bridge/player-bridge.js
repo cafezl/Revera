@@ -149,10 +149,15 @@
     playbackId: s.playbackId || null,
   };
 
-  const mapQueue = q => q && {
-    current: track(q.current),
-    queued: (q.queued || []).map(track),
-    nextUp: (q.nextUp || []).map(track),
+  const validQueueItem = item => item != null && typeof item === 'object' &&
+    typeof item.uri === 'string' && item.uri.trim().length > 0 &&
+    (item.uid == null || typeof item.uid === 'string');
+  const mapQueue = q => {
+    if (!q || typeof q !== 'object' || !('current' in q) ||
+        !Array.isArray(q.queued) || !Array.isArray(q.nextUp) ||
+        (q.current != null && !validQueueItem(q.current)) ||
+        !q.queued.every(validQueueItem) || !q.nextUp.every(validQueueItem)) return null;
+    return { current: track(q.current), queued: q.queued.map(track), nextUp: q.nextUp.map(track) };
   };
 
   // --- serialization --------------------------------------------------------

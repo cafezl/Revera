@@ -195,11 +195,19 @@ internal fun playerState(s: JsonElement?): PlayerState? {
 
 internal fun queue(q: JsonElement?): Queue? {
     if (q !is kotlinx.serialization.json.JsonObject) return null
-    return Queue(
-        current = nowPlaying(q.obj("current")),
-        queued = q.list("queued").mapNotNull(::nowPlaying),
-        nextUp = q.list("nextUp").mapNotNull(::nowPlaying),
-    )
+    fun row(value: JsonElement): NowPlaying? {
+        if (value !is kotlinx.serialization.json.JsonObject) return null
+        if (value.str("uri").isNullOrBlank()) return null
+        val uid = value["uid"]
+        if (uid != null && uid != kotlinx.serialization.json.JsonNull && value.str("uid") == null) return null
+        return nowPlaying(value)
+    }
+    val rawCurrent = q["current"] ?: return null
+    val current = if (rawCurrent == kotlinx.serialization.json.JsonNull) null else row(rawCurrent) ?: return null
+    val queued = q["queued"] as? kotlinx.serialization.json.JsonArray ?: return null
+    val next = q["nextUp"] as? kotlinx.serialization.json.JsonArray ?: return null
+    // Do not silently drop malformed rows: their removal changes queue positions.
+    return Queue(current, queued.map { row(it) ?: return null }, next.map { row(it) ?: return null })
 }
 
 // Cards and podcast entities.
