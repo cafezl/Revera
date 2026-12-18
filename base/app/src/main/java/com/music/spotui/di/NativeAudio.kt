@@ -616,8 +616,11 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private suspend fun started(context: Context, forceL3: Boolean): NativeEngine = lock.withLock {
         engine?.let { return it }
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        fun stage(name: String) = log("native init $name: ${android.os.SystemClock.elapsedRealtime() - startedAt} ms")
         val spotify = MyspotiRuntime.spotify
         val config = NativeTokens.config(spotify.http)
+        stage("configuration")
         val chromium = ChromiumHttp(context).also { http = it }
         val logged = LoggedHttp(chromium)
         // The native account renderer can be built before LocalPlayer has ever been used.
@@ -630,7 +633,9 @@ object NativeAudio : app.myspoti.spotify.AccountAudio, app.myspoti.spotify.sync.
             player = it
             it.refreshAudioFocus()
         }
+        stage("audio player created")
         val e = NativeEngine(logged, NativeTokens(spotify.http), OkHttpWebSockets(MyspotiRuntime.apiHttp), Observed(p), AndroidEnvironment, config, scope)
+        stage("engine created")
         val observers = SupervisorJob(scope.coroutineContext[Job])
         val observerScope = CoroutineScope(scope.coroutineContext + observers)
         engine = e
