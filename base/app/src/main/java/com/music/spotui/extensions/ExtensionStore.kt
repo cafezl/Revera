@@ -21,6 +21,7 @@ import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
@@ -62,8 +63,16 @@ object ExtensionStore {
             if (now?.loading == true || (!force && now?.catalog != null)) return@forEach
             _repos.value = _repos.value + (url to (now ?: Repo(url)).copy(loading = true, error = null))
             scope.launch {
-                val r = runCatching { Extensions.catalog(url, fresh = force) }
-                _repos.value = _repos.value + (url to Repo(url, r.getOrNull() ?: now?.catalog, r.exceptionOrNull()?.let { it.message ?: it.toString() }))
+                val r = try { Result.success(Extensions.catalog(url, fresh = force)) }
+                catch (e: kotlinx.coroutines.CancellationException) {
+                    _repos.update { map -> if (url in map) map + (url to map.getValue(url).copy(loading = false)) else map }
+                    throw e
+                } catch (e: Exception) { Result.failure(e) }
+                val error = r.exceptionOrNull()?.javaClass?.simpleName
+                if (error != null) android.util.Log.w("Extensions", "catalog refresh failed: $error")
+                _repos.update { map ->
+                    if (url !in map) map else map + (url to Repo(url, r.getOrNull() ?: map[url]?.catalog, error))
+                }
             }
         }
     }
