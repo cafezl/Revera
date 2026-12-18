@@ -60,7 +60,14 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
             // A message the bridge did not write (another script, a future page) must never
             // end this collector: it runs on the main thread, where a throw kills the app.
             host.messages.collect { raw ->
-                runCatching { handle(raw) }.onFailure { logger?.invoke("page message dropped: ${it.message}") }
+                val generation = pagesGone
+                try {
+                    val message = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        json.parseToJsonElement(raw) as? JsonObject
+                    } ?: return@collect
+                    if (generation == pagesGone) handle(raw, message)
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (e: Exception) { logger?.invoke("page message dropped: ${e.javaClass.simpleName}") }
             }
         }
     }
@@ -105,8 +112,7 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
         _events.tryEmit("licence" to msg)
     }
 
-    private fun handle(raw: String) {
-        val msg = runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return
+    private fun handle(raw: String, msg: JsonObject) {
         // Lenient reads: a field of an unexpected type counts as missing.
         fun field(name: String) = msg[name] as? JsonPrimitive
         val type = field("type")?.contentOrNull
