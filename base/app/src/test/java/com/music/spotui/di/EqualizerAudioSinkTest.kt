@@ -62,7 +62,7 @@ class EqualizerAudioSinkTest {
     private fun checkPlayback(useAutoEq: Boolean, cachedExtension: Boolean) {
         val app = RuntimeEnvironment.getApplication()
         Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, app)
-        val trackId = "extension-eq-fixture"
+        val trackId = if (useAutoEq) "extension-eq-fixture-autoeq" else "extension-eq-fixture-manual"
         val key = "ext:$trackId"
         val rate = 48_000
         val hz = 1_000.0
@@ -72,7 +72,12 @@ class EqualizerAudioSinkTest {
         wav.putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2).putShort(2).putShort(16)
         wav.put("data".toByteArray()).putInt(samples.size * 2)
         samples.forEach(wav::putShort)
-        val cache = if (cachedExtension) SongPlayer.mediaCache(app) else null
+        val cache = if (cachedExtension) {
+            val field = SongPlayer::class.java.getDeclaredField("mediaCache").apply { isAccessible = true }
+            (field.get(SongPlayer) as? androidx.media3.datasource.cache.SimpleCache)?.let { runCatching { it.release() } }
+            field.set(SongPlayer, null)
+            SongPlayer.mediaCache(app)
+        } else null
         val file = if (cachedExtension) null else File.createTempFile("local-eq-", ".wav", app.cacheDir)
         val item = if (cache != null) {
             val track = ExtensionAudio.localTrack(SongsModel(1, "Test tone", "", "", "", "", spotifyTrackId = trackId))
@@ -139,6 +144,10 @@ class EqualizerAudioSinkTest {
             player.release()
             EqualizerPref.setEnabled(app, false)
             cache?.removeResource(key)
+            if (cache != null) {
+                cache.release()
+                SongPlayer::class.java.getDeclaredField("mediaCache").apply { isAccessible = true }.set(SongPlayer, null)
+            }
             file?.delete()
         }
     }

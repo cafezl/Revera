@@ -25,7 +25,7 @@ import kotlinx.serialization.json.put
  * An invitation made with [invite] shows as a placeholder in the library of its maker until
  * someone joins; only then does the Blend playlist exist on Spotify's side.
  */
-class SpotifyBlends(private val http: SpotifyHttp) : Blends {
+class SpotifyBlends(private val http: SpotifyHttp, private val invalidatePlaylists: () -> Unit = {}) : Blends {
     private companion object {
         const val BASE = "https://spclient.wg.spotify.com/blend-invitation"
         const val WRITER = "https://spclient.wg.spotify.com/blend-writer"
@@ -35,9 +35,14 @@ class SpotifyBlends(private val http: SpotifyHttp) : Blends {
     }
 
     override suspend fun invite(): BlendInvite {
-        val body = send("POST", "$BASE/v1/generate")
-        val link = body.str("invite") ?: throw GqlException("blend-invitation", "no invite link")
-        return BlendInvite(idOf(link), link)
+        invalidatePlaylists()
+        return try {
+            val body = send("POST", "$BASE/v1/generate")
+            val link = body.str("invite") ?: throw GqlException("blend-invitation", "no invite link")
+            BlendInvite(idOf(link), link)
+        } finally {
+            invalidatePlaylists()
+        }
     }
 
     override suspend fun invitation(linkOrId: String): BlendInvitation =
@@ -63,8 +68,13 @@ class SpotifyBlends(private val http: SpotifyHttp) : Blends {
     }
 
     override suspend fun join(linkOrId: String): Uri {
-        val r = send("PUT", "$BASE/v2/join/${idOf(linkOrId)}")
-        return r.str("playlist_uri") ?: throw GqlException("blend-invitation", "no playlist after joining")
+        invalidatePlaylists()
+        return try {
+            val r = send("PUT", "$BASE/v2/join/${idOf(linkOrId)}")
+            r.str("playlist_uri") ?: throw GqlException("blend-invitation", "no playlist after joining")
+        } finally {
+            invalidatePlaylists()
+        }
     }
 
     override suspend fun group(playlist: Uri): BlendGroup = parseGroup(send("GET", "$BASE/v3/get-invitation/${idOfPlaylist(playlist)}"))

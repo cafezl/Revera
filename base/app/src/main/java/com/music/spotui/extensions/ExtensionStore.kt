@@ -51,7 +51,7 @@ object ExtensionStore {
     /** Reads [urls]' indexes not read yet (all of them when [force]); forgets the removed ones. GitHub's discovery too. */
     fun refresh(userUrls: List<String>, force: Boolean = false) {
         val urls = sources(userUrls)
-        _repos.value = _repos.value.filterKeys { it in urls || it == Discovery.SOURCE }
+        _repos.update { map -> map.filterKeys { it in urls || it == Discovery.SOURCE } }
         discover(force)
         if (force) scope.launch {
             // Refresh also re-reads the kill switch and looks for newer versions of the installed GitHub extensions.
@@ -61,14 +61,18 @@ object ExtensionStore {
         urls.forEach { url ->
             val now = _repos.value[url]
             if (now?.loading == true || (!force && now?.catalog != null)) return@forEach
-            _repos.value = _repos.value + (url to (now ?: Repo(url)).copy(loading = true, error = null))
+            _repos.update { map ->
+                val cur = map[url]
+                if (cur?.loading == true || (!force && cur?.catalog != null)) map
+                else map + (url to (cur ?: Repo(url)).copy(loading = true, error = null))
+            }
             scope.launch {
                 val r = try { Result.success(Extensions.catalog(url, fresh = force)) }
                 catch (e: kotlinx.coroutines.CancellationException) {
                     _repos.update { map -> if (url in map) map + (url to map.getValue(url).copy(loading = false)) else map }
                     throw e
                 } catch (e: Exception) { Result.failure(e) }
-                val error = r.exceptionOrNull()?.javaClass?.simpleName
+                val error = r.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName ?: "error" }
                 if (error != null) android.util.Log.w("Extensions", "catalog refresh failed: $error")
                 _repos.update { map ->
                     if (url !in map) map else map + (url to Repo(url, r.getOrNull() ?: map[url]?.catalog, error))

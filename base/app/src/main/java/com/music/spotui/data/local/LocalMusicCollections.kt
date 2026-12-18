@@ -1,8 +1,10 @@
 package com.music.spotui.data.local
 
 data class LocalMusicCollection(val name: String, val tracks: List<LocalTrack>, val key: String) {
-    private val creditedArtists = tracks.map { it.artist.trim() }.filter { it.isNotBlank() }.distinct()
-    val artistLabel = tracks.first().albumArtist.trim().takeUnless { it.isBlank() || it == "<unknown>" }
+    private val creditedArtists = tracks.map { it.artist.trim() }
+        .filter { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }.distinct()
+    val artistLabel = tracks.firstOrNull()?.albumArtist?.trim()
+        ?.takeUnless { it.isBlank() || it.equals("<unknown>", ignoreCase = true) }
         ?: creditedArtists.take(2).joinToString(", ")
     val searchArtists = (creditedArtists + artistLabel).joinToString(" ")
 }

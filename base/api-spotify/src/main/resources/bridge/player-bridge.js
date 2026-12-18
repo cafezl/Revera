@@ -157,7 +157,7 @@
         !Array.isArray(q.queued) || !Array.isArray(q.nextUp) ||
         (q.current != null && !validQueueItem(q.current)) ||
         !q.queued.every(validQueueItem) || !q.nextUp.every(validQueueItem)) return null;
-    return { current: track(q.current), queued: q.queued.map(track), nextUp: q.nextUp.map(track) };
+    return { current: q.current == null ? null : track(q.current), queued: q.queued.map(track), nextUp: q.nextUp.map(track) };
   };
 
   // --- serialization --------------------------------------------------------

@@ -219,9 +219,6 @@ fun LocalFilesScreen(navController: NavController) {
                                 Text(
                                     t.title, color = if (current) AppAccent else AppText, fontSize = 15.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.fillMaxWidth().clickable(
-                                        onClickLabel = stringResource(R.string.context_menu_browse_album),
-                                    ) { navController.navigate(localAlbumRoute(t)) },
                                 )
                                 if (t.artist.isNotBlank()) Text(t.artist, color = AppMuted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }

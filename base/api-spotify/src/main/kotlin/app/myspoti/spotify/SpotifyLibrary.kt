@@ -97,12 +97,20 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql, private v
         return out.toList()
     }
 
-    override suspend fun add(uris: List<Uri>): Unit = rootlistWrite {
-        bridge.call("library.add", uris(uris) as kotlinx.serialization.json.JsonObject); changed()
+    override suspend fun add(uris: List<Uri>) {
+        if (uris.any { ":playlist:" in it }) rootlistWrite {
+            bridge.call("library.add", uris(uris) as kotlinx.serialization.json.JsonObject); changed()
+        } else {
+            bridge.call("library.add", uris(uris) as kotlinx.serialization.json.JsonObject); changed()
+        }
     }
 
-    override suspend fun remove(uris: List<Uri>): Unit = rootlistWrite {
-        bridge.call("library.remove", uris(uris) as kotlinx.serialization.json.JsonObject); changed()
+    override suspend fun remove(uris: List<Uri>) {
+        if (uris.any { ":playlist:" in it }) rootlistWrite {
+            bridge.call("library.remove", uris(uris) as kotlinx.serialization.json.JsonObject); changed()
+        } else {
+            bridge.call("library.remove", uris(uris) as kotlinx.serialization.json.JsonObject); changed()
+        }
     }
 
     /** The filter ids the account's library offers, from its last list answer (`availableFilters`). */

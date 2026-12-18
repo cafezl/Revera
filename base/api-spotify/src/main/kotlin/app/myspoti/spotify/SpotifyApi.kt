@@ -66,7 +66,7 @@ class SpotifyApi(
     override val jam = SpotifyJam(bridge, this.http)
 
     init { player.inJam = { jam.member }; player.inJamSession = { jam.session.value != null } }
-    override val blends = SpotifyBlends(this.http)
+    override val blends = SpotifyBlends(this.http, playlists::invalidateLibraryCache)
     override val recents = SpotifyRecents(gql)
 
     /** Escape hatch to the 179 GraphQL operations and 89 page services, for what is not typed yet. */
@@ -87,7 +87,6 @@ class SpotifyApi(
             // direct call asks the page for its current token.
             ready.filter { it }.collect {
                 this@SpotifyApi.http.forgetWebToken()
-                users.forgetUsername()
                 try {
                     player.refresh()
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -117,7 +116,10 @@ class SpotifyApi(
     }
 
     /** The host calls this when a Web Player page load starts (reload, renderer back). */
-    fun onPageStarting() = bridge.pageGone()
+    fun onPageStarting() {
+        users.forgetUsername()
+        bridge.pageGone()
+    }
 
     /** True when the page's token belongs to a signed-in user (the cached one is reused). */
     suspend fun isSignedIn(): Boolean = http.isSignedIn()

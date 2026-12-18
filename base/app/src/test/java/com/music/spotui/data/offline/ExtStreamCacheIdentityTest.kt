@@ -49,6 +49,7 @@ class ExtStreamCacheIdentityTest {
 
     @Test fun theCacheGoesOnlyWhenTheFileChanges() {
         val app = RuntimeEnvironment.getApplication()
+        com.music.spotui.di.Graph::class.java.getDeclaredField("app").apply { isAccessible = true }.set(null, app)
         // Never seen: whatever is cached for the song is not known to be this file.
         assertTrue(ExtStreamCache.answered(app, "t1", flac(16, 44_100, url = "https://example.invalid/a?token=old")))
         // The same file again (a new address, a retry): the cache stays.
@@ -58,6 +59,9 @@ class ExtStreamCacheIdentityTest {
         assertFalse(ExtStreamCache.answered(app, "t1", flac(24, 48_000)))
         // Another song is its own.
         assertTrue(ExtStreamCache.answered(app, "t2", flac(24, 48_000)))
+        val field = com.music.spotui.di.SongPlayer::class.java.getDeclaredField("mediaCache").apply { isAccessible = true }
+        (field.get(com.music.spotui.di.SongPlayer) as? androidx.media3.datasource.cache.SimpleCache)?.let { runCatching { it.release() } }
+        field.set(com.music.spotui.di.SongPlayer, null)
     }
 
     @Test fun onlyAKnownSameFileKeepsTheBytes() {

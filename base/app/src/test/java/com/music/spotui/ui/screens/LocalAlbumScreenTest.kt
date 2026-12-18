@@ -85,8 +85,6 @@ class LocalAlbumScreenTest {
 
     @Test fun classicOpensTheAlbumAndReturnsToTheAlbumList() = openAlbum(Look.CLASSIC)
     @Test fun immersiveOpensTheAlbumAndReturnsToTheAlbumList() = openAlbum(Look.IMMERSIVE)
-    @Test fun classicSongTitleOpensTheAlbum() = openAlbum(Look.CLASSIC, fromSong = true)
-    @Test fun immersiveSongTitleOpensTheAlbum() = openAlbum(Look.IMMERSIVE, fromSong = true)
 
     @Test fun savedPlaylistEntryResolvesToTheIndexedAlbum() = runBlocking {
         indexedAlbumId = 17L

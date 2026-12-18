@@ -239,8 +239,15 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
             }
             else -> {
                 item(key = "buttons") {
+                    val playingGroup = playingLocal && LocalPlayer.localBrowseKey == browseKey
                     ImmersivePlayShuffleButtons(
-                        onPlay = { playGroup(0) },
+                        onPlay = {
+                            when {
+                                playingGroup && SongPlayer.isPlaying() -> SongPlayer.pause()
+                                playingGroup -> SongPlayer.play()
+                                queueTracks.isNotEmpty() -> playGroup(0)
+                            }
+                        },
                         onShuffle = { if (queueTracks.isNotEmpty()) playGroup(queueTracks.indices.random(), shuffle = true) },
                         modifier = Modifier.padding(bottom = 12.dp),
                     )
@@ -304,7 +311,6 @@ fun ImmersiveLocalFilesScreen(navController: NavController) {
                                 playing = current,
                                 onClick = { playGroup(queueTracks.indexOf(t)) },
                                 onMore = { adding = t },
-                                onTitleClick = { navController.navigate(localAlbumRoute(t)) },
                             )
                         }
                     }

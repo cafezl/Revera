@@ -30,7 +30,12 @@ class BridgeException(message: String) : Exception(message)
  * Request/response over a [BridgeHost], plus the page's pushed events. [clock] (epoch ms) is the
  * one the bridge and its player read: tests give a virtual one, so their waits take no real time.
  */
-class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () -> Long = System::currentTimeMillis) {
+class Bridge(
+    private val host: BridgeHost,
+    scope: CoroutineScope,
+    val clock: () -> Long = System::currentTimeMillis,
+    private val parseDispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.Default,
+) {
     private val ids = AtomicInteger(0)
 
     /** Diagnostics: receives one line per call, result and page message. */
@@ -63,7 +68,11 @@ class Bridge(private val host: BridgeHost, scope: CoroutineScope, val clock: () 
             host.messages.collect { raw ->
                 val generation = pagesGone
                 try {
-                    val message = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    val message = if (raw.length >= 4_096) {
+                        kotlinx.coroutines.withContext(parseDispatcher) {
+                            json.parseToJsonElement(raw) as? JsonObject
+                        }
+                    } else {
                         json.parseToJsonElement(raw) as? JsonObject
                     } ?: return@collect
                     if (generation == pagesGone) handle(raw, message)
