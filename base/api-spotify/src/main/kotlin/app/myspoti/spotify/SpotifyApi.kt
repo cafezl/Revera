@@ -56,8 +56,8 @@ class SpotifyApi(
     override val player = SpotifyPlayer(bridge, scope)
     override val search = SpotifySearch(gql)
     override val catalog = SpotifyCatalog(gql, this.http)
-    override val library = SpotifyLibrary(bridge, gql)
     override val playlists = SpotifyPlaylists(gql, bridge, this.http)
+    override val library = SpotifyLibrary(bridge, gql, playlists::invalidateLibraryCache)
     override val home = SpotifyHome(gql)
     override val podcasts = SpotifyPodcasts(gql, bridge, this.http)
     override val users = SpotifyUsers(gql, bridge, this.http)
@@ -110,6 +110,7 @@ class SpotifyApi(
      * that left.
      */
     suspend fun forgetAccount() {
+        playlists.invalidateLibraryCache()
         http.forgetWebToken()
         users.forgetUsername()
         jam.forgetSession()

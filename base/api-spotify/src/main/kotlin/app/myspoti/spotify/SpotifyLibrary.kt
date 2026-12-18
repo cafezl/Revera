@@ -45,7 +45,11 @@ internal fun podcastFilterId(offered: List<String>): String =
         ?: offered.firstOrNull { id -> listOf("podcast", "show").any { id.contains(it, ignoreCase = true) } }
         ?: "Podcasts"
 
-class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql) : Library {
+class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql, private val invalidatePlaylists: () -> Unit = {}) : Library {
+    private suspend fun <T> rootlistWrite(write: suspend () -> T): T {
+        invalidatePlaylists()
+        try { return write() } finally { invalidatePlaylists() }
+    }
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     override val changes: SharedFlow<Unit> = _changes
     private fun changed() { _changes.tryEmit(Unit) }
@@ -86,11 +90,11 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql) : Library
         return out.toList()
     }
 
-    override suspend fun add(uris: List<Uri>) {
+    override suspend fun add(uris: List<Uri>): Unit = rootlistWrite {
         bridge.call("library.add", uris(uris) as kotlinx.serialization.json.JsonObject); changed()
     }
 
-    override suspend fun remove(uris: List<Uri>) {
+    override suspend fun remove(uris: List<Uri>): Unit = rootlistWrite {
         bridge.call("library.remove", uris(uris) as kotlinx.serialization.json.JsonObject); changed()
     }
 
@@ -154,8 +158,8 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql) : Library
         return Page(items, offset, total, (offset + rows.size).takeIf { rows.isNotEmpty() && it < total })
     }
 
-    override suspend fun pin(uri: Uri) { gql.query("pinLibraryItem", vars("pinnableItemUri" to uri)); changed() }
-    override suspend fun unpin(uri: Uri) { gql.query("unpinLibraryItem", vars("pinnableItemUri" to uri)); changed() }
+    override suspend fun pin(uri: Uri): Unit = rootlistWrite { gql.query("pinLibraryItem", vars("pinnableItemUri" to uri)); changed() }
+    override suspend fun unpin(uri: Uri): Unit = rootlistWrite { gql.query("unpinLibraryItem", vars("pinnableItemUri" to uri)); changed() }
 
     /**
      * Folders have two uri forms: `…:folder:{hash}` (stable, used by the library list and this API)
@@ -182,24 +186,24 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql) : Library
         return find(bridge.service("RootlistAPI", "getContents").list("items")) ?: throw GqlException("folder", "no folder $stable")
     }
 
-    override suspend fun createFolder(name: String, parentFolderUri: Uri?): Uri {
+    override suspend fun createFolder(name: String, parentFolderUri: Uri?): Uri = rootlistWrite {
         val r = bridge.service("RootlistAPI", "createFolder", JsonPrimitive(name), json(mapOf("before" to "start")))
         val uri = stableFolderUri(r.str("uri") ?: throw GqlException("createFolder", "no uri"))
         if (parentFolderUri != null) moveToFolder(uri, parentFolderUri)
         changed()
-        return uri
+        return@rootlistWrite uri
     }
 
-    override suspend fun renameFolder(folderUri: Uri, name: String) {
+    override suspend fun renameFolder(folderUri: Uri, name: String): Unit = rootlistWrite {
         bridge.service("RootlistAPI", "renameFolder", json(mapOf("uri" to rootlistFolderUri(folderUri))), JsonPrimitive(name)); changed()
     }
 
-    override suspend fun deleteFolder(folderUri: Uri) {
+    override suspend fun deleteFolder(folderUri: Uri): Unit = rootlistWrite {
         bridge.service("RootlistAPI", "removeFolder", JsonPrimitive(rootlistFolderUri(folderUri))); changed()
     }
 
     /** Right after a folder's start marker is inside the folder; "start" is the top level. */
-    override suspend fun moveToFolder(uri: Uri, folderUri: Uri?) {
+    override suspend fun moveToFolder(uri: Uri, folderUri: Uri?): Unit = rootlistWrite {
         val to = json(folderUri?.let { mapOf("after" to mapOf("uri" to rootlistFolderUri(it))) } ?: mapOf("before" to "start"))
         if (":folder:" in uri) bridge.service("RootlistAPI", "moveFolder", json(mapOf("uri" to rootlistFolderUri(uri))), to)
         else bridge.service("RootlistAPI", "move", json(listOf(mapOf("uri" to uri))), to)
@@ -210,6 +214,10 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql) : Library
 private const val ADDED_BY_PAGE = 300
 
 class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private val http: SpotifyHttp) : Playlists {
+    private val libraryCache = PlaylistLibraryCache<List<Playlist>>()
+    fun invalidateLibraryCache() = libraryCache.invalidate()
+    private suspend fun <T> rootlistWrite(write: suspend () -> T): T = libraryCache.mutate(write)
+
     override suspend fun playlist(uri: Uri): Playlist =
         playlist(gql.query("fetchPlaylist", vars(
             "uri" to uri, "offset" to 0, "limit" to 1, "enableWatchFeedEntrypoint" to false, "includeEpisodeContentRatingsV2" to true,
@@ -250,18 +258,32 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
         return out
     }
 
-    override suspend fun mine(): List<Playlist> = rootPlaylists(bridge.service("RootlistAPI", "getContents"))
+    override suspend fun mine(): List<Playlist> = mine(forceRefresh = false)
+
+    /** Explicit refresh for callers that need a network read rather than a warm library. */
+    override suspend fun mine(forceRefresh: Boolean): List<Playlist> {
+        if (!bridge.ready.value) {
+            bridge.onCallUnready?.invoke()
+            if (kotlinx.coroutines.withTimeoutOrNull(5_000L) { bridge.ready.first { it } } == null)
+                throw app.myspoti.spotify.bridge.BridgeException("playlist library: bridge not ready")
+        }
+        return libraryCache.read(page = { bridge.pagesGone }, ready = { bridge.ready.value }, force = forceRefresh) {
+            val root = bridge.service("RootlistAPI", "getContents")
+            check((root as? kotlinx.serialization.json.JsonObject)?.get("items") is JsonArray) { "invalid rootlist response" }
+            rootPlaylists(root).toList()
+        }
+    }
 
     override suspend fun editable(): List<Playlist> {
         val me = bridge.service("UserAPI", "getUser").str("username")
         return mine().filter { it.editable || (me != null && it.owner == me) }
     }
 
-    override suspend fun create(name: String, folderUri: Uri?): Uri {
+    override suspend fun create(name: String, folderUri: Uri?): Uri = rootlistWrite {
         // "After the folder" is the first place inside it.
         val where = if (folderUri != null) json(mapOf("after" to mapOf("uri" to folderUri))) else json(mapOf("before" to "start"))
         val r = bridge.service("RootlistAPI", "createPlaylist", JsonPrimitive(name), where)
-        return r.str("uri") ?: (r as? JsonPrimitive)?.content ?: throw GqlException("createPlaylist", "no uri")
+        return@rootlistWrite r.str("uri") ?: (r as? JsonPrimitive)?.content ?: throw GqlException("createPlaylist", "no uri")
     }
 
     override suspend fun rename(uri: Uri, name: String) = updateDetails(uri, "name", JsonPrimitive(name))
@@ -277,7 +299,7 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
      * the base permission alone, it stayed listed on the profile, unlike in the official apps).
      * Made public again it is not put back on the profile, as there either ([setPublished]).
      */
-    override suspend fun setAccess(uri: Uri, access: PlaylistAccess) {
+    override suspend fun setAccess(uri: Uri, access: PlaylistAccess): Unit = rootlistWrite {
         if (access == PlaylistAccess.PRIVATE && published(uri)) setPublished(uri, false)
         bridge.service("PlaylistPermissionsAPI", "setBasePermission", JsonPrimitive(uri), JsonPrimitive(access.permission))
     }
@@ -286,20 +308,20 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
     override suspend fun published(uri: Uri): Boolean =
         (bridge.service("RootlistAPI", "getPublishedState", JsonPrimitive(uri)) as? JsonPrimitive)?.content == "true"
 
-    override suspend fun setPublished(uri: Uri, published: Boolean) {
+    override suspend fun setPublished(uri: Uri, published: Boolean): Unit = rootlistWrite {
         bridge.service("RootlistAPI", "setPublishedState", JsonPrimitive(uri), JsonPrimitive(published))
     }
 
-    override suspend fun setCover(uri: Uri, jpeg: ByteArray?) {
+    override suspend fun setCover(uri: Uri, jpeg: ByteArray?): Unit = rootlistWrite {
         bridge.call("playlist.setCover", json(mapOf("uri" to uri, "jpeg" to jpeg?.let { java.util.Base64.getEncoder().encodeToString(it) })) as kotlinx.serialization.json.JsonObject, timeoutMs = 60_000)
     }
 
     /** Two updates sent back to back can lose the second one: check it landed, and resend once. */
-    private suspend fun updateDetails(uri: Uri, field: String, value: JsonElement) {
+    private suspend fun updateDetails(uri: Uri, field: String, value: JsonElement): Unit = rootlistWrite {
         repeat(2) {
             bridge.service("PlaylistAPI", "updateDetails", JsonPrimitive(uri), json(mapOf(field to value)))
             repeat(10) {
-                if (bridge.service("PlaylistAPI", "getMetadata", JsonPrimitive(uri)).at(field) == value) return
+                if (bridge.service("PlaylistAPI", "getMetadata", JsonPrimitive(uri)).at(field) == value) return@rootlistWrite
                 kotlinx.coroutines.delay(300)
             }
         }
@@ -308,11 +330,11 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
 
     override suspend fun delete(uri: Uri) = unfollow(uri)
 
-    override suspend fun follow(uri: Uri) {
+    override suspend fun follow(uri: Uri): Unit = rootlistWrite {
         bridge.service("RootlistAPI", "add", json(listOf(uri)), json(mapOf("before" to "start")))
     }
 
-    override suspend fun unfollow(uri: Uri) {
+    override suspend fun unfollow(uri: Uri): Unit = rootlistWrite {
         bridge.service("RootlistAPI", "remove", json(listOf(mapOf("uri" to uri))))
     }
 
@@ -321,12 +343,12 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
      * no body, answers `{userPermission:{permissionLevel,revision},capabilities}`); open.spotify.com does the same when
      * it is opened with `?pt=`. Claiming does not say whether the playlist is in the rootlist, so it is followed when not.
      */
-    override suspend fun join(uri: Uri, invitationToken: String): PlaylistAccess {
+    override suspend fun join(uri: Uri, invitationToken: String): PlaylistAccess = rootlistWrite {
         val claimed = bridge.service("PlaylistPermissionsAPI", "claimPermissions", JsonPrimitive(uri), JsonPrimitive(invitationToken))
         val inLibrary = (bridge.service("RootlistAPI", "contains", JsonArray(listOf(JsonPrimitive(uri)))) as? JsonArray)
             ?.firstOrNull()?.jsonPrimitive?.boolean == true
         if (!inLibrary) follow(uri)
-        return PlaylistAccess.of(claimed.str("userPermission.permissionLevel"))
+        return@rootlistWrite PlaylistAccess.of(claimed.str("userPermission.permissionLevel"))
     }
 
     /**
@@ -357,13 +379,13 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
      * `setMemberPermission(uri, username, level)` (spclient `POST /playlist/{id}/permission/member/user/{username}`,
      * `{revision, permissionLevel}`; the page reads the member's revision itself first).
      */
-    override suspend fun setMemberCollaborator(uri: Uri, username: String, collaborator: Boolean) {
+    override suspend fun setMemberCollaborator(uri: Uri, username: String, collaborator: Boolean): Unit = rootlistWrite {
         bridge.service("PlaylistPermissionsAPI", "setMemberPermission", JsonPrimitive(uri), JsonPrimitive(username),
             JsonPrimitive(if (collaborator) "CONTRIBUTOR" else "VIEWER"))
     }
 
     /** The members menu's "Remove from playlist": `removeMember(uri, username)` (`DELETE …/permission/member/user/{username}`). */
-    override suspend fun removeMember(uri: Uri, username: String) {
+    override suspend fun removeMember(uri: Uri, username: String): Unit = rootlistWrite {
         bridge.service("PlaylistPermissionsAPI", "removeMember", JsonPrimitive(uri), JsonPrimitive(username))
     }
 
@@ -371,7 +393,7 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
      * Members first (a failure leaves the playlist collaborative, so the owner can retry), then the
      * base permission. Public (listed on the profile): collaborators are removed; private: they become listeners.
      */
-    override suspend fun stopCollaboration(uri: Uri) {
+    override suspend fun stopCollaboration(uri: Uri): Unit = rootlistWrite {
         val public = published(uri)
         members(uri).filter { it.isCollaborator && !it.isOwner }.forEach {
             if (public) removeMember(uri, it.username) else setMemberCollaborator(uri, it.username, false)
@@ -385,7 +407,7 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
      * `DELETE /playlist/{id}/permission/member/user/{username}`. As in the dialog, a private
      * playlist is taken out of the rootlist first; a public one stays followed (read-only).
      */
-    override suspend fun leave(uri: Uri) {
+    override suspend fun leave(uri: Uri): Unit = rootlistWrite {
         val me = bridge.service("UserAPI", "getUser").str("username")?.takeIf { it.isNotBlank() } ?: error("no signed-in user")
         if (access(uri) == PlaylistAccess.PRIVATE) unfollow(uri)
         bridge.service("PlaylistPermissionsAPI", "removeMember", JsonPrimitive(uri), JsonPrimitive(me))
@@ -426,7 +448,7 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
     }
 
     /** At most [PlaylistMerge.CHUNK] songs a request, each at the bottom, so a whole album or playlist keeps its order. */
-    override suspend fun addTracks(uri: Uri, trackUris: List<Uri>) {
+    override suspend fun addTracks(uri: Uri, trackUris: List<Uri>): Unit = rootlistWrite {
         for (chunk in trackUris.chunked(PlaylistMerge.CHUNK)) {
             gql.query("addToPlaylist", vars(
                 "playlistItemUris" to chunk, "playlistUri" to uri,
@@ -435,11 +457,11 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
         }
     }
 
-    override suspend fun removeTracks(uri: Uri, uids: List<String>) {
+    override suspend fun removeTracks(uri: Uri, uids: List<String>): Unit = rootlistWrite {
         gql.query("removeFromPlaylist", vars("playlistUri" to uri, "uids" to uids))
     }
 
-    override suspend fun moveTracks(uri: Uri, uids: List<String>, beforeUid: String?) {
+    override suspend fun moveTracks(uri: Uri, uids: List<String>, beforeUid: String?): Unit = rootlistWrite {
         val position = if (beforeUid == null) mapOf("moveType" to "BOTTOM_OF_PLAYLIST", "fromUid" to null)
         else mapOf("moveType" to "BEFORE_UID", "fromUid" to beforeUid)
         gql.query("moveItemsInPlaylist", vars("playlistUri" to uri, "uids" to uids, "newPosition" to position))
