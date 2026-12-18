@@ -25,13 +25,6 @@ internal object DashFlacRemux {
     private val START_NUM_RE = Regex("startNumber=\"(\\d+)\"")
     private val SEG_RE = Regex("<S\\b[^>]*/?>")
     private val REPEAT_RE = Regex("\\br=\"(\\d+)\"")
-    @Volatile private var nativeSupported: Boolean = runCatching {
-        System.loadLibrary("orpheon_audio")
-        true
-    }.getOrDefault(false)
-
-    private external fun extractStreamInfoNative(init: ByteArray): ByteArray?
-    private external fun extractMdatNative(seg: ByteArray): ByteArray?
 
     private data class MpdPlan(val initUrl: String, val mediaTemplate: String, val startNumber: Int, val segmentCount: Int)
 
@@ -93,14 +86,6 @@ internal object DashFlacRemux {
 
     /** Pull the 34-byte STREAMINFO out of an init segment's `dfLa` box. */
     private fun flacStreamInfoFromInit(init: ByteArray): ByteArray? {
-        if (nativeSupported) {
-            try {
-                extractStreamInfoNative(init)?.let { return it }
-            } catch (_: UnsatisfiedLinkError) {
-                nativeSupported = false
-            } catch (_: Throwable) {
-            }
-        }
         val tag = byteArrayOf(0x64, 0x66, 0x4c, 0x61) // "dfLa"
         val k = indexOf(init, tag)
         if (k < 0 || k + 12 > init.size) return null
@@ -113,18 +98,6 @@ internal object DashFlacRemux {
 
     /** Append every `mdat` box payload (the FLAC frames) from an MP4 fragment. */
     private fun writeMdatPayloads(seg: ByteArray, out: java.io.OutputStream) {
-        if (nativeSupported) {
-            try {
-                val payload = extractMdatNative(seg)
-                if (payload != null) {
-                    out.write(payload)
-                    return
-                }
-            } catch (_: UnsatisfiedLinkError) {
-                nativeSupported = false
-            } catch (_: Throwable) {
-            }
-        }
         var i = 0
         while (i + 8 <= seg.size) {
             var size = ((seg[i].toLong() and 0xFF) shl 24) or ((seg[i + 1].toLong() and 0xFF) shl 16) or

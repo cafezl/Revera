@@ -58,31 +58,6 @@ class Features private constructor(
          */
         fun of(mid: FloatArray, side: FloatArray?, cancelled: () -> Boolean = { false }, threads: Int = 1, length: Int = mid.size): Features {
             if (cancelled()) throw InterruptedException("analysis cancelled")
-            if (RustDsp.available) {
-                var chromaResult: Triple<Array<FloatArray>, FloatArray, Boolean>? = null
-                var nativeOnset: RustDsp.OnsetFeatures? = null
-                val budget = max(1, threads)
-                parallel(2, minOf(2, budget)) { task ->
-                    if (task == 0) {
-                        chromaResult = chromaAndCentre(mid, side, cancelled, length)
-                    } else {
-                        nativeOnset = RustDsp.onsetFeatures(
-                            mid,
-                            length,
-                            app.myspoti.automix.segue.SegueTuning.BASS_LOW_HZ,
-                            app.myspoti.automix.segue.SegueTuning.BASS_HIGH_HZ,
-                        )
-                    }
-                }
-                val nat = nativeOnset
-                if (nat != null) {
-                    val (chroma, centre, stereo) = chromaResult!!
-                    return Features(
-                        nat.onset, nat.bassOnset, nat.lowDb, nat.midDb, nat.highDb, nat.rmsDb, nat.bassDb,
-                        chroma, centre, stereo, length.toDouble() / RATE,
-                    )
-                }
-            }
             val win = onsetWindow
             val frames = max(1, (length - N) / HOP + 1)
             val binHz = RATE.toDouble() / N

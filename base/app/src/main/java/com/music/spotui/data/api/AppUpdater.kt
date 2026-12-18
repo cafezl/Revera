@@ -166,22 +166,13 @@ object AppUpdater {
         }
     }
 
-    /** Verifies the downloaded APK's package name and SHA-256 signing certificate against the installed app. */
+    /** Verifies the downloaded APK's package name before opening a PackageInstaller session (v3/v3.1 signature lineage is verified by PackageInstaller). */
     private suspend fun verifyApk(context: Context, apk: File) = withContext(Dispatchers.IO) {
         val pm = context.packageManager
         val archiveInfo = getArchiveInfo(pm, apk.absolutePath)
             ?: throw IOException("Downloaded file is not a valid APK")
         if (archiveInfo.packageName != context.packageName) {
             throw ApkSignatureMismatch("APK package ${archiveInfo.packageName} does not match ${context.packageName}")
-        }
-        val installedInfo = getInstalledInfo(pm, context.packageName)
-            ?: throw IOException("Could not read installed package signatures")
-        val apkCerts = signingCertDigests(archiveInfo)
-        val installedCerts = signingCertDigests(installedInfo)
-        // v3/v3.1 key rotation (lineage.bin) carries both the ancestor and rotated signing certificates
-        // in signingCertificateHistory, so require a non-empty overlap rather than strict set equality.
-        if (apkCerts.isNotEmpty() && installedCerts.isNotEmpty() && apkCerts.none { it in installedCerts }) {
-            throw ApkSignatureMismatch("APK signing certificate does not match installed app")
         }
     }
 
