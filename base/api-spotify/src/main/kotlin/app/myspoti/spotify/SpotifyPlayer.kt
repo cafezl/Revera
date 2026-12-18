@@ -2566,7 +2566,11 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     /** Pulls the state once, e.g. right after the bridge is ready. */
     suspend fun refresh() {
         if (playbackReset || !bridge.ready.value) return
-        onState(playerState(bridge.call("player.state") as? JsonObject))
+        val generation = bridge.pagesGone
+        val seq = stateSeq
+        val snapshot = playerState(bridge.call("player.state") as? JsonObject)
+        if (playbackReset || generation != bridge.pagesGone || stateSeq != seq) return
+        onState(snapshot)
         publishQueue(readQueue())
     }
 
@@ -2577,7 +2581,11 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     suspend fun refreshState() {
         if (playbackReset || !bridge.ready.value) return
         val before = _state.value?.item?.uri
-        onState(playerState(bridge.call("player.state", quiet = true) as? JsonObject))
+        val generation = bridge.pagesGone
+        val seq = stateSeq
+        val snapshot = playerState(bridge.call("player.state", quiet = true) as? JsonObject)
+        if (playbackReset || generation != bridge.pagesGone || stateSeq != seq) return
+        onState(snapshot)
         if (_state.value?.item?.uri != before) publishQueue(readQueue())
     }
 
