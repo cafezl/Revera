@@ -4515,7 +4515,7 @@ object SongPlayer {
 
     fun getCurrentPosition(): Long {
         if (LocalPlayer.active.value && !routing) return LocalPlayer.position()
-        val base = positionMs
+        val base = positionMs.coerceAtLeast(0L).let { if (durationMs > 0L) it.coerceAtMost(durationMs) else it }
         if (!playing || isBuffering) return base
         val rate = if (isEpisode) _speed.value.coerceIn(0.5, 3.5) else 1.0
         val now = base + ((SystemClock.elapsedRealtime() - positionAt) * rate).toLong()
