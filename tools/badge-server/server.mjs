@@ -18,7 +18,7 @@ const MAX_LOG_BYTES = 5 * 1024 * 1024;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 function isValidUserId(userId) {
-  return Boolean(userId) && !userId.includes("/") && !FORBIDDEN_KEYS.has(userId);
+  return Boolean(userId) && !userId.includes("/") && userId !== "." && userId !== ".." && !FORBIDDEN_KEYS.has(userId);
 }
 
 function toNullProtoMap(raw) {
@@ -285,7 +285,7 @@ export async function startServer(opts = {}) {
           : (store.users[userId] = { perks: false, badges: [] });
         user.perks = Boolean(user.perks || entry.perks);
         if (entry.badge) {
-          user.badges = [normalizeBadge(entry.badge, entry.badge.id || "supporter")];
+          mergeBadge(user, normalizeBadge(entry.badge, entry.badge.id || "supporter"));
         }
         saveStore(storePath, store);
         writeLog(`redeem user=${userId} code=${code} usesLeft=${entry.usesLeft}`);
@@ -363,7 +363,7 @@ export async function startServer(opts = {}) {
         if (method === "POST" && pathname === "/api/v1/admin/codes") {
           const body = await readJsonBody(req);
           let code = sanitizeField(body.code || "", 64).toUpperCase().replace(/[^A-Z0-9_-]/g, "");
-          if (code && FORBIDDEN_KEYS.has(code)) {
+          if (code && FORBIDDEN_KEYS.has(code.toLowerCase())) {
             sendJson(res, 400, { error: "invalid_code" });
             return;
           }

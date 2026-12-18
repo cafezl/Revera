@@ -20,6 +20,11 @@ const TTL_SECONDS = 604800;
 
 const USERS_COL = "badges_users";
 const CODES_COL = "badges_codes";
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isValidDocId(id) {
+  return Boolean(id) && !id.includes("/") && id !== "." && id !== ".." && !FORBIDDEN_KEYS.has(id);
+}
 
 function generateCode() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -47,8 +52,12 @@ function parseBody(req) {
   if (!req.body) return {};
   if (typeof req.body === "object" && !Array.isArray(req.body)) return req.body;
   if (typeof req.body === "string") {
-    const parsed = JSON.parse(req.body);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    try {
+      const parsed = JSON.parse(req.body);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+    } catch {
+      throw Object.assign(new Error("invalid_json"), { status: 400 });
+    }
   }
   throw Object.assign(new Error("invalid_json"), { status: 400 });
 }
@@ -96,7 +105,7 @@ export const api = onRequest(
           sendJson(res, 400, { error: "invalid_user_id" });
           return;
         }
-        if (!userId || userId.includes("/")) {
+        if (!isValidDocId(userId)) {
           sendJson(res, 400, { error: "invalid_user_id" });
           return;
         }
@@ -113,11 +122,20 @@ export const api = onRequest(
           sendJson(res, 400, { error: "missing_fields" });
           return;
         }
+        if (!isValidDocId(userId)) {
+          sendJson(res, 400, { error: "invalid_user_id" });
+          return;
+        }
+        if (!isValidDocId(code)) {
+          sendJson(res, 400, { error: "invalid_code" });
+          return;
+        }
 
         const outcome = await db.runTransaction(async (tx) => {
           const codeRef = db.collection(CODES_COL).doc(code);
           const userRef = db.collection(USERS_COL).doc(userId);
-          const codeSnap = await tx.get(codeRef);
+          // Firestore requires all reads in a transaction to execute before any writes.
+          const [codeSnap, userSnap] = await Promise.all([tx.get(codeRef), tx.get(userRef)]);
           if (!codeSnap.exists) return { status: 404, body: { error: "invalid_code" } };
 
           const entry = codeSnap.data();
@@ -136,7 +154,6 @@ export const api = onRequest(
             tx.update(codeRef, { usesLeft, redeemedBy });
           }
 
-          const userSnap = await tx.get(userRef);
           const prev = userSnap.exists ? userSnap.data() : { perks: false, badges: [] };
           const nextUser = {
             perks: Boolean(prev.perks || entry.perks),
@@ -174,8 +191,8 @@ export const api = onRequest(
         if (method === "POST" && pathname === "/api/v1/admin/grant") {
           const body = parseBody(req);
           const userId = sanitizeField(body.userId, 128);
-          if (!userId) {
-            sendJson(res, 400, { error: "missing_user_id" });
+          if (!isValidDocId(userId)) {
+            sendJson(res, 400, { error: "invalid_user_id" });
             return;
           }
           const userRef = db.collection(USERS_COL).doc(userId);
@@ -197,8 +214,8 @@ export const api = onRequest(
           const body = parseBody(req);
           const userId = sanitizeField(body.userId, 128);
           const badgeId = sanitizeField(body.badgeId || "", 32).toLowerCase();
-          if (!userId) {
-            sendJson(res, 400, { error: "missing_user_id" });
+          if (!isValidDocId(userId)) {
+            sendJson(res, 400, { error: "invalid_user_id" });
             return;
           }
           const userRef = db.collection(USERS_COL).doc(userId);
@@ -237,6 +254,10 @@ export const api = onRequest(
                 break;
               }
             }
+          }
+          if (!isValidDocId(code)) {
+            sendJson(res, 503, { error: "code_generation_failed" });
+            return;
           }
           const badge = normalizeBadge(body.badge || {}, body.badge?.id || "supporter");
           const perks = body.perks !== false;
