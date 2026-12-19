@@ -1854,7 +1854,10 @@ object SongPlayer {
         cancelBurst()
         // The old web player can publish its pause synchronously and keep sending state
         // while the new recording is resolved. Reserve the screen before pausing it.
-        routingState.value = trackId; routingUntil = SystemClock.elapsedRealtime() + ROUTE_HOLD_MS
+        val spotifyStartup = com.music.spotui.data.offline.OfflineSongKey.ytmUri(trackId) != null &&
+            com.music.spotui.data.preferences.SpotifyAudioSourcePref.on
+        routingState.value = trackId
+        routingUntil = SystemClock.elapsedRealtime() + if (spotifyStartup) 80_000L else ROUTE_HOLD_MS
         routingContext = contextName
         routingContextUri = contextUri
         routingSongs = songs

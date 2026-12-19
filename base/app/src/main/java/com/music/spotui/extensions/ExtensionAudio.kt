@@ -94,9 +94,16 @@ object ExtensionAudio {
         if (!isLatest()) return true
         if (stream == null) {
             if (!com.music.spotui.data.preferences.SpotifyAudioSourcePref.on) return false
-            val match = withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_000) {
-                com.music.spotui.data.catalog.CatalogRuntime.spotifyTrackFor(original)
-            } ?: return false
+            AppLog.d("audio: waiting for Spotify source before matching ${song.title}")
+            val match = spotifySourceLookup(
+                ready = app.myspoti.host.android.MyspotiRuntime.spotify.ready,
+                start = { app.myspoti.host.android.MyspotiRuntime.loadOnDemand() },
+                lookup = { com.music.spotui.data.catalog.CatalogRuntime.spotifyTrackFor(original) },
+            ) ?: run {
+                AppLog.d("audio: Spotify source did not resolve ${song.title} (ready=${app.myspoti.host.android.MyspotiRuntime.spotify.ready.value})")
+                return false
+            }
+            AppLog.d("audio: Spotify source matched ${song.title} to ${match.first}")
             return withContext(Dispatchers.Main) {
                 if (isLatest() && com.music.spotui.data.preferences.SpotifyAudioSourcePref.on)
                     com.music.spotui.di.MixedPlaylistQueue.playSpotifySource(song, match.first, startMs)

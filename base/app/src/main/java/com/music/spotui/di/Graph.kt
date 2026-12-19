@@ -17,10 +17,12 @@ object Graph {
         com.music.spotui.data.DataSaver.init(application)
         com.music.spotui.data.NetworkStatus.init(application)
         // The Spotify session: hidden Web Player + API (operation hashes refresh themselves). The page
-        // loads now only with Spotify as the music account; else at its first use (an episode, a
-        // Spotify page opened), and never while the data saver holds the network.
+        // loads now when used for the library or enabled as an audio source; otherwise at first
+        // use, and never while the data saver holds the network.
         val saver = com.music.spotui.data.DataSaver.active
-        MyspotiRuntime.start(application, loadPage = !saver && com.music.spotui.data.preferences.AccountProviderPref.id == AccountProviders.SPOTIFY, held = saver)
+        MyspotiRuntime.start(application, loadPage = !saver &&
+            (com.music.spotui.data.preferences.AccountProviderPref.id == AccountProviders.SPOTIFY ||
+                com.music.spotui.data.preferences.SpotifyAudioSourcePref.on), held = saver)
         // Metadata (searches, albums, artists) from the providers in the user's order, Spotify among them when signed in.
         com.music.spotui.data.catalog.CatalogRuntime.install()
         // The account provider other than Spotify the user chose (YouTube Music): its hidden page, once signed in.

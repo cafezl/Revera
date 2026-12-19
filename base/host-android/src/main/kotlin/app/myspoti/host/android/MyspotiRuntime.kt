@@ -247,7 +247,7 @@ object MyspotiRuntime {
     @Volatile private var pageWanted = false
 
     /** A call into a page that is not up: loaded now, once, unless the data saver holds it off. */
-    private fun loadOnDemand() {
+    fun loadOnDemand() {
         if (pageHeld || pageWanted || !isStarted) return
         pageWanted = true
         AppLog.d("spotify: the Web Player is loaded now, at its first use")

@@ -22,6 +22,8 @@ object SpotifyAudioSourcePref {
         if (on == enabled) return
         on = enabled
         context.getSharedPreferences("settings_prefs", Context.MODE_PRIVATE).edit().putBoolean(KEY, enabled).apply()
+        if (enabled && app.myspoti.host.android.MyspotiRuntime.isStarted)
+            app.myspoti.host.android.MyspotiRuntime.loadOnDemand()
         com.music.spotui.extensions.Extensions.setSessionSource(null)
         com.music.spotui.extensions.Extensions.streamingPolicyChanged()
         com.music.spotui.extensions.ExtensionAudio.forgetAllBut(
