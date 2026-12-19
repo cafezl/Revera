@@ -17,6 +17,15 @@ import java.util.concurrent.TimeUnit
  * posts and what it does to the player. Skipped where Node is not installed.
  */
 class YtmPageScriptTest {
+    @Test fun `SABR failures are observed without consuming media or leaking across retries`() {
+        val bin = node()
+        assumeTrue(bin != null, "Node is not installed")
+        val p = ProcessBuilder(bin, resourceFile("/node/ytm-playback-errors-harness.js").path,
+            resourceFile("/ytmusic/ytm-playback-errors.js").path).redirectErrorStream(true).start()
+        assertTrue(p.waitFor(30, TimeUnit.SECONDS))
+        val out = p.inputStream.bufferedReader().readText()
+        assertEquals(0, p.exitValue(), out)
+    }
     @Test fun `inactivity confirmation respects playback intent and requested song`() {
         val bin = node()
         assumeTrue(bin != null, "Node is not installed")

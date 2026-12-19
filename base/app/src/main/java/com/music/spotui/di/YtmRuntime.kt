@@ -31,7 +31,7 @@ object YtmRuntime {
         made = true
         HiddenPageHost(Graph.app, PROFILE, Ytm.ORIGIN, Ytm.SESSION_URLS,
             if (MyspotiRuntime.isStarted) MyspotiRuntime.host.userAgent else null,
-            documentStartScript = app.myspoti.ytmusic.YtmAdBlock.SCRIPT)
+            documentStartScript = app.myspoti.ytmusic.YtmPage.ERROR_SCRIPT + "\n" + app.myspoti.ytmusic.YtmAdBlock.SCRIPT)
     }
 
     val account: YtmAccount by lazy {

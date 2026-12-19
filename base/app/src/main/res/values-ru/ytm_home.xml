@@ -10,7 +10,10 @@
     <string name="ytm_not_interested">Не интересует</string>
     <string name="ytm_load_more_error">Не удалось загрузить следующие подборки</string>
     <string name="ytm_browse_error">Не удалось загрузить подборку</string>
-    <string name="ytm_playback_failed">Не удалось запустить воспроизведение YouTube Music. Проверьте подключение и аккаунт.</string>
+    <string name="ytm_playback_failed">Не удалось запустить воспроизведение YouTube Music.</string>
+    <string name="ytm_stream_rejected">Сервер YouTube отклонил аудиопоток (SABR).</string>
+    <string name="ytm_start_timeout">Истекло время ожидания воспроизведения YouTube Music.</string>
+    <string name="ytm_stream_failed">Ошибка воспроизведения YouTube Music (%1$s).</string>
     <string name="ytm_like">Мне нравится</string>
     <string name="ytm_dislike">Не нравится</string>
     <string name="ytm_undislike">Убрать отметку «Не нравится»</string>

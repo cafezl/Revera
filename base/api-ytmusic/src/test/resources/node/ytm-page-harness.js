@@ -38,7 +38,10 @@ const app = {
 };
 const listened = [];
 const timers = [];
+const timeouts = new Map();
+let timeoutId = 0;
 const window = {
+  addEventListener() {},
   __mspPageGen: 3,
   __mspHostPost: (s) => posted.push(JSON.parse(s)),
   ytcfg: { get: (k) => ({ LOGGED_IN: true, INNERTUBE_CLIENT_VERSION: '1.2.3', HL: 'de', GL: 'CH' })[k] },
@@ -55,14 +58,24 @@ const context = {
   window, document, JSON, Math, Number, String, Promise, Date,
   setInterval: (f) => { timers.push(f); return timers.length; },
   clearInterval: (id) => { timers[id - 1] = null; },
-  setTimeout: (f) => { f(); return 0; },
+  setTimeout: (f, delay) => {
+    const id = ++timeoutId;
+    if (!delay || delay === 4000) f(); else timeouts.set(id, f);
+    return id;
+  },
+  clearTimeout: id => timeouts.delete(id),
   encodeURIComponent, CustomEvent,
 };
 vm.createContext(context);
 // The script reads window.* globals both ways: as window.x and as bare names.
 Object.assign(context, { sessionStorage: window.sessionStorage, location: window.location });
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const run = () => timers.forEach((f) => f && f());
+const run = () => {
+  timers.forEach((f) => f && f());
+  const due = [...timeouts.values()];
+  timeouts.clear();
+  due.forEach(f => f());
+};
 
 (async () => {
   if (process.argv[3] === 'inactivity') {

@@ -10,7 +10,10 @@
     <string name="ytm_not_interested">Not interested</string>
     <string name="ytm_load_more_error">Could not load more recommendations</string>
     <string name="ytm_browse_error">Could not load this selection</string>
-    <string name="ytm_playback_failed">YouTube Music could not start playback. Check your connection and account.</string>
+    <string name="ytm_playback_failed">YouTube Music could not start playback.</string>
+    <string name="ytm_stream_rejected">YouTube rejected the audio stream (SABR).</string>
+    <string name="ytm_start_timeout">YouTube Music playback timed out.</string>
+    <string name="ytm_stream_failed">YouTube Music playback failed (%1$s).</string>
     <string name="ytm_like">Like</string>
     <string name="ytm_dislike">Dislike</string>
     <string name="ytm_undislike">Remove dislike</string>

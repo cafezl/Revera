@@ -36,12 +36,13 @@ class YtmPageTest {
         val audioModes = ArrayList<Boolean>()
         var resumeDelayMs = 0L
         var ignoreResumeCount = 0
+        var playbackError: String? = null
         var pos = 0L
         private var gen = 0
         private val call = Regex("""MyspotiPage\.call\((\d+), "(\w+)", (\{.*?\})\)""")
 
         private fun post(s: String) { messages.tryEmit(s) }
-        private fun state() = post("""{"type":"state","state":{"trackId":${video?.let { "\"$it\"" } ?: "null"},"paused":$paused,"buffering":false,"positionMs":$pos,"durationMs":200000,"ad":false,"at":${now()}}}""")
+        private fun state() = post("""{"type":"state","state":{"trackId":${video?.let { "\"$it\"" } ?: "null"},"paused":$paused,"buffering":false,"positionMs":$pos,"durationMs":200000,"ad":false,"at":${now()},"error":${playbackError?.let { "\"$it\"" } ?: "null"}}}""")
 
         override suspend fun evaluate(script: String) {
             if (script.startsWith("window.__mspPageGen = ")) {
@@ -85,7 +86,8 @@ class YtmPageTest {
                         scope.launch { loads.emit(Ytm.HOME_URL) }
                         return
                     }
-                    if (ignoreResumeCount > 0) { ignoreResumeCount--; paused = true; state() }
+                    if (playbackError != null) { paused = true; state() }
+                    else if (ignoreResumeCount > 0) { ignoreResumeCount--; paused = true; state() }
                     else if (resumeDelayMs > 0) scope.launch { delay(resumeDelayMs); paused = false; state() }
                     else { paused = false; state() }
                 }
@@ -287,4 +289,30 @@ class YtmPageTest {
         assertEquals(2, host.calls.count { it == "resume" })
     }
 
+    @Test fun `a rejected media stream fails promptly instead of retrying resume`() = runTest {
+        val host = FakePage(backgroundScope, { testScheduler.currentTime })
+        val page = YtmPage(host, app.myspoti.web.PageBridge(host, YtmPage.SCRIPT, backgroundScope), backgroundScope)
+        runCurrent()
+        host.video = "vidAAAAAAA1"
+        host.loads.emit(Ytm.HOME_URL); runCurrent()
+        host.playbackError = "SABR_STREAM_REJECTED"
+        val failure = runCatching { page.play("vidAAAAAAA1") { 0 } }.exceptionOrNull()
+        assertEquals("SABR_STREAM_REJECTED", (failure as? YtmPlaybackException)?.code)
+        assertEquals(1, host.calls.count { it == "resume" })
+    }
+
+    @Test fun `start timeout is a playback failure while caller cancellation stays cancellation`() = runTest {
+        val host = FakePage(backgroundScope, { testScheduler.currentTime })
+        val page = YtmPage(host, app.myspoti.web.PageBridge(host, YtmPage.SCRIPT, backgroundScope), backgroundScope, loadMs = 2_000)
+        runCurrent()
+        host.video = "vidAAAAAAA1"
+        host.loads.emit(Ytm.HOME_URL); runCurrent()
+        host.ignoreResumeCount = 100
+        val failure = async { runCatching { page.play("vidAAAAAAA1") { 0 } }.exceptionOrNull() }
+        runCurrent(); advanceTimeBy(2_001); runCurrent()
+        assertEquals("START_TIMEOUT", (failure.await() as? YtmPlaybackException)?.code)
+        val cancelled = async { page.play("vidAAAAAAA1") { 0 } }
+        runCurrent(); cancelled.cancel(); runCurrent()
+        assertTrue(cancelled.isCancelled)
+    }
 }
