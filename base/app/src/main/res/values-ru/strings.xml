@@ -125,7 +125,7 @@
     <string name="library_sync_login_required_detail">Войдите в %1$s, чтобы продолжить резервирование библиотеки.</string>
     <string name="library_sync_experimental">Эксперимент</string>
     <string name="ext_local_access_title">Разрешать локальные адреса</string>
-    <string name="ext_local_access_detail">Разрешает расширениям доступ к локальным адресам и VPN Fake-IP, в том числе к устройствам домашней сети. Разрешения на домены сохраняются.</string>
+    <string name="ext_local_access_detail">Разрешает расширениям и встроенным источникам текстов доступ к локальным адресам и VPN Fake-IP, в том числе к устройствам домашней сети. Разрешения расширений на домены сохраняются.</string>
     <string name="ext_local_access_vpn_title">Только при включённом VPN</string>
     <string name="ext_local_access_vpn_detail">Разрешать эти адреса, только когда текущая сеть использует VPN. VPN может сохранять доступ к локальной сети.</string>
 </resources>

@@ -10,14 +10,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.InetAddress
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -1212,37 +1210,10 @@ object LyricsApi {
     private const val MAX_KRC_BYTES = 1024 * 1024
     private const val MAX_REDIRECTS = 5
 
-    private fun isPublicAddress(addr: InetAddress): Boolean {
-        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
-            addr.isSiteLocalAddress || addr.isMulticastAddress) return false
-        val b = addr.address
-        if (b.size == 4) {
-            val b0 = b[0].toInt() and 0xFF
-            val b1 = b[1].toInt() and 0xFF
-            if (b0 == 0 || b0 == 127 || b0 == 10) return false
-            if (b0 == 100 && b1 in 64..127) return false // CGNAT 100.64.0.0/10
-            if (b0 == 169 && b1 == 254) return false // link-local
-            if (b0 == 172 && b1 in 16..31) return false
-            if (b0 == 192 && b1 == 168) return false
-            if (b0 >= 224) return false
-        } else if (b.size == 16) {
-            val b0 = b[0].toInt() and 0xFF
-            if ((b0 and 0xFE) == 0xFC) return false // IPv6 ULA fc00::/7
-        }
-        return true
-    }
-
-    private val safeDns = Dns { hostname ->
-        val all = Dns.SYSTEM.lookup(hostname)
-        val safe = all.filter(::isPublicAddress)
-        if (safe.isEmpty()) throw IOException("Refused non-public host: $hostname")
-        safe
-    }
-
-    private val http: OkHttpClient by lazy {
-        // Share the API connection pool, which is cleared on network changes.
-        app.myspoti.host.android.MyspotiRuntime.apiHttp.newBuilder()
-            .dns(safeDns)
+    internal val http: OkHttpClient by lazy {
+        // Built-in lyrics honor the same user-granted VPN/local access as extension sources.
+        // The shared DNS, socket and pooled-route checks also enforce permission withdrawal.
+        app.myspoti.extensions.SafeNet.client.newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
             .addInterceptor(com.music.spotui.data.DataSaver.interceptor)
