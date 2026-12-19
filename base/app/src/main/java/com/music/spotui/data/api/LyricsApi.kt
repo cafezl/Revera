@@ -1240,7 +1240,8 @@ object LyricsApi {
     }
 
     private val http: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        // Share the API connection pool, which is cleared on network changes.
+        app.myspoti.host.android.MyspotiRuntime.apiHttp.newBuilder()
             .dns(safeDns)
             .followRedirects(false)
             .followSslRedirects(false)
