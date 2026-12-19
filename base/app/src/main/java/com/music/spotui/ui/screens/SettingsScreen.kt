@@ -42,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
@@ -475,24 +476,12 @@ fun SettingsScreen(navController: NavController) {
             )
             // Songs as plain files in the phone's Download folder, visible in the file manager.
             val publicDownloads = com.music.spotui.data.preferences.isPublicDownloads(ctx)
-            val allFilesGranted = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
-                android.os.Environment.isExternalStorageManager()
+            val allFilesGranted = com.music.spotui.data.offline.OfflineStore.canWritePublic(ctx)
             OptionRow(
                 label = stringResource(R.string.settings_download_public_title),
                 detail = stringResource(if (publicDownloads && !allFilesGranted) R.string.settings_download_public_needs_access else R.string.settings_download_public_detail),
                 checked = publicDownloads,
-                onChecked = {
-                    com.music.spotui.data.preferences.setPublicDownloads(ctx, it)
-                    com.music.spotui.data.offline.OfflineStore.refreshPublicMode(ctx)
-                    // All files access exists only on Android 11+: on older phones the
-                    // toggle simply stays without effect (the store falls back to private).
-                    if (it && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !allFilesGranted) {
-                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                            data = android.net.Uri.fromParts("package", ctx.packageName, null)
-                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                        })
-                    }
-                },
+                onChecked = com.music.spotui.data.preferences.rememberPublicDownloadToggle(ctx),
             )
             // What the app keeps on the phone: the caches (emptied here) and the downloads.
             Section(R.string.settings_section_storage)
@@ -598,6 +587,7 @@ fun SettingsScreen(navController: NavController) {
             LanguageRow()
             }
             if (tab == TAB_SOURCES) {
+            ExtensionNetworkSettings()
             val anySource = com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.AUDIO_SOURCE).isNotEmpty() ||
                 com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isNotEmpty()
             if (!anySource) Text(stringResource(R.string.settings_sources_none), color = AppMuted, fontSize = 13.sp,
@@ -1446,4 +1436,26 @@ internal fun shareDiagnosticReport(context: android.content.Context, file: java.
         send.putExtra(android.content.Intent.EXTRA_TEXT, "Revera diagnostic report: ${file.absolutePath}")
     }
     context.startActivity(android.content.Intent.createChooser(send, null).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+@Composable
+internal fun ExtensionNetworkSettings() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val pref = com.music.spotui.data.preferences.ExtensionNetworkPref
+    val mode by pref.mode.collectAsState()
+    val blocked = app.myspoti.extensions.SafeNet.LocalAccessMode.BLOCK
+    val vpn = app.myspoti.extensions.SafeNet.LocalAccessMode.VPN_ONLY
+    val always = app.myspoti.extensions.SafeNet.LocalAccessMode.ALWAYS
+    OptionRow(
+        label = stringResource(R.string.ext_local_access_title),
+        detail = stringResource(R.string.ext_local_access_detail),
+        checked = mode != blocked,
+        onChecked = { pref.set(ctx, if (it) vpn else blocked) },
+    )
+    OptionRow(
+        label = stringResource(R.string.ext_local_access_vpn_title),
+        detail = stringResource(R.string.ext_local_access_vpn_detail),
+        checked = mode != always, enabled = mode != blocked,
+        onChecked = { pref.set(ctx, if (it) vpn else always) },
+    )
 }

@@ -124,4 +124,8 @@
     <string name="library_sync_login_required">Sign in required</string>
     <string name="library_sync_login_required_detail">Sign in to %1$s to continue the library backup.</string>
     <string name="library_sync_experimental">Experimental</string>
+    <string name="ext_local_access_title">Allow local addresses</string>
+    <string name="ext_local_access_detail">Lets extensions connect to local addresses and VPN Fake-IP addresses, including devices on your home network. Domain permissions still apply.</string>
+    <string name="ext_local_access_vpn_title">Only while VPN is active</string>
+    <string name="ext_local_access_vpn_detail">Allow these addresses only when the current network uses a VPN. A VPN can still reach your local network.</string>
 </resources>

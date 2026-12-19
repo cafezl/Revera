@@ -80,7 +80,7 @@ class ExtensionMediaHttp(
 
     private fun checkHop(url: HttpUrl) {
         if (url.scheme != "https" && url.scheme != "http") throw refuse(url, "not http(s)")
-        if (SafeNet.isPrivateHost(url.host)) throw refuse(url, "${url.host} is a local address")
+        if (SafeNet.isBlockedHost(url.host)) throw refuse(url, "${url.host} is a local address")
     }
 
     private fun refuse(url: HttpUrl?, why: String): Refused {

@@ -175,7 +175,7 @@ data class HttpResponse(val status: Int, val headers: Map<String, String>, val b
 
 /**
  * Plain HTTP for extensions (OkHttp): no cookies, no cache, no redirect followed (the script sees
- * the 3xx), a size cap, and never a connection to a local address: the names are resolved and
+ * the 3xx), a size cap, and the host's local-address permission: the names are resolved and
  * checked by [SafeNet.SafeDns] when the connection is made, IP literals by an interceptor.
  */
 object BasicHttp {

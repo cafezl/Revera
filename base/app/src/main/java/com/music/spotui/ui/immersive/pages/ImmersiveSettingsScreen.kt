@@ -271,7 +271,31 @@ private fun SourcesPage(navController: NavController, back: () -> Unit) {
     }
     val none = com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.AUDIO_SOURCE).isEmpty() &&
         com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isEmpty()
+    val ctx = LocalContext.current
+    val pref = com.music.spotui.data.preferences.ExtensionNetworkPref
+    val mode by pref.mode.collectAsState()
+    val blocked = app.myspoti.extensions.SafeNet.LocalAccessMode.BLOCK
+    val vpn = app.myspoti.extensions.SafeNet.LocalAccessMode.VPN_ONLY
+    val always = app.myspoti.extensions.SafeNet.LocalAccessMode.ALWAYS
     ImmersivePage(title = stringResource(R.string.settings_sources_tab), onBack = back) {
+        immersiveGroup("extension-network") {
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.ext_local_access_title),
+                    detail = stringResource(R.string.ext_local_access_detail),
+                    checked = mode != blocked,
+                    onChecked = { pref.set(ctx, if (it) vpn else blocked) },
+                )
+            }
+            row {
+                ImmersiveSwitchRow(
+                    stringResource(R.string.ext_local_access_vpn_title),
+                    detail = stringResource(R.string.ext_local_access_vpn_detail),
+                    checked = mode != always, enabled = mode != blocked,
+                    onChecked = { pref.set(ctx, if (it) vpn else always) },
+                )
+            }
+        }
         sourcesGroup(app.myspoti.extensions.Action.AUDIO_SOURCE, navController)
         sourcesGroup(app.myspoti.extensions.Action.DOWNLOAD_SOURCE, navController)
         // Where searches, albums and artists come from: the metadata providers, in their order.
@@ -911,21 +935,9 @@ private fun DownloadsPage(navController: NavController, open: (SettingsPage) -> 
         immersiveGroup("visible") {
             row {
                 val public = com.music.spotui.data.preferences.isPublicDownloads(ctx)
-                val granted = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
-                    android.os.Environment.isExternalStorageManager()
+                val granted = com.music.spotui.data.offline.OfflineStore.canWritePublic(ctx)
                 ImmersiveSwitchRow(stringResource(R.string.settings_download_public_title), checked = public,
-                    onChecked = {
-                        com.music.spotui.data.preferences.setPublicDownloads(ctx, it)
-                        com.music.spotui.data.offline.OfflineStore.refreshPublicMode(ctx)
-                        // All files access exists only on Android 11+: on older phones the
-                        // toggle simply stays without effect (the store falls back to private).
-                        if (it && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !granted) {
-                            ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                                data = android.net.Uri.fromParts("package", ctx.packageName, null)
-                                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                            })
-                        }
-                    },
+                    onChecked = com.music.spotui.data.preferences.rememberPublicDownloadToggle(ctx),
                     detail = stringResource(if (public && !granted) R.string.settings_download_public_needs_access else R.string.settings_download_public_detail))
             }
         }

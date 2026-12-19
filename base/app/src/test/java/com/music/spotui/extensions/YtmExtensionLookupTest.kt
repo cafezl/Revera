@@ -2,6 +2,8 @@ package com.music.spotui.extensions
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -39,5 +41,24 @@ class YtmExtensionLookupTest {
             YtmExtensionLookup.find(uri, lookup = { throw CancellationException("new pick") })
             fail("cancellation swallowed")
         } catch (_: CancellationException) { }
+    }
+
+    @Test fun anUnloadedSpotifyPlayerDoesNotDelayYtmPlayback() = runBlocking {
+        val result = YtmExtensionLookup.find(uri,
+            lookup = { error("must not wait for Spotify catalogue startup") },
+            lookupIsrc = { error("must not wait for Spotify ISRC startup") },
+            spotifyReady = false)
+        assertEquals(YtmExtensionLookup.Recording(null, null, uri), result)
+    }
+
+    @Test fun playbackBudgetIncludesBothTheRecordingMatchAndItsIsrc() = runTest {
+        var cancelled = false
+        val result = YtmExtensionLookup.find(uri,
+            lookup = { delay(1_000); "spotify-id" },
+            lookupIsrc = { try { delay(5_000); "USABC1212345" } finally { cancelled = true } },
+            timeoutMs = 1_500)
+        assertEquals(1_500L, testScheduler.currentTime)
+        assertTrue(cancelled)
+        assertEquals(YtmExtensionLookup.Recording(null, null, uri), result)
     }
 }
