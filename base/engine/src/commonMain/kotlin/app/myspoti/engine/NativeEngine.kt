@@ -462,11 +462,7 @@ class NativeEngine(
      * loaded again at the seek's position, a loop of "the page moved on by itself").
      */
     suspend fun seekTo(positionMs: Long) {
-        val duration = lock.withLock { current?.durationMs }
-        if (positionMs < 0L || (duration != null && duration > 0L && positionMs > duration)) {
-            emit(EngineEvent.Failure("invalid seek position $positionMs ms; ignored"))
-            return
-        }
+        lock.withLock {}
         command("seek_to", buildJsonObject { put("value", positionMs.toDouble()) })
     }
 
@@ -656,14 +652,10 @@ class NativeEngine(
             lastSkippedFromTrack = null
             machine = sm
             stateIndex = index
-            val duration = track.metadata.duration
-            val previous = cur?.takeIf { it.track.metadata.uri == track.metadata.uri }?.lastPosition
-            val initial = state.initialPlaybackPosition ?: 0L
-            val requested = seekTo ?: initial
-            // A corrupt server resume offset must not seek to EOF and skip the song.
-            val start = safeLoadPosition(requested, duration, previous)
-            if (start != requested) emit(EngineEvent.Failure("invalid load position $requested ms for $duration ms; using $start ms"))
-            load(state, track, start, paused, "remote", cur?.lastPosition, outgoing, acknowledgeAtMs = env.nowMs())
+            val initial = (state.initialPlaybackPosition ?: 0L).let { pos ->
+                if (track.metadata.duration > 0L && pos >= track.metadata.duration) 0L else pos
+            }
+            load(state, track, seekTo ?: initial, paused, "remote", cur?.lastPosition, outgoing, acknowledgeAtMs = env.nowMs())
             return
         }
         ackCommand()
@@ -671,11 +663,9 @@ class NativeEngine(
         stateIndex = index
         var acted = false
         if (seekTo != null) {
-            if (seekTo >= 0L && (cur.durationMs <= 0L || seekTo <= cur.durationMs)) {
-                cur.pending = Playback.Pending.Seek(cur.lastPosition)
-                player.seekTo(seekTo)
-                acted = true
-            } else emit(EngineEvent.Failure("invalid seek position $seekTo ms for ${cur.durationMs} ms; ignored"))
+            cur.pending = Playback.Pending.Seek(cur.lastPosition)
+            player.seekTo(seekTo)
+            acted = true
         }
         if (paused != cur.wantPaused) {
             cur.wantPaused = paused
@@ -966,6 +956,7 @@ class NativeEngine(
                     // The timeline went out right after the next track's first audio following a
                     // natural end, and 120 s after that (end-of-track: +0.45 s, then +120 s).
                     if (flushOnFirstPlay) { flushOnFirstPlay = false; flushTimeline() }
+                    if (config.preloadBeforeEndMs == null) preloadNext(p)
                 }
                 if (p.pending == Playback.Pending.Resume) {
                     p.pending = null

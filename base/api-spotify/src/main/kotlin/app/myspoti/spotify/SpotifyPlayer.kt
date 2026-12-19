@@ -7,8 +7,6 @@ import app.myspoti.api.PlayerState
 import app.myspoti.api.Queue
 import app.myspoti.api.Repeat
 import app.myspoti.api.Uri
-import app.myspoti.engine.VolumeLevel
-import app.myspoti.spotify.bridge.MediaManifests
 import app.myspoti.spotify.bridge.service
 import app.myspoti.spotify.bridge.Bridge
 import kotlinx.coroutines.CoroutineScope
@@ -16,7 +14,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,22 +67,10 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** The page's state, as [state] would be without the engine. */
     val pageState: StateFlow<PlayerState?> = _state
-    private val volumeNormalization = MutableStateFlow<VolumeLevel?>(null)
-
-    fun setVolumeNormalization(level: VolumeLevel?) {
-        volumeNormalization.value = level
-    }
 
     /** [state] made again from the page's last state and the engine's playback now. */
-    private var shownBy: AccountAudio? = null
-    @Volatile private var forceClockUntil = 0L
-    @Synchronized private fun publish() {
-        val owner = audio?.takeIf { engineHolds() && !it.mirrors }
-        val next = if (playbackReset) null else EngineStates.overlay(_state.value, owner?.now?.value)
-        val now = clock()
-        if (shownBy === owner && now >= forceClockUntil && EngineStates.redundantClockAnchor(_shown.value, next, now)) return
-        shownBy = owner
-        _shown.value = next
+    private fun publish() {
+        _shown.value = if (playbackReset) null else EngineStates.overlay(_state.value, audio?.takeIf { engineHolds() && !it.mirrors }?.now?.value)
     }
 
     /** The page reported (or the player made) [s]: the page's state, and what is shown. */
@@ -93,7 +78,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         _state.value = s
         publish()
     }
-    private val queueRevision = java.util.concurrent.atomic.AtomicLong()
     private val _queue = MutableStateFlow<Queue?>(null)
     override val queue: StateFlow<Queue?> = _queue
 
@@ -335,25 +319,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     private val watchWake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
 
     init {
-        scope.launch {
-            var applied: Pair<String, Double>? = null
-            combine(bridge.ready, pageState, adPlaying, volumeNormalization, MediaManifests.changes) { ready, state, ad, level, _ ->
-                val track = state?.item?.takeIf { it.kind == ItemKind.TRACK && !ad }
-                val gain = if (level != null && track != null) level.multiplier(MediaManifests.gainDb(track.uri)) else 1.0
-                ready to track?.takeIf { gain < 1.0 }?.let { it.uri to gain }
-            }.collect { (ready, target) ->
-                if (!ready) {
-                    applied = null
-                } else if (applied != target) {
-                    val sent = runCatching {
-                        bridge.call("media.normalization", buildJsonObject {
-                            if (target != null) { put("uri", target.first); put("gain", target.second) }
-                        }, timeoutMs = MEDIA_TIMEOUT_MS, quiet = true)
-                    }.isSuccess
-                    if (sent) applied = target
-                }
-            }
-        }
         scope.launch {
             bridge.events.collect { (type, payload) ->
                 when (type) {
@@ -1406,7 +1371,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     fun noteUserAction() {
         appUserActedAt = clock()
-        queueRevision.incrementAndGet()
         skipChain.reset()
     }
 
@@ -1686,6 +1650,61 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         val s = _state.value
         // Nothing heard (paused, an ad muted): nothing to fade.
         if (s == null || s.isPaused || _adPlaying.value) { if (crossfading) runCatching { restoreLevel() }; block(); return }
+        // For normal (non-crossfade) skips: await a smooth fade-out + silence tail in the page so
+        // AAudio flushes silent PCM before the skip stops the stream (preventing hard-cut clicks),
+        // then restore volume once the track changes without running riseOnSwitch / riseWhenSongPlays.
+        if (!crossfading) {
+            val from = s.item?.uri
+            val fromPos = s.positionAt(clock())
+            fadeBack?.cancel()
+            fadeBackTo = 1.0
+            levelRamps.incrementAndGet()
+            var sent = false
+            try {
+                if (!s.isBuffering) {
+                    withTimeoutOrNull(QUICK_SKIP_FADE_MS + QUICK_SKIP_TAIL_MS + QUICK_SKIP_AWAIT_GRACE_MS) {
+                        runCatching {
+                            bridge.call(
+                                "media.ramp",
+                                buildJsonObject {
+                                    put("to", 0)
+                                    put("ms", QUICK_SKIP_FADE_MS)
+                                    put("tail", QUICK_SKIP_TAIL_MS)
+                                    put("await", true)
+                                },
+                                timeoutMs = LEVEL_TIMEOUT_MS,
+                                quiet = true
+                            )
+                        }
+                    }
+                }
+                block()
+                sent = true
+            } finally {
+                levelRamps.decrementAndGet()
+                if (sent) {
+                    fadeBack = scope.launch {
+                        withTimeoutOrNull(QUICK_SKIP_RESTORE_MAX_MS) {
+                            _state.first {
+                                it != null && (
+                                    it.item?.uri != from ||
+                                        (fromPos >= 1_500L && it.positionMs < 1_500L) ||
+                                        it.positionMs + 500L < fromPos
+                                    )
+                            }
+                        }
+                        delay(QUICK_SKIP_RESTORE_DELAY_MS)
+                        runCatching { restoreLevel() }
+                        levelHeldUntil = clock() + LEVEL_HELD_GRACE_MS
+                        fadeBackTo = null
+                    }
+                } else {
+                    fadeBackTo = null
+                    withContext(NonCancellable) { runCatching { restoreLevel() } }
+                }
+            }
+            return
+        }
         // The level as the watcher last read it: no extra round trip before the skip.
         val seen = lastMedia
         if (seen?.active == false) { if (crossfading) runCatching { restoreLevel() }; block(); return }
@@ -1907,7 +1926,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         crossfadeTimer?.cancel(); crossfadeTimer = null
         fadeBack?.cancel(); fadeBack = null
         _adPlaying.value = false; _stalled.value = false
-        queueRevision.incrementAndGet()
         _state.value = null; _queue.value = null
         publish()
         resetPause?.cancel()
@@ -2189,8 +2207,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         }
     }
     override suspend fun seek(positionMs: Long) {
-        // Do not coalesce the seek acknowledgement, even for a very small seek.
-        forceClockUntil = clock() + 2_000L
         outside()?.let { a -> a.seek(positionMs); return }
         endCrossfade(restore = true); command("player.seek", buildJsonObject { put("positionMs", positionMs) })
     }
@@ -2419,18 +2435,16 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     override suspend fun addToQueue(uris: List<Uri>) {
-        queueRevision.incrementAndGet()
         bridge.call("queue.add", buildJsonObject { putJsonArray("uris") { uris.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } } })
     }
 
     override suspend fun removeFromQueue(items: List<NowPlaying>) {
-        queueRevision.incrementAndGet()
         bridge.call("queue.remove", buildJsonObject {
             putJsonArray("items") { items.forEach { add(ref(it)) } }
         })
     }
 
-    override suspend fun clearQueue() { queueRevision.incrementAndGet(); bridge.call("queue.clear") }
+    override suspend fun clearQueue() { bridge.call("queue.clear") }
 
     private fun ref(item: NowPlaying) = buildJsonObject { put("uri", item.uri); item.uid?.let { put("uid", it) } }
 
@@ -2469,7 +2483,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     override suspend fun insertInQueue(uris: List<Uri>, before: NowPlaying) {
-        queueRevision.incrementAndGet()
         bridge.call("queue.insert", buildJsonObject {
             putJsonArray("uris") { uris.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } }
             put("before", ref(before))
@@ -2477,7 +2490,6 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     }
 
     override suspend fun moveInQueue(item: NowPlaying, target: NowPlaying, after: Boolean) {
-        queueRevision.incrementAndGet()
         bridge.call("queue.reorder", buildJsonObject {
             putJsonArray("items") { add(ref(item)) }
             put(if (after) "after" else "before", ref(target))
@@ -2563,12 +2575,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     suspend fun readQueue(): Queue? {
         if (playbackReset || !bridge.ready.value) return null
         val before = _state.value?.item
-        val revision = queueRevision.get()
-        val generation = bridge.pagesGone
         val result = queue(bridge.call("player.queue", quiet = true))
         val after = _state.value?.item
-        return result.takeUnless { playbackReset || generation != bridge.pagesGone ||
-            revision != queueRevision.get() || !sameQueueAnchor(before, after) }
+        return result.takeUnless { playbackReset || !sameQueueAnchor(before, after) }
     }
 
     /**
@@ -2579,20 +2588,13 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     private fun publishQueue(q: Queue?) {
         val clean = q?.copy(nextUp = q.nextUp.filter { it.kind != ItemKind.AD }) ?: return
         if (ownReload && PageRecoveryRules.isBlankQueue(clean)) return
-        if (_queue.value != clean) {
-            queueRevision.incrementAndGet()
-            _queue.value = clean
-        }
+        _queue.value = clean
     }
 
     /** Pulls the state once, e.g. right after the bridge is ready. */
     suspend fun refresh() {
         if (playbackReset || !bridge.ready.value) return
-        val generation = bridge.pagesGone
-        val seq = stateSeq
-        val snapshot = playerState(bridge.call("player.state") as? JsonObject)
-        if (playbackReset || generation != bridge.pagesGone) return
-        if (stateSeq == seq) onState(snapshot)
+        onState(playerState(bridge.call("player.state") as? JsonObject))
         publishQueue(readQueue())
     }
 
@@ -2603,11 +2605,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     suspend fun refreshState() {
         if (playbackReset || !bridge.ready.value) return
         val before = _state.value?.item?.uri
-        val generation = bridge.pagesGone
-        val seq = stateSeq
-        val snapshot = playerState(bridge.call("player.state", quiet = true) as? JsonObject)
-        if (playbackReset || generation != bridge.pagesGone) return
-        if (stateSeq == seq) onState(snapshot)
+        onState(playerState(bridge.call("player.state", quiet = true) as? JsonObject))
         if (_state.value?.item?.uri != before) publishQueue(readQueue())
     }
 
@@ -2695,6 +2693,16 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
          * after it), so the old song is cut at about -25 dB, not -6. This is the latency a skip pays.
          */
         const val SKIP_HOLD_MS = 120L
+        /** Smooth fade-out on normal skips so AAudio stops on silence instead of a hard PCM cut. */
+        const val QUICK_SKIP_FADE_MS = 120L
+        /** Silence hold after the fade-out reaches SILENT so Chromium flushes silent PCM into AAudio. */
+        const val QUICK_SKIP_TAIL_MS = 45L
+        /** Timeout grace above fade + tail so an unresponsive page never stalls a skip. */
+        const val QUICK_SKIP_AWAIT_GRACE_MS = 150L
+        /** Max wait for track-change state before restoring volume after a normal skip. */
+        const val QUICK_SKIP_RESTORE_MAX_MS = 500L
+        /** Brief delay after track-change state so the old element empties before restoring volume. */
+        const val QUICK_SKIP_RESTORE_DELAY_MS = 40L
         /** A crossfade already below this share of the target level has nothing left to fade before a skip. */
         const val SKIP_HOLD_LEVEL = 0.1
         /** The volume guard keeps off this much longer after a ramp of ours, for a media read taken during it. */
