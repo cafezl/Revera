@@ -95,7 +95,8 @@ object LyricsApi {
     @Volatile var wordSync: Boolean = true
 
     /** How long a word-synced source is waited for before the line-synced ones answer instead. */
-    private const val WORD_WAIT_MS = 4_000L
+    private val WORD_WAIT_MS: Long
+        get() = if (app.myspoti.extensions.SafeNet.localAccessAllowed()) 20_000L else 4_000L
 
     /**
      * The last lyrics shown while better ones are looked for (track key → the app's own lines); read
@@ -562,6 +563,10 @@ object LyricsApi {
         val sp = spotify.await()
         // Shown at once while the word timings or the backing vocals are looked for (reported: lyrics slow to come).
         if (sp != null) showEarly(track, sp)
+        // Do not leave the screen empty while slower word providers establish a VPN tunnel.
+        val lines = if (sp == null) async {
+            lineFallbacks(track)?.also { showEarly(track, it) }
+        } else null
         if (sp != null && sp.wordSynced && sp.uncapped) {
             if (LyricsExtras.hasBacks(sp) || amll == null) {
                 amll?.cancel()
@@ -585,7 +590,7 @@ object LyricsApi {
         when {
             words != null -> alignTo(words, sp)?.copy(colors = sp?.colors)?.let { withBacks(it, better, plus, red) } ?: sp
             sp != null -> sp
-            else -> lineFallbacks(track)
+            else -> lines?.await()
         }
     }
 
@@ -1261,10 +1266,13 @@ object LyricsApi {
         }
         return try {
             com.music.spotui.data.DataSaver.check()
-            val client = if (timeoutMs == 5000) http else http.newBuilder()
-                .connectTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                .callTimeout((timeoutMs + 2000L), TimeUnit.MILLISECONDS)
+            // A VPN Fake-IP tunnel may need more than the ordinary five seconds just for TLS.
+            val requestTimeoutMs = if (app.myspoti.extensions.SafeNet.localAccessAllowed())
+                maxOf(timeoutMs, 15_000) else timeoutMs
+            val client = if (requestTimeoutMs == 5000) http else http.newBuilder()
+                .connectTimeout(requestTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .readTimeout(requestTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+                .callTimeout((requestTimeoutMs + 2000L), TimeUnit.MILLISECONDS)
                 .build()
             var current = spec.toHttpUrlOrNull() ?: return null
             if (!isAllowedUrl(current, allowedHostSuffix)) return null
