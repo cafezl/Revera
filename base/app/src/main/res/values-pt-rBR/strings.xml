@@ -19,4 +19,18 @@
     <string name="account_page_detail">Plano, privacidade e dispositivos, em spotify.com</string>
     <string name="player_source_downloaded">Baixada</string>
     <string name="extension_change_write">Agora ela também pode enviar ao Spotify: %1$s</string>
+    <string name="tv_tab_settings">Configurações</string>
+    <string name="tv_blackout_screen">Escurecer a tela</string>
+    <string name="tv_blackout_summary">A tela fica preta e a música continua tocando. Aperte qualquer botão do controle para voltar.</string>
+    <string name="tv_sleep_timer">Temporizador</string>
+    <string name="tv_sleep_off">Desativado</string>
+    <string name="tv_sleep_end_of_track">Fim da faixa</string>
+    <string name="tv_sleep_minutes">%1$d min</string>
+    <string name="tv_settings_connect_title">Spotify Connect e controle pelo celular</string>
+    <string name="tv_settings_connect_summary">Sincronize a reprodução da extensão com sua conta para controlar a TV pelo celular via Wi-Fi</string>
+    <string name="tv_settings_autoplay_title">Reprodução automática</string>
+    <string name="tv_settings_autoplay_summary">Tocar músicas parecidas quando a playlist ou o álbum terminar</string>
+    <string name="tv_settings_sign_out">Sair da conta</string>
+    <string name="tv_search_button">Buscar</string>
+    <string name="tv_clear_button">Limpar</string>
 </resources>
