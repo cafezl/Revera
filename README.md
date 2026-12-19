@@ -78,6 +78,7 @@ If you want to support development and hosting costs, you can donate via [DALink
 ### Third-party projects
 
 - [BitChord](https://github.com/kushagrasinghx/BitChord) (GPL-3.0-or-later): Immersive look and equalizer.
+- [Spotishit](https://github.com/obeliskbots/spotishit) (AGPL-3.0, architectural inspiration): clean-room GPL-3.0 implementations of Smart Cache (lock-free cache mirror, 4-tier intro prefetch, signal-based eviction, thermal guard, background budget, deferred streams, feed snapshots), standby player preloading, lossless FLAC/ALAC spectral verification, bit-perfect/offload policies, beat-reactive spectrum visualizer, STFT karaoke vocal suppression, encrypted LAN TV sync, LibriVox audiobook matching, play-count rules and vibe accents.
 - [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) (GPL-3.0): media metadata and extraction.
 - [Reorderable](https://github.com/Calvin-LL/Reorderable) (Apache-2.0): draggable queue rows.
 - Lyrics: [LRCLIB](https://lrclib.net), LyricsPlus, lrc.red, Kugou, NetEase; song meanings: [Genius](https://genius.com).

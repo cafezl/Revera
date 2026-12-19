@@ -207,3 +207,14 @@ Each entry credits the measurement source and rig. Copyright © 2018–2022
 Jaakko Pasanen, MIT license. The license is included in the app assets under
 `autoeq/LICENSE.txt`. To regenerate the catalog from that revision, run
 `python3 tools/build-autoeq-catalog.py /path/to/AutoEq`.
+
+## Spotishit (architectural inspiration)
+https://github.com/obeliskbots/spotishit
+
+By O.B.L. and the Spotishit contributors (AGPL-3.0). No source code was copied from Spotishit;
+the clean-room GPL-3.0 implementations under `base/app/src/main/java/com/music/spotui/`
+(`cache/`, `audio/`, `lossless/`, `karaoke/`, `tvsync/`, `audiobook/`, `playcount/`, `vibes/`,
+and playback duration/recovery guards under `di/`) take architectural inspiration from Spotishit's
+Smart Cache (lock-free cache mirror, 4-tier intro prefetch, signal-based eviction, thermal guard),
+standby player preloading, lossless spectral verification, karaoke STFT, encrypted LAN TV sync,
+and LibriVox audiobook matching.
