@@ -148,8 +148,12 @@ fun playingSourceLabel(): String {
     // A source picked in the quality sheet for this session: said, discreetly, at the line's end.
     val temporary = com.music.spotui.extensions.Extensions.sessionSource.collectAsState().value?.let { stringResource(R.string.source_pick_tag) }
     if (SongPlayer.routing) return ""
-    val label = if (!com.music.spotui.di.LocalPlayer.active.value) spotifyQualityLabel(uri) else remember(uri, answers, downloaded) {
-        com.music.spotui.di.LocalPlayer.current()?.let { com.music.spotui.extensions.ExtensionAudio.sourceLabel(it, downloaded) }.orEmpty()
+    val label = when {
+        com.music.spotui.di.YtmWebPlayback.active -> "YouTube Music"
+        !com.music.spotui.di.LocalPlayer.active.value -> spotifyQualityLabel(uri)
+        else -> remember(uri, answers, downloaded) {
+            com.music.spotui.di.LocalPlayer.current()?.let { com.music.spotui.extensions.ExtensionAudio.sourceLabel(it, downloaded) }.orEmpty()
+        }
     }
     return if (temporary == null || label.isBlank() || uri.startsWith("spotify:episode:")) label else "$label · $temporary"
 }
@@ -186,7 +190,9 @@ internal fun formatSpotifySourceLabel(uri: String, details: String, name: String
 fun playingExtensionName(): String? {
     val uri = SongPlayer.nowPlaying.value.uri
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
-    if (!com.music.spotui.di.LocalPlayer.active.value || SongPlayer.routing) return null
+    if (SongPlayer.routing) return null
+    if (com.music.spotui.di.YtmWebPlayback.active) return "YouTube Music"
+    if (!com.music.spotui.di.LocalPlayer.active.value) return null
     return remember(uri, answers) { com.music.spotui.di.LocalPlayer.current()?.let(com.music.spotui.extensions.ExtensionAudio::streamedBy) }
 }
 
