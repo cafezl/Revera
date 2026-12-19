@@ -9,7 +9,15 @@ import androidx.compose.runtime.setValue
 object YtmAudioSourcePref {
     private const val KEY = "ytm_audio_source"
     var on by mutableStateOf(com.music.spotui.di.Graph.app
-        .getSharedPreferences("settings_prefs", Context.MODE_PRIVATE).getBoolean(KEY, false))
+        .getSharedPreferences("settings_prefs", Context.MODE_PRIVATE).let {
+            if (!it.getBoolean("builtin_audio_roles_migrated", false)) {
+                // Previously the main YTM account could play even with this source switch off.
+                val enabled = it.getBoolean(KEY, false) ||
+                    AccountProviderPref.id == app.myspoti.api.account.AccountProviders.YTMUSIC
+                it.edit().putBoolean(KEY, enabled).putBoolean("builtin_audio_roles_migrated", true).apply()
+            }
+            it.getBoolean(KEY, false)
+        })
         private set
 
     fun set(context: Context, enabled: Boolean) {

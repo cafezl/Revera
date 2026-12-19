@@ -24,6 +24,9 @@ object AccountProviderPref {
     fun set(c: Context, value: String) {
         val v = AccountProviders.normalized(value)
         if (v == id) return
+        // Migrate playback roles before changing the library account for the first time.
+        SpotifyAudioSourcePref.on
+        YtmAudioSourcePref.on
         com.music.spotui.ui.screens.ContextViewModel.clearCache()
         com.music.spotui.di.SongPlayer.resetForAccountChange()
         id = v

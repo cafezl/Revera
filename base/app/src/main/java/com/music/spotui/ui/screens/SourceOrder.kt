@@ -70,12 +70,25 @@ internal fun SourceOrderList(action: Action, withAccount: Boolean, look: SourceL
     val statuses by Extensions.statuses.collectAsState()
     val activity by Extensions.activity.state.collectAsState()
     // The order the user set: a source picked in the player for this session is only said above it.
-    val line = remember(registry, action, com.music.spotui.data.preferences.YtmAudioSourcePref.on, com.music.spotui.data.preferences.AccountProviderPref.id) { Extensions.savedSourceLine(action).filter { withAccount || it != ACCOUNT_SOURCE } }
+    val line = remember(registry, action, com.music.spotui.data.preferences.SpotifyAudioSourcePref.on, com.music.spotui.data.preferences.YtmAudioSourcePref.on, com.music.spotui.data.preferences.AccountProviderPref.id) { Extensions.savedSourceLine(action).filter { withAccount || it != ACCOUNT_SOURCE } }
     val lead by Extensions.sessionSource.collectAsState()
     val accountAt = line.indexOf(ACCOUNT_SOURCE)
     Column(Modifier.fillMaxWidth()) {
         if (action == Action.AUDIO_SOURCE) {
             val ctx = androidx.compose.ui.platform.LocalContext.current
+            val spotify = com.music.spotui.data.preferences.SpotifyAudioSourcePref.on
+            Row(Modifier.fillMaxWidth().then(rowPadding), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.spotify_audio_source_title), style = look.name)
+                    Text(stringResource(R.string.spotify_audio_source_detail), style = look.line)
+                }
+                androidx.compose.material3.Switch(checked = spotify, onCheckedChange = {
+                    com.music.spotui.data.preferences.SpotifyAudioSourcePref.set(ctx, it)
+                })
+            }
+            if (spotify) TextButton(onClick = { AccountBrowser.openSourceLogin(ctx) }, modifier = rowPadding) {
+                Text(stringResource(R.string.spotify_audio_source_sign_in), color = look.accent)
+            }
             val enabled = com.music.spotui.data.preferences.YtmAudioSourcePref.on
             Row(Modifier.fillMaxWidth().then(rowPadding), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -111,7 +124,7 @@ internal fun SourceOrderList(action: Action, withAccount: Boolean, look: SourceL
                 Rank(i + 1, look)
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.sources_account), style = look.name, maxLines = 1)
-                    Text(stringResource(R.string.sources_account_player) + " · " + stringResource(R.string.sources_account_detail), style = look.line, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(stringResource(R.string.sources_account_detail), style = look.line, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 arrows()
             } else if (id == com.music.spotui.extensions.BuiltinAudioSources.YTM) {
@@ -199,7 +212,7 @@ private fun SourceRow(
 @Composable
 internal fun sourceLineSummary(action: Action): String? {
     val registry by Extensions.registry.collectAsState()
-    val line = remember(registry, action, com.music.spotui.data.preferences.YtmAudioSourcePref.on, com.music.spotui.data.preferences.AccountProviderPref.id) { Extensions.sourceLine(action) }
+    val line = remember(registry, action, com.music.spotui.data.preferences.SpotifyAudioSourcePref.on, com.music.spotui.data.preferences.YtmAudioSourcePref.on, com.music.spotui.data.preferences.AccountProviderPref.id) { Extensions.sourceLine(action) }
     if (line.none { it != ACCOUNT_SOURCE }) return null
     val account = stringResource(R.string.sources_account)
     val names = line.take(3).map { if (it == ACCOUNT_SOURCE) account else registry.find(it)?.name ?: it }

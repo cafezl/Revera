@@ -2,4 +2,7 @@
 <resources>
     <string name="ytm_audio_source_title">YouTube Music audio source</string>
     <string name="ytm_audio_source_detail">Play matching songs through your YouTube Music session without changing your main music account. Sign in here and move this source above Spotify to use it.</string>
+    <string name="spotify_audio_source_title">Spotify audio source</string>
+    <string name="spotify_audio_source_detail">Use your Spotify session for audio, including matching songs from YouTube Music. This does not change your library account.</string>
+    <string name="spotify_audio_source_sign_in">Sign in to Spotify</string>
 </resources>

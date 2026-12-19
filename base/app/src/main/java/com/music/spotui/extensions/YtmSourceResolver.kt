@@ -12,6 +12,12 @@ internal class YtmSourceResolver(
 ) {
     suspend fun resolve(track: TrackInfo): AudioStream? {
         if (track.kind != "track" || track.title.isBlank() || track.artist.isBlank() || !signedIn()) return null
+        val nativeId = track.uri.removePrefix("ytmusic:track:").takeIf {
+            track.uri.startsWith("ytmusic:track:") && Ytm.isVideoId(it)
+        }
+        if (nativeId != null) return AudioStream("", emptyMap(), null, track.durationMs,
+            providerId = BuiltinAudioSources.YTM, expiresInMs = 10 * 60_000L,
+            source = "YouTube Music", recordingId = nativeId, webVideoId = nativeId)
         val candidates = search("${track.title} ${track.artist}")
         val match = YtmAudioMatch.choose(track, candidates) ?: return null
         val videoId = match.uri.takeIf { it.startsWith("ytmusic:track:") }

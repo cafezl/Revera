@@ -77,8 +77,8 @@ data class InstalledExtension(
 data class KeptVersion(val version: String, val versionCode: Int, val sha256: String, val origin: Origin? = null)
 
 /**
- * The account's player in the audio sources' order (the music account's own player, heard in its own
- * format): the extensions after it are not asked. "spotify" as the orders saved before it was named so.
+ * Spotify's built-in player in the audio order, independent of the library account. Sources after
+ * it are not asked. Keep "spotify" for compatibility with existing saved priorities.
  */
 const val ACCOUNT_SOURCE = "spotify"
 

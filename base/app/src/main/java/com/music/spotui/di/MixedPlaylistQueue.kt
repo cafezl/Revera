@@ -166,6 +166,7 @@ object MixedPlaylistQueue {
     @Volatile private var deviceFiles: Map<String, LocalTrack> = emptyMap()
     @Volatile internal var dispatching: Boolean = false
     @Volatile private var spotifyRunUris: Set<String> = emptySet()
+    @Volatile private var mappedSpotifyId: String? = null
     @Volatile private var sawPlayingCurrentSpotify: Boolean = false
     @Volatile private var lastAdvancedKey: String = ""
 
@@ -239,6 +240,7 @@ object MixedPlaylistQueue {
         version++
         plan = null
         spotifyRunUris = emptySet()
+        mappedSpotifyId = null
         sawPlayingCurrentSpotify = false
         lastAdvancedKey = ""
     }
@@ -312,6 +314,19 @@ object MixedPlaylistQueue {
         return true
     }
 
+    /** The queue keeps its original YTM identity while Spotify plays the matched recording. */
+    fun playSpotifySource(song: SongsModel, spotifyId: String, startMs: Long) {
+        val p = plan?.takeIf { it.owns(song) } ?: return
+        mappedSpotifyId = spotifyId
+        spotifyRunUris = setOf("spotify:track:$spotifyId")
+        sawPlayingCurrentSpotify = false
+        dispatching = true
+        try {
+            SongPlayer.playSong("spotify:track:$spotifyId", askExtensions = false, alone = true, positionMs = startMs)
+            SongPlayer.publishMixedQueue()
+        } finally { dispatching = false }
+    }
+
     fun onSpotifyState(
         uri: String,
         trackId: String,
@@ -328,6 +343,18 @@ object MixedPlaylistQueue {
         val cur = p.current() ?: return
         if (p.isLocal(cur)) return
 
+        val mapped = mappedSpotifyId
+        if (mapped != null) {
+            if (trackId == mapped) {
+                if (!isPaused) sawPlayingCurrentSpotify = true
+                if (sawPlayingCurrentSpotify && wasPlaying && isPaused &&
+                    (positionMs == 0L || durationMs > 0L && predictedMs >= durationMs - 2_500L))
+                    advanceFromSpotify(p, "mapped-end:${p.index}:$mapped")
+            } else if (sawPlayingCurrentSpotify && uri.startsWith("spotify:track:")) {
+                advanceFromSpotify(p, "mapped-next:${p.index}:$mapped")
+            }
+            return
+        }
         val inRun = trackId.isNotBlank() && ("spotify:track:$trackId" in spotifyRunUris)
         if (inRun) {
             if (p.syncToSpotifyTrackId(trackId)) {
@@ -379,6 +406,8 @@ object MixedPlaylistQueue {
 
     private fun playCurrent(p: MixedQueuePlan, startMs: Long = 0L) {
         val entry = p.current() ?: return
+        mappedSpotifyId = null
+        sawPlayingCurrentSpotify = false
         SongPlayer.registerContextName(p.contextUri, p.contextName)
         dispatching = true
         try {

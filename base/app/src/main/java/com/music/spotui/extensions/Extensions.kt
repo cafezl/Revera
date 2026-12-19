@@ -555,9 +555,8 @@ object Extensions {
 
     private fun savedLine(r: Registry, action: Action): List<String> {
         val ids = r.extensions.filter { action in manifest(it.id)?.actionSet().orEmpty() }.map { it.id }
-        // The account's player is a source only with Spotify as the music account (SongPlayer.accountPlays):
-        // with YouTube Music or none, its row is not offered and every extension is asked.
-        val withAccount = action == Action.AUDIO_SOURCE && com.music.spotui.di.SongPlayer.accountPlays
+        // Spotify playback has its own switch; the library account does not control this row.
+        val withAccount = action == Action.AUDIO_SOURCE && com.music.spotui.data.preferences.SpotifyAudioSourcePref.on
         return r.bySourceOrder(action.key, Area.AUDIO.key, if (withAccount) builtinAudioIds(action, ids) + ACCOUNT_SOURCE else builtinAudioIds(action, ids)) { it }
     }
 
@@ -566,7 +565,8 @@ object Extensions {
             ids + BuiltinAudioSources.YTM else ids
 
     private fun sourceEnabled(r: Registry, id: String): Boolean =
-        if (id == BuiltinAudioSources.YTM) com.music.spotui.data.preferences.YtmAudioSourcePref.on && com.music.spotui.di.YtmRuntime.signedIn
+        if (id == ACCOUNT_SOURCE) com.music.spotui.data.preferences.SpotifyAudioSourcePref.on
+        else if (id == BuiltinAudioSources.YTM) com.music.spotui.data.preferences.YtmAudioSourcePref.on && com.music.spotui.di.YtmRuntime.signedIn
         else r.find(id)?.enabled == true
 
     /** The order the source [action] asks in now: the user's, with the audio source picked for this session first ([SessionSource]). */

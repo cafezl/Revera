@@ -27,6 +27,13 @@ class YtmSourceResolverTest {
         assertEquals("spotify:track:original", wanted.uri)
         assertTrue(LosslessStreamingPolicy.allows(answer, wifiOnly = true, wifi = false))
     }
+    @Test fun nativeYtmIdentityDoesNotSearchOrSubstituteAnotherRecording() = runBlocking {
+        val native = wanted.copy(uri = "ytmusic:track:abcdefghijk")
+        val answer = YtmSourceResolver({ true }, { error("native recordings must not be searched") }).resolve(native)!!
+        assertEquals("abcdefghijk", answer.webVideoId)
+        assertNull(YtmSourceResolver({ false }, { error("signed out") }).resolve(native))
+    }
+
     @Test fun expiredSessionCannotReuseSearchResult() = runBlocking {
         var signedIn = true
         val resolver = YtmSourceResolver({ signedIn }, { listOf(match) })

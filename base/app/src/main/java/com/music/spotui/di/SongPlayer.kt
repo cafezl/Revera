@@ -539,11 +539,13 @@ object SongPlayer {
     @Volatile private var resumeWhenReady = false
 
     private fun restoreLastTrack(state: CurrentSongState) {
-        if (state.title.value.isNotBlank() || (!acceptsSessionUpdates() && !YtmRuntime.chosen)) return
+        if (state.title.value.isNotBlank() || (!acceptsSessionUpdates() && !com.music.spotui.data.preferences.YtmAudioSourcePref.on)) return
         val p = lastTrackPrefs()
         val uri = p.getString("uri", "").orEmpty()
         val title = p.getString("title", "").orEmpty()
-        if (uri.isBlank() || title.isBlank() || uri.startsWith("ytmusic:") != YtmRuntime.chosen) return
+        if (uri.isBlank() || title.isBlank()) return
+        if (uri.startsWith("ytmusic:") && !com.music.spotui.data.preferences.YtmAudioSourcePref.on) return
+        if (uri.startsWith("spotify:") && !accountPlays) return
         val id = trackIdOf(uri)
         currentTrackId = id
         savedSource = p.getString("source", null) ?: com.music.spotui.data.preferences.LastSession.SOURCE_SPOTIFY
@@ -633,8 +635,8 @@ object SongPlayer {
     }
     init { main.postDelayed(savePosition, POSITION_SAVE_MS) }
 
-    private fun acceptsSessionUpdates() = !YtmRuntime.chosen && !YtmWebPlayback.active && Graph.app.getSharedPreferences("myspoti_prefs", Context.MODE_PRIVATE)
-        .getBoolean("LoggedIn", false)
+    private fun acceptsSessionUpdates() = accountPlays && !YtmWebPlayback.active &&
+        com.music.spotui.data.catalog.CatalogRuntime.signedIn()
 
     /** Switching the music account starts with no current song, queue or resumable session. */
     fun resetForAccountChange() {
@@ -1660,7 +1662,7 @@ object SongPlayer {
             val picked = rows?.firstOrNull { it.url.removePrefix("catalog:").substringBefore('|') == key ||
                 (savedKey.isNotBlank() && com.music.spotui.data.offline.OfflineSongKey.of(it) == savedKey) }
             if (rows != null && picked != null && (MixedPlaylistQueue.hasDownloads(rows) ||
-                    (YtmRuntime.chosen && key.startsWith("ytmusic:track:") && askExtensions && Extensions.hasExtensionAudioSource()))) {
+                    (key.startsWith("ytmusic:track:") && askExtensions))) {
                 MixedPlaylistQueue.start(rows, picked, isShuffleOn(), knownContextName(contextUri.orEmpty()), contextUri.orEmpty(), positionMs ?: 0L)
                 return
             }
@@ -1687,7 +1689,7 @@ object SongPlayer {
         }
         MixedPlaylistQueue.clear()
         val ytmKey = song.removePrefix(com.music.spotui.data.catalog.CatalogRuntime.PLAY_PREFIX).substringBefore('|')
-        if (YtmRuntime.chosen && ytmKey.startsWith("ytmusic:track:")) {
+        if (ytmKey.startsWith("ytmusic:track:")) {
             val store = com.music.spotui.data.offline.OfflineStore
             val key = com.music.spotui.data.offline.OfflineSongKey.ytmKey(ytmKey)
             val saved = store.tracks[key]
@@ -1701,15 +1703,17 @@ object SongPlayer {
                 val tracks = ids.mapNotNull { store.tracks[it] }.map(store::toLocalTrack)
                 LocalPlayer.play(tracks, ids.indexOf(key).coerceAtLeast(0), shuffle = isShuffleOn(),
                     context = knownContextName(contextUri.orEmpty()), contextUri = contextUri.orEmpty(), startMs = positionMs ?: 0L)
-            } else if (askExtensions && !com.music.spotui.data.DataSaver.active && Extensions.hasExtensionAudioSource()) {
+            } else if (askExtensions && !com.music.spotui.data.DataSaver.active) {
                 val ctx = contextUri.orEmpty()
                 playThroughExtensions(key, rows.firstOrNull { com.music.spotui.data.offline.OfflineSongKey.of(it) == key },
                     knownContextName(ctx),
-                    { YtmWebPlayback.start(song, songs, ctx, knownContextName(ctx), positionMs ?: 0L, askExtensions = false) },
+                    { audioSourcesUnavailable() },
                     songs = songs, contextUri = ctx, spotifyFirst = false) { isLatest, shown ->
                     ExtensionAudio.playYtm(key, songs, knownContextName(ctx), ctx, isLatest, shown, positionMs ?: 0L)
                 }
-            } else YtmWebPlayback.start(song, songs, contextUri.orEmpty(), knownContextName(contextUri.orEmpty()), positionMs ?: 0L, askExtensions = false)
+            } else if (com.music.spotui.data.preferences.YtmAudioSourcePref.on) {
+                YtmWebPlayback.start(song, songs, contextUri.orEmpty(), knownContextName(contextUri.orEmpty()), positionMs ?: 0L, askExtensions = false)
+            } else audioSourcesUnavailable()
             return
         }
         // Data saver on mobile data: Spotify can't stream, only downloads and Local Files play.
@@ -1800,31 +1804,29 @@ object SongPlayer {
     private var routingSongs: List<SongsModel>? = null
     val routing: Boolean get() = routingState.value != null && SystemClock.elapsedRealtime() < routingUntil
 
-    /** Spotify fallback is available only when Spotify is the selected music account.
-     * YTM recordings fall back to their own web player. Episodes remain Spotify content.
-     */
+    /** Spotify playback is independent of the library/listen-sync account. */
     val accountPlays: Boolean
-        get() = com.music.spotui.data.preferences.AccountProviderPref.id == app.myspoti.api.account.AccountProviders.SPOTIFY
+        get() = com.music.spotui.data.preferences.SpotifyAudioSourcePref.on
 
     /**
      * The song [trackId] ([title] when known) would now go to Spotify for want of an extension: with
-     * a music account other than Spotify ([accountPlays]) it is not played, the loading ends and the
+     * Spotify audio disabled ([accountPlays]) it is not played, the loading ends and the
      * user is told no source had it. True when refused (the caller stops there).
      */
     private fun refusedWithoutAccountPlayer(title: String?, trackId: String): Boolean {
         if (accountPlays) return false
-        AppLog.d("audio: no extension plays ${title ?: trackId}; the music account " +
-            "(${com.music.spotui.data.preferences.AccountProviderPref.id}) has no player in the app: not sent to Spotify")
-        routeAsk.incrementAndGet(); routingState.value = null
+        AppLog.d("audio: no source plays ${title ?: trackId}; Spotify audio is disabled")
+        audioSourcesUnavailable()
+        return true
+    }
+
+    private fun audioSourcesUnavailable() {
+        routeAsk.incrementAndGet(); routingState.value = null; routingSongs = null
         playing = false; bufferingState.value = false
-        val message = when {
-            !com.music.spotui.extensions.Extensions.audioSourceOn() -> app.myspoti.engine.R.string.playback_no_audio_sources
-            !com.music.spotui.extensions.Extensions.hasAudioSource() -> app.myspoti.engine.R.string.playback_audio_sources_unavailable
-            else -> app.myspoti.engine.R.string.why_source_none_chosen
-        }
+        val message = if (Extensions.sourceLine(app.myspoti.extensions.Action.AUDIO_SOURCE).isEmpty())
+            app.myspoti.engine.R.string.playback_no_audio_sources else app.myspoti.engine.R.string.why_source_none_chosen
         main.post { android.widget.Toast.makeText(Graph.app, message, android.widget.Toast.LENGTH_LONG).show() }
         pushNotification(null, boundState?.likeState?.value ?: false)
-        return true
     }
 
     /**
@@ -2184,7 +2186,7 @@ object SongPlayer {
      */
     fun playUnavailableOnSpotify(t: com.music.spotui.data.local.LocalTrack, positionMs: Long): Boolean {
         val uri = localSpotifyUri(t)
-        if (uri?.startsWith("ytmusic:track:") == true && YtmRuntime.chosen) {
+        if (uri?.startsWith("ytmusic:track:") == true && com.music.spotui.data.preferences.YtmAudioSourcePref.on) {
             val song = localSong(t)
             YtmWebPlayback.start(uri, listOf(song), LocalPlayer.contextUri, LocalPlayer.contextName,
                 positionMs, askExtensions = false)
@@ -2725,7 +2727,7 @@ object SongPlayer {
         AppLog.d("play asked by $by")
         if (by != BY_CALL) callPause.userActed()
         userActed()
-        if (YtmRuntime.chosen && !YtmWebPlayback.active && !LocalPlayer.active.value && _nowPlaying.value.uri.startsWith("ytmusic:track:")) {
+        if (!YtmWebPlayback.active && !LocalPlayer.active.value && _nowPlaying.value.uri.startsWith("ytmusic:track:")) {
             val np = _nowPlaying.value
             val songs = listOfNotNull(_queue.value.current) + _queue.value.nextUp.map { it.song }
             playSong(np.uri, songs = songs, contextUri = np.contextUri, positionMs = getCurrentPosition())
@@ -2869,7 +2871,7 @@ object SongPlayer {
         userActed()
         Haptics.click()
         if (MixedPlaylistQueue.active) { MixedPlaylistQueue.step(forward = true); return }
-        if (YtmWebPlayback.active || (!LocalPlayer.active.value && YtmRuntime.chosen && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) { YtmWebPlayback.step(true); return }
+        if (YtmWebPlayback.active || (!LocalPlayer.active.value && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) { YtmWebPlayback.step(true); return }
         if (stepWhileRoutingOrCold(forward = true)) return
         if (LocalPlayer.active.value) { LocalPlayer.next(); return }
         cancelRepeatOnce("next")
@@ -3125,7 +3127,7 @@ object SongPlayer {
             if (getCurrentPosition() > 3_000L) seekTo(0L) else MixedPlaylistQueue.step(forward = false)
             return
         }
-        if (YtmWebPlayback.active || (!LocalPlayer.active.value && YtmRuntime.chosen && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) { YtmWebPlayback.step(false); return }
+        if (YtmWebPlayback.active || (!LocalPlayer.active.value && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) { YtmWebPlayback.step(false); return }
         if (stepWhileRoutingOrCold(forward = false)) return
         if (LocalPlayer.active.value) { LocalPlayer.previous(); return }
         cancelRepeatOnce("previous")
@@ -3499,7 +3501,7 @@ object SongPlayer {
     fun swipePrevious() {
         userActed()
         Haptics.click()
-        if (YtmWebPlayback.active || (!LocalPlayer.active.value && YtmRuntime.chosen && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) {
+        if (YtmWebPlayback.active || (!LocalPlayer.active.value && _nowPlaying.value.uri.startsWith("ytmusic:track:"))) {
             YtmWebPlayback.step(false, restartAllowed = false); return
         }
         if (stepWhileRoutingOrCold(forward = false, restartAllowed = false)) return
@@ -4297,7 +4299,7 @@ object SongPlayer {
      */
     fun queueSongs(songs: List<SongsModel>, next: Boolean, done: (Int) -> Unit) {
         if (MixedPlaylistQueue.active) { main.post { done(MixedPlaylistQueue.enqueue(songs, next)) }; return }
-        if (YtmRuntime.chosen || YtmWebPlayback.active) { main.post { done(YtmWebPlayback.enqueue(songs, next)) }; return }
+        if (YtmWebPlayback.active || _nowPlaying.value.uri.startsWith("ytmusic:track:")) { main.post { done(YtmWebPlayback.enqueue(songs, next)) }; return }
         Haptics.confirm()
         scope.launch {
             val local = LocalPlayer.active.value
@@ -4703,7 +4705,7 @@ object SongPlayer {
 
     /** The uri a like of the song shown saves ("" or a local: uri for a file of the device). */
     private fun currentLikeUri(): String = when {
-        YtmRuntime.chosen && _nowPlaying.value.uri.startsWith("ytmusic:track:") -> _nowPlaying.value.uri
+        _nowPlaying.value.uri.startsWith("ytmusic:track:") -> _nowPlaying.value.uri
         routing -> _nowPlaying.value.uri
         LocalPlayer.active.value -> localSpotifyUri(LocalPlayer.current()).orEmpty()
         else -> pendingItemUri ?: _nowPlaying.value.uri

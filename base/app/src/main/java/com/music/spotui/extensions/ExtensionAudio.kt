@@ -55,7 +55,8 @@ object ExtensionAudio {
     private suspend fun track(u: Uri): TrackInfo {
         val key = u.lastPathSegment.orEmpty()
         val original = OfflineSongKey.ytmUri(key)
-        val recording = original?.let {
+        val directYtm = Extensions.sourceLine(app.myspoti.extensions.Action.AUDIO_SOURCE).firstOrNull() == BuiltinAudioSources.YTM
+        val recording = original?.takeUnless { directYtm }?.let {
             // Matching is optional: providers can search the YTM title/artist themselves.
             // Bound the whole match + ISRC lookup, rather than stacking their timeouts.
             YtmExtensionLookup.find(it, spotifyReady = app.myspoti.host.android.MyspotiRuntime.spotify.ready.value,
@@ -65,7 +66,7 @@ object ExtensionAudio {
             recording?.spotifyId ?: key, u.getQueryParameter("title").orEmpty(),
             u.getQueryParameter("artist").orEmpty(), u.getQueryParameter("album").orEmpty(),
             u.getQueryParameter("duration")?.toLongOrNull() ?: 0, u.getQueryParameter("cover"),
-            uri = recording?.uri,
+            uri = original ?: recording?.uri,
         ).let { if (recording != null) it.copy(isrc = recording.isrc) else it }
     }
 
@@ -88,13 +89,26 @@ object ExtensionAudio {
             }
             return true
         }
-        val info = track(uri(song))
+        val stream = known[key]?.takeIf { it.fresh && Extensions.canUseAudioAnswer(it.stream.providerId) }?.stream
+            ?: withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_000) { Extensions.audio(track(uri(song))) }
         if (!isLatest()) return true
-        val stream = withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_000) {
-            Extensions.audio(info, allowWebSource = false)
-        } ?: return false
+        if (stream == null) {
+            if (!com.music.spotui.data.preferences.SpotifyAudioSourcePref.on) return false
+            val match = withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_000) {
+                com.music.spotui.data.catalog.CatalogRuntime.spotifyTrackFor(original)
+            } ?: return false
+            return withContext(Dispatchers.Main) {
+                if (isLatest() && com.music.spotui.data.preferences.SpotifyAudioSourcePref.on)
+                    com.music.spotui.di.MixedPlaylistQueue.playSpotifySource(song, match.first, startMs)
+                true
+            }
+        }
         return withContext(Dispatchers.Main) {
             if (isLatest()) {
+                if (stream.webVideoId != null) {
+                    com.music.spotui.di.YtmWebPlayback.start(original, listOf(song), contextUri, context, startMs, askExtensions = false)
+                    return@withContext true
+                }
                 keep(key, stream)
                 com.music.spotui.di.YtmWebPlayback.stop()
                 com.music.spotui.di.YtmWebPlayback.awaitStopped()

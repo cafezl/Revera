@@ -78,6 +78,10 @@ class AccountBrowser : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (intent.getBooleanExtra(EXTRA_SOURCE_LOGIN, false)) {
+            app.myspoti.host.android.MyspotiRuntime.host.flushCookies()
+            app.myspoti.host.android.MyspotiRuntime.host.reload()
+        }
         web.destroy()
         super.onDestroy()
     }
@@ -111,6 +115,15 @@ class AccountBrowser : ComponentActivity() {
 
         const val ACCOUNT_URL = "https://www.spotify.com/account/overview/"
         private const val EXTRA_URL = "url"
+        private const val EXTRA_SOURCE_LOGIN = "source_login"
+
+        /** Same Spotify cookie profile, without selecting Spotify as the library account. */
+        fun openSourceLogin(context: Context) {
+            context.startActivity(Intent(context, AccountBrowser::class.java)
+                .putExtra(EXTRA_URL, "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")
+                .putExtra(EXTRA_SOURCE_LOGIN, true)
+                .apply { if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+        }
 
         internal fun isAllowedSpotifyUrl(url: String?): Boolean {
             val parsed = url?.toHttpUrlOrNull() ?: return false

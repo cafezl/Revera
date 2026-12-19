@@ -67,8 +67,8 @@ object YtmWebPlayback {
     val position: Long get() = lastState?.positionAt(System.currentTimeMillis()) ?: 0L
 
     fun start(key: String, songs: List<SongsModel>? = null, contextUri: String = "", contextName: String = "", positionMs: Long = 0L, shuffle: Boolean = false, queueIndex: Int? = null, source: Boolean = false, paused: Boolean = false, askExtensions: Boolean = true) {
-        if (!YtmRuntime.chosen && !(source && com.music.spotui.data.preferences.YtmAudioSourcePref.on)) return
-        if (!source && !paused && askExtensions && com.music.spotui.extensions.Extensions.hasExtensionAudioSource()) {
+        if (!com.music.spotui.data.preferences.YtmAudioSourcePref.on) return
+        if (!source && !paused && askExtensions) {
             SongPlayer.playSong(key, songs = songs, contextUri = contextUri, positionMs = positionMs)
             return
         }
