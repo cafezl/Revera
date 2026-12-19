@@ -894,6 +894,9 @@ class PlaybackService : MediaBrowserServiceCompat() {
                 "playing=${c?.playing} buffering=${c?.buffering}"
         }
 
+        /** ScreenWatch compares positions only while the same track is playing. */
+        internal fun statusTrack(): String? = current?.id
+
         /** The position the notification was last given. */
         internal fun statusPosition(): Long = current?.positionMs ?: 0L
 
