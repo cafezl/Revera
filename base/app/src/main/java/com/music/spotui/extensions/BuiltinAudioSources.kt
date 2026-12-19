@@ -5,6 +5,9 @@ object BuiltinAudioSources {
     const val YTM = "revera:ytmusic"
     fun name(id: String?): String? = if (id == YTM) "YouTube Music" else null
 
+    /** A bundled source remains discoverable when disabled or signed out. Picking it enables it. */
+    fun pickerIds(available: List<String>): List<String> = (available + YTM).distinct()
+
     /** Spotify terminates local routing; a source below it is deliberately not asked. */
     fun beforeAccount(order: List<String>): List<String> = order.takeWhile { it != ACCOUNT_SOURCE }
 

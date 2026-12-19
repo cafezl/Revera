@@ -6,6 +6,12 @@ import org.junit.Test
 class BuiltinAudioSourcesTest {
     private val ytm = BuiltinAudioSources.YTM
 
+    @Test fun pickerKeepsBundledYtmVisibleWhenDisabledOrSignedOut() {
+        assertEquals(listOf(ACCOUNT_SOURCE, ytm), BuiltinAudioSources.pickerIds(listOf(ACCOUNT_SOURCE)))
+        assertEquals(listOf(ytm), BuiltinAudioSources.pickerIds(emptyList()))
+        assertEquals(listOf("qobuz", ytm, ACCOUNT_SOURCE), BuiltinAudioSources.pickerIds(listOf("qobuz", ytm, ACCOUNT_SOURCE)))
+    }
+
     @Test fun rankKeepsExtensionRacingOnEachSideOfYtm() {
         assertEquals(listOf(listOf("a", "b"), listOf(ytm), listOf("c")),
             BuiltinAudioSources.groups(listOf("a", "b", ytm, "c", ACCOUNT_SOURCE, "ignored")))

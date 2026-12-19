@@ -5,4 +5,5 @@
     <string name="spotify_audio_source_title">Звук из Spotify</string>
     <string name="spotify_audio_source_detail">Воспроизведение через Spotify, включая подбор записей из YouTube Music, без смены аккаунта библиотеки.</string>
     <string name="spotify_audio_source_sign_in">Войти в Spotify</string>
+    <string name="source_pick_ytm_disabled">Выключен · нажмите, чтобы включить</string>
 </resources>

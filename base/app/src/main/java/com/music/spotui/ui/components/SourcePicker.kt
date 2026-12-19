@@ -21,6 +21,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,11 @@ import com.music.spotui.di.SongPlayer
 import com.music.spotui.extensions.ExtensionAudio
 import com.music.spotui.extensions.Extensions
 import com.music.spotui.extensions.ACCOUNT_SOURCE
+import com.music.spotui.extensions.BuiltinAudioSources
+import com.music.spotui.data.preferences.YtmAudioSourcePref
+import com.music.spotui.di.YtmRuntime
+import com.music.spotui.di.YtmWebPlayback
+import kotlinx.coroutines.launch
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.pages.ImmersiveChoiceRow
 import com.music.spotui.ui.immersive.pages.ImmersiveGroupRow
@@ -51,37 +57,40 @@ import com.music.spotui.ui.theme.AppText
  * one the song plays from (null: being asked, a download), the one first for this session (null:
  * the order of Settings) and the one being asked for the song after a tap.
  */
-private class SourceChoices(val ids: List<String>, val names: Map<String, String>, val playing: String?, val lead: String?, val asking: String?)
+private class SourceChoices(val ids: List<String>, val names: Map<String, String>, val playing: String?, val lead: String?, val asking: String?, val ytmEnabled: Boolean, val ytmSignedIn: Boolean)
 
 /**
  * The quality sheet's Source section: another audio source for this song and the next ones, until
  * the app restarts (SongPlayer.switchSource, Extensions.setSessionSource); "Back to my order" while
- * one is. Nothing without an audio-source extension on, or for an episode (Spotify's own).
+ * one is. Bundled YTM stays visible when disabled; episodes keep their service's own player.
  * Drawn in each look's own way ([ImmersiveSourcePicker], [ClassicSourcePicker]).
  */
 @Composable
 fun SourcePicker(modifier: Modifier = Modifier) {
-    if ((com.music.spotui.di.YtmWebPlayback.active && !com.music.spotui.di.YtmWebPlayback.isSource) || SongPlayer.nowPlaying.value.uri.startsWith("ytmusic:")) return
     val registry by Extensions.registry.collectAsState()
     val lead by Extensions.sessionSource.collectAsState()
     val answers = ExtensionAudio.answers.intValue
     val uri = SongPlayer.nowPlaying.value.uri
     val local = LocalPlayer.active.value
     // The account's player first, the extensions in the order they are asked in.
-    val ids = remember(registry, lead, com.music.spotui.di.YtmRuntime.signedIn, com.music.spotui.data.preferences.YtmAudioSourcePref.on, com.music.spotui.data.preferences.AccountProviderPref.id) { Extensions.audioChoices().sortedBy { it != ACCOUNT_SOURCE } }
+    val ids = remember(registry, lead, YtmRuntime.signedIn, YtmAudioSourcePref.on, com.music.spotui.data.preferences.SpotifyAudioSourcePref.on) {
+        BuiltinAudioSources.pickerIds(Extensions.audioChoices()).sortedBy { it != ACCOUNT_SOURCE }
+    }
     if (ids.none { it != ACCOUNT_SOURCE } || uri.startsWith("spotify:episode:")) return
     val account = stringResource(R.string.sources_account)
     val names = remember(ids, registry, account) { ids.associateWith { if (it == ACCOUNT_SOURCE) account else com.music.spotui.extensions.BuiltinAudioSources.name(it) ?: registry.find(it)?.name ?: it } }
-    val playing = remember(uri, local, answers, SongPlayer.routing, com.music.spotui.di.YtmWebPlayback.isSource) {
+    val playing = remember(uri, local, answers, SongPlayer.routing, YtmWebPlayback.active) {
         when {
             SongPlayer.routing -> null
-            com.music.spotui.di.YtmWebPlayback.isSource -> com.music.spotui.extensions.BuiltinAudioSources.YTM
+            YtmWebPlayback.active -> BuiltinAudioSources.YTM
             !local -> ACCOUNT_SOURCE
             // A song played from its download plays from no source.
             else -> LocalPlayer.current()?.uri?.takeIf { it.scheme == ExtensionAudio.SCHEME }?.lastPathSegment?.let(ExtensionAudio::providerOf)
         }
     }
     var asking by remember { mutableStateOf<String?>(null) }
+    var signingIn by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     val pick = { id: String ->
         // One ask at a time: a second tap waits for the first source's answer.
@@ -99,18 +108,35 @@ fun SourcePicker(modifier: Modifier = Modifier) {
         }
     }
     val reset = { Extensions.setSessionSource(null) }
-    val c = SourceChoices(ids, names, playing, lead, asking)
-    if (com.music.spotui.ui.navigation.isImmersive()) ImmersiveSourcePicker(c, pick, reset, modifier)
-    else ClassicSourcePicker(c, pick, reset, modifier)
+    val select: (String) -> Unit = { id ->
+        if (asking == null) {
+            if (id == BuiltinAudioSources.YTM) {
+                val previous = Extensions.sessionSource.value
+                YtmAudioSourcePref.set(ctx, true)
+                if (previous != null) Extensions.setSessionSource(previous)
+                if (!YtmRuntime.signedIn) signingIn = true else pick(id)
+            } else pick(id)
+        }
+    }
+    if (signingIn) YtmSignInDialog(onSignedIn = {
+        scope.launch {
+            if (runCatching { YtmRuntime.refreshSession() }.getOrDefault(false)) pick(BuiltinAudioSources.YTM)
+        }
+    }, onDismiss = { signingIn = false })
+    val c = SourceChoices(ids, names, playing, lead, asking, YtmAudioSourcePref.on, YtmRuntime.signedIn)
+    if (com.music.spotui.ui.navigation.isImmersive()) ImmersiveSourcePicker(c, select, reset, modifier)
+    else ClassicSourcePicker(c, select, reset, modifier)
 }
 
 /** What a source's row says under its name: being asked, first for this session, playing now; else, for the account's player, what it is. */
 @Composable
-private fun detailOf(c: SourceChoices, id: String): String? = when (id) {
-    c.asking -> "…"
-    c.lead -> stringResource(R.string.source_pick_temporary)
-    c.playing -> stringResource(R.string.source_pick_playing)
-    ACCOUNT_SOURCE -> stringResource(R.string.sources_account_player)
+private fun detailOf(c: SourceChoices, id: String): String? = when {
+    id == BuiltinAudioSources.YTM && !c.ytmEnabled -> stringResource(R.string.source_pick_ytm_disabled)
+    id == BuiltinAudioSources.YTM && !c.ytmSignedIn -> stringResource(R.string.settings_ytm_signed_out)
+    id == c.asking -> "…"
+    id == c.lead -> stringResource(R.string.source_pick_temporary)
+    id == c.playing -> stringResource(R.string.source_pick_playing)
+    id == ACCOUNT_SOURCE -> stringResource(R.string.sources_account_player)
     else -> null
 }
 

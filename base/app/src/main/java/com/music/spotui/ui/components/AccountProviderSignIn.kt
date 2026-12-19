@@ -48,7 +48,7 @@ fun accountProviderLabel(id: String): String = when (id) {
  * Shared by both looks' settings.
  */
 @Composable
-fun YtmSignInDialog(onDismiss: () -> Unit) {
+fun YtmSignInDialog(onSignedIn: () -> Unit = {}, onDismiss: () -> Unit) {
     val webView = remember { mutableStateOf<WebView?>(null) }
     Dialog(onDismissRequest = {
         val web = webView.value
@@ -66,6 +66,7 @@ fun YtmSignInDialog(onDismiss: () -> Unit) {
                 factory = { ctx ->
                     YtmRuntime.host.signInView(ctx, Ytm.SIGN_IN_URL, finished = Ytm::signInDone, signedIn = Ytm::signedIn) { ok ->
                         YtmRuntime.signInFinished(ok)
+                        if (ok) onSignedIn()
                         onDismiss()
                     }.also { webView.value = it }
                 },

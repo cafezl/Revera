@@ -1648,6 +1648,7 @@ object SongPlayer {
         songs: List<SongsModel>? = null, askExtensions: Boolean = true, alone: Boolean = false,
         spotifyFirst: Boolean = true, skipNetworkWait: Boolean = false,
     ) {
+        nativeSourceDue = null
         userActed()
         webSpotifyDue = null; webSpotifyFallback = false
         lastPlayableTailUri = ""
@@ -2294,6 +2295,51 @@ object SongPlayer {
         NEXT_SONG,
     }
 
+    /** A paused native YTM recording keeps its transport paused until the user resumes. */
+    private var nativeSourceDue: String? = null
+
+    private fun switchNativeYtmSource(id: String, done: (SourceSwitch) -> Unit) {
+        val ext = com.music.spotui.extensions.Extensions
+        val original = _nowPlaying.value.uri
+        val q = _queue.value
+        val song = q.current ?: run { ext.setSessionSource(id); done(SourceSwitch.NEXT_SONG); return }
+        val songs = listOf(song) + (q.queued + q.nextUp).map { it.song }
+        val request = handoffGeneration.get()
+        scope.launch {
+            val key = com.music.spotui.data.offline.OfflineSongKey.of(song)
+            var answer: app.myspoti.extensions.AudioStream? = null
+            val found = try {
+                if (id == com.music.spotui.extensions.ACCOUNT_SOURCE) {
+                    com.music.spotui.extensions.spotifySourceLookup(
+                        ready = MyspotiRuntime.spotify.ready,
+                        start = { MyspotiRuntime.loadOnDemand() },
+                        lookup = { com.music.spotui.data.catalog.CatalogRuntime.spotifyTrackFor(original) },
+                    ) != null
+                } else {
+                    answer = ext.audioFrom(id, ext.trackInfo(key, song.title, song.singer, song.album,
+                        song.durationMs.toLong(), song.coverUri, uri = original))
+                    answer != null
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { false }
+            if (request != handoffGeneration.get() || _nowPlaying.value.uri != original) {
+                done(SourceSwitch.NEXT_SONG)
+                return@launch
+            }
+            if (!found) { done(SourceSwitch.MISSING); return@launch }
+            ext.setSessionSource(id)
+            answer?.let { com.music.spotui.extensions.ExtensionAudio.use(key, it) }
+            if (!isPlaying()) {
+                nativeSourceDue = original
+            } else {
+                val np = _nowPlaying.value
+                playSong(original, songs = songs, contextUri = np.contextUri.ifBlank { null },
+                    positionMs = getCurrentPosition(), spotifyFirst = false)
+            }
+            done(SourceSwitch.PLAYING)
+        }
+    }
+
     /**
      * The audio source [id] (an extension, or [com.music.spotui.extensions.ACCOUNT_SOURCE]) picked
      * in the quality sheet: first of the order for this session (Extensions.setSessionSource, never
@@ -2313,8 +2359,18 @@ object SongPlayer {
         val streamed = t?.let(::streamedTrackId).orEmpty()
         val trackId = if (local) streamed else trackIdOf(_nowPlaying.value.uri)
         val elsewhere = _activeDevice.value != null || routing || com.music.spotui.data.DataSaver.active || com.music.spotui.cast.CastPlayback.active
+        nativeSourceDue = null
         webSpotifyDue = null
         webSpotifyFallback = false
+        if (_nowPlaying.value.uri.startsWith("ytmusic:") && !elsewhere) {
+            if (local && t?.uri?.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) {
+                // Downloaded recordings keep playing their file; the next streamed song uses the pick.
+                ext.setSessionSource(id); done(SourceSwitch.NEXT_SONG)
+            } else if (YtmWebPlayback.active && id == com.music.spotui.extensions.BuiltinAudioSources.YTM) {
+                ext.setSessionSource(id); done(SourceSwitch.PLAYING)
+            } else switchNativeYtmSource(id, done)
+            return
+        }
         if (YtmWebPlayback.isSource && id == com.music.spotui.extensions.ACCOUNT_SOURCE) {
             ext.setSessionSource(id)
             if (!YtmWebPlayback.playWhenReady) {
@@ -2730,6 +2786,14 @@ object SongPlayer {
         AppLog.d("play asked by $by")
         if (by != BY_CALL) callPause.userActed()
         userActed()
+        if (nativeSourceDue == _nowPlaying.value.uri) {
+            nativeSourceDue = null
+            val np = _nowPlaying.value
+            val q = _queue.value
+            playSong(np.uri, songs = listOfNotNull(q.current) + (q.queued + q.nextUp).map { it.song },
+                contextUri = np.contextUri.ifBlank { null }, positionMs = getCurrentPosition(), spotifyFirst = false)
+            return
+        }
         if (!YtmWebPlayback.active && !LocalPlayer.active.value && _nowPlaying.value.uri.startsWith("ytmusic:track:")) {
             val np = _nowPlaying.value
             val songs = listOfNotNull(_queue.value.current) + _queue.value.nextUp.map { it.song }

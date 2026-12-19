@@ -5,4 +5,5 @@
     <string name="spotify_audio_source_title">Spotify audio source</string>
     <string name="spotify_audio_source_detail">Use your Spotify session for audio, including matching songs from YouTube Music. This does not change your library account.</string>
     <string name="spotify_audio_source_sign_in">Sign in to Spotify</string>
+    <string name="source_pick_ytm_disabled">Disabled · tap to enable</string>
 </resources>

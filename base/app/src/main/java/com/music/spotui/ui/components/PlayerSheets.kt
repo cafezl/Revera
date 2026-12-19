@@ -328,12 +328,13 @@ internal fun streamingLabel(q: com.music.spotui.data.preferences.StreamingQualit
 @Composable
 fun QualitySheet(onDismiss: () -> Unit) {
     val local = com.music.spotui.di.LocalPlayer.active.value
+    val webYtm = com.music.spotui.di.YtmWebPlayback.active
     val sourceLabel = if (local && com.music.spotui.di.LocalPlayer.current()?.uri?.scheme == "file") playingSourceLabel() else ""
     // Read again when another source plays the song (picked below, see SourcePicker).
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
     val qualityUri = SongPlayer.nowPlaying.value.uri
-    val now by androidx.compose.runtime.produceState<String?>(null, local, answers, qualityUri) {
-        value = if (local) {
+    val now by androidx.compose.runtime.produceState<String?>(null, local, webYtm, answers, qualityUri) {
+        value = if (webYtm) "YouTube Music" else if (local) {
             val t = com.music.spotui.di.LocalPlayer.current()
             val file = t?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it.id) }
             file?.let { "${it.file.substringAfterLast('.').uppercase()} · ${it.source}" }
@@ -345,7 +346,7 @@ fun QualitySheet(onDismiss: () -> Unit) {
             val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo(qualityUri)
             if (bitrate <= 0 || mime.isBlank()) "" else "${codecName(mime)} · ${bitrate / 1000} kbit/s"
         }
-        if (!local) {
+        if (!local && !webYtm) {
             repeat(QUALITY_TRIES) {
                 if (!value.isNullOrBlank()) return@produceState
                 kotlinx.coroutines.delay(2000)
@@ -384,7 +385,7 @@ fun QualitySheet(onDismiss: () -> Unit) {
             // Another audio source for this song and the next ones, until the app restarts.
             SourcePicker(Modifier.padding(top = 12.dp))
             // The level of the network in use now (Wi-Fi and mobile data each keep their own).
-            if (!local) StreamingQualityPicker(Modifier.padding(top = 12.dp), cellular = com.music.spotui.data.DataSaver.metered,
+            if (!local && !webYtm) StreamingQualityPicker(Modifier.padding(top = 12.dp), cellular = com.music.spotui.data.DataSaver.metered,
                 title = if (com.music.spotui.data.DataSaver.metered) R.string.quality_streaming_cell_title else R.string.quality_streaming_wifi_title)
         }
     }
