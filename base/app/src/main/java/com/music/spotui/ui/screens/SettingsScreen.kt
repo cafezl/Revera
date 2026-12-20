@@ -467,6 +467,18 @@ fun SettingsScreen(navController: NavController) {
                     color = AppMuted, fontSize = 12.sp,
                 )
             }
+            run {
+                var askSource by remember { mutableStateOf(com.music.spotui.data.preferences.isAskDownloadSource(ctx)) }
+                OptionRow(
+                    label = stringResource(R.string.settings_download_ask_source_title),
+                    detail = stringResource(R.string.settings_download_ask_source_detail),
+                    checked = askSource,
+                    onChecked = {
+                        askSource = it
+                        com.music.spotui.data.preferences.setAskDownloadSource(ctx, it)
+                    },
+                )
+            }
             // A downloaded song's lyrics kept with it, shown without a connection.
             OptionRow(
                 label = stringResource(R.string.settings_download_lyrics_title),
@@ -592,6 +604,33 @@ fun SettingsScreen(navController: NavController) {
             SourcesBlock(app.myspoti.extensions.Action.AUDIO_SOURCE, navController)
             if (com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isNotEmpty())
                 SourcesBlock(app.myspoti.extensions.Action.DOWNLOAD_SOURCE, navController)
+            val overrideCount = com.music.spotui.extensions.TrackSourceOverrides.entries.size
+            if (overrideCount > 0) {
+                var askClearOverrides by remember { mutableStateOf(false) }
+                Column(
+                    Modifier.fillMaxWidth().clickable { askClearOverrides = true }.padding(horizontal = 20.dp, vertical = 10.dp),
+                ) {
+                    Text(stringResource(R.string.settings_track_overrides_title), color = AppText, fontSize = 16.sp)
+                    Text(stringResource(R.string.settings_track_overrides_count, overrideCount), color = AppMuted, fontSize = 12.sp)
+                }
+                if (askClearOverrides) androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { askClearOverrides = false },
+                    containerColor = tone(0xFF282828),
+                    title = { Text(stringResource(R.string.settings_track_overrides_clear_title), color = AppText) },
+                    text = { Text(stringResource(R.string.settings_track_overrides_clear_detail), color = AppMuted) },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = {
+                            askClearOverrides = false
+                            com.music.spotui.extensions.TrackSourceOverrides.clearAll(ctx)
+                        }) { Text(stringResource(R.string.settings_track_overrides_clear_confirm), color = com.music.spotui.ui.theme.AppAccent) }
+                    },
+                    dismissButton = {
+                        androidx.compose.material3.TextButton(onClick = { askClearOverrides = false }) {
+                            Text(stringResource(R.string.add_to_playlist_button_cancel), color = AppText)
+                        }
+                    },
+                )
+            }
             // Where searches, albums and artists come from: the metadata providers, in their order.
             Section(R.string.metadata_title)
             MetadataOrderList(SourceLook.Classic)

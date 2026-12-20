@@ -12,6 +12,7 @@ private const val KEY_HI_RES = "hires_24bit"
 private const val KEY_ENABLED = "enabled"
 private const val KEY_SMALL = "small_aac"
 private const val KEY_ASK = "ask_each_time"
+private const val KEY_ASK_SOURCE = "ask_download_source"
 private const val KEY_PUBLIC = "public_music"
 
 /**
@@ -36,6 +37,11 @@ fun setSmallDownloads(context: Context, on: Boolean) = prefs(context).edit().put
 fun isAskDownloadQuality(context: Context): Boolean = ProfilePrefs.getBoolean(prefs(context), KEY_ASK, false)
 
 fun setAskDownloadQuality(context: Context, on: Boolean) = prefs(context).edit().putBoolean(ProfilePrefs.key(KEY_ASK), on).apply()
+
+/** The download source is asked before downloading a single track when multiple sources are enabled. */
+fun isAskDownloadSource(context: Context): Boolean = ProfilePrefs.getBoolean(prefs(context), KEY_ASK_SOURCE, false)
+
+fun setAskDownloadSource(context: Context, on: Boolean) = prefs(context).edit().putBoolean(ProfilePrefs.key(KEY_ASK_SOURCE), on).apply()
 
 /**
  * Downloads saved as plain files in the phone's Download folder (Download/Orpheon), visible in the

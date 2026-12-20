@@ -145,8 +145,14 @@ fun playingSourceLabel(): String {
     val uri = SongPlayer.nowPlaying.value.uri
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
     val downloaded = stringResource(R.string.player_source_downloaded)
-    // A source picked in the quality sheet for this session: said, discreetly, at the line's end.
-    val temporary = com.music.spotui.extensions.Extensions.sessionSource.collectAsState().value?.let { stringResource(R.string.source_pick_tag) }
+    // A source picked for this track or in the quality sheet for this session: said, discreetly, at the line's end.
+    val trackKey = remember(uri) {
+        com.music.spotui.data.offline.OfflineSongKey.ytmKey(uri)
+            .ifBlank { uri.removePrefix("spotify:track:").takeIf { uri.startsWith("spotify:track:") }.orEmpty() }
+    }
+    val trackPinned = com.music.spotui.extensions.TrackSourceOverrides.entries[trackKey]?.audioSourceId?.takeIf { it.isNotBlank() } != null
+    val sessionTag = com.music.spotui.extensions.Extensions.sessionSource.collectAsState().value?.let { stringResource(R.string.source_pick_tag) }
+    val temporary = if (trackPinned) stringResource(R.string.source_pick_track_tag) else sessionTag
     if (SongPlayer.routing) return ""
     val label = when {
         com.music.spotui.di.YtmWebPlayback.active -> "YouTube Music"

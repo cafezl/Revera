@@ -1738,7 +1738,7 @@ object SongPlayer {
         }
         val spoken = song.startsWith("episode:") || song.startsWith("chapter:")
         val routedId = if (spoken) null else spotifyTrackIdForPlayback(song)
-        if (_activeDevice.value == null && askExtensions && com.music.spotui.extensions.AudioRoute.asks(routedId, com.music.spotui.extensions.Extensions.hasAudioSource())) {
+        if (_activeDevice.value == null && askExtensions && com.music.spotui.extensions.AudioRoute.asks(routedId, com.music.spotui.extensions.Extensions.hasAudioSource(routedId))) {
             val ctx = if (alone) "" else (contextUri ?: contextRegistry[song]).orEmpty()
             val shuffle = isShuffleOn()
             playThroughExtensions(
@@ -1900,12 +1900,12 @@ object SongPlayer {
         spotifySkip: Boolean, continueCurrent: Boolean = false, start: () -> Unit,
     ): Boolean {
         if (com.music.spotui.data.preferences.ExtensionStartupPref.waitForExtensions ||
-            trackId.isBlank() || !MyspotiRuntime.isStarted || !MyspotiRuntime.spotify.ready.value || MixedPlaylistQueue.active || !spotifyPlaysHere() || !Extensions.hasAudioSource() || !OfflineStore.isOnline(Graph.app) ||
+            trackId.isBlank() || !MyspotiRuntime.isStarted || !MyspotiRuntime.spotify.ready.value || MixedPlaylistQueue.active || !spotifyPlaysHere() || !Extensions.hasAudioSource(trackId) || !OfflineStore.isOnline(Graph.app) ||
             MyspotiRuntime.host.licenseLimited() || MyspotiRuntime.spotify.player.licencesHeld ||
             (!continueCurrent && (OfflineStore.isDownloaded(trackId) || ExtensionAudio.hasFreshAnswer(trackId)))) return false
         val uri = SPOTIFY_TRACK_PREFIX + trackId
         val session = sessionGen.get()
-        val sourceOrder = Extensions.sourceLine(app.myspoti.extensions.Action.AUDIO_SOURCE)
+        val sourceOrder = Extensions.audioOrderFor(trackId)
         if (sourceOrder.firstOrNull() == com.music.spotui.extensions.ACCOUNT_SOURCE) return false
         val shuffle = isShuffleOn()
         val before = api.player.state.value
@@ -1924,8 +1924,8 @@ object SongPlayer {
             fun ownsRequest() = dispatched && request == handoffGeneration.get() && issuedTransport == transportGen.get() &&
                 session == sessionGen.get() && !LocalPlayer.active.value && !routing && spotifyPlaysHere() &&
                 (!continueCurrent || sameCurrentTrack(uri, before, api.player.state.value))
-            fun current() = ownsRequest() && Extensions.hasAudioSource() &&
-                sourceOrder == Extensions.sourceLine(app.myspoti.extensions.Action.AUDIO_SOURCE)
+            fun current() = ownsRequest() && Extensions.hasAudioSource(trackId) &&
+                sourceOrder == Extensions.audioOrderFor(trackId)
 
             fun sameItem(a: PlayerState?, b: PlayerState?): Boolean = a != null && b != null &&
                 a.item?.uri == uri && b.item?.uri == uri && a.item?.uid == b.item?.uid && a.contextUri == b.contextUri
@@ -1972,7 +1972,7 @@ object SongPlayer {
                             val state = api.player.state.value
                             if (!current() || state == null || !sameItem(matched, state) || state.isPaused || state.isBuffering ||
                                 NativeAudio.skipInFlight || pendingSkips != 0 ||
-                                !Extensions.canUseAudioAnswer(answer.stream.providerId)) return@withLock null
+                                !Extensions.canUseAudioAnswer(answer.stream.providerId, trackId)) return@withLock null
                             val length = state.item?.durationMs ?: return@withLock null
                             val streamLength = answer.stream.durationMs
                             if (length <= 0L || state.positionAt(System.currentTimeMillis()) >= length - HANDOFF_END_GUARD_MS ||
@@ -1985,7 +1985,7 @@ object SongPlayer {
                                     !current() || !sameItem(state, s) || s?.isPaused == true
                                 }
                                 if (current() && sameItem(state, paused) && paused?.isPaused == true &&
-                                    confirmedSpotifySilence(spotify) && current() && Extensions.canUseAudioAnswer(answer.stream.providerId)) {
+                                    confirmedSpotifySilence(spotify) && current() && Extensions.canUseAudioAnswer(answer.stream.providerId, trackId)) {
                                     api.player.state.value?.takeIf { sameItem(paused, it) && it.isPaused }?.positionMs
                                 } else null
                             }
@@ -2305,11 +2305,15 @@ object SongPlayer {
     /** A paused native YTM recording keeps its transport paused until the user resumes. */
     private var nativeSourceDue: String? = null
 
-    private fun switchNativeYtmSource(id: String, done: (SourceSwitch) -> Unit) {
+    private fun switchNativeYtmSource(id: String, trackOnly: Boolean = false, done: (SourceSwitch) -> Unit) {
         val ext = com.music.spotui.extensions.Extensions
         val original = _nowPlaying.value.uri
         val q = _queue.value
-        val song = q.current ?: run { ext.setSessionSource(id); done(SourceSwitch.NEXT_SONG); return }
+        val song = q.current ?: run {
+            if (!trackOnly) ext.setSessionSource(id)
+            done(SourceSwitch.NEXT_SONG)
+            return
+        }
         val songs = listOf(song) + (q.queued + q.nextUp).map { it.song }
         val request = handoffGeneration.get()
         scope.launch {
@@ -2334,7 +2338,8 @@ object SongPlayer {
                 return@launch
             }
             if (!found) { done(SourceSwitch.MISSING); return@launch }
-            ext.setSessionSource(id)
+            if (trackOnly) com.music.spotui.extensions.TrackSourceOverrides.setAudioSource(Graph.app, key, id, song.title, song.singer)
+            else ext.setSessionSource(id)
             answer?.let { com.music.spotui.extensions.ExtensionAudio.use(key, it) }
             if (!isPlaying()) {
                 nativeSourceDue = original
@@ -2350,36 +2355,46 @@ object SongPlayer {
     /**
      * The audio source [id] (an extension, or [com.music.spotui.extensions.ACCOUNT_SOURCE]) picked
      * in the quality sheet: first of the order for this session (Extensions.setSessionSource, never
-     * saved) and the song playing plays from it, from where it is. An extension is asked for the
-     * song alone first, nothing stopping meanwhile: without it ([SourceSwitch.MISSING]) the song
-     * goes on and the order stays as it was. Spotify picked while an extension streams: Spotify
-     * plays the song from there, in its list. Picked while paused, the song stays paused: put on
-     * the new source where it was, it starts at the user's next play ([putPausedOnExtension],
-     * [spotifyDue]). [done] on the main thread.
+     * saved) or pinned persistently for this track only ([trackOnly]), and the song playing plays
+     * from it, from where it is. [done] on the main thread.
      */
-    fun switchSource(id: String, done: (SourceSwitch) -> Unit) {
+    fun switchSource(id: String, trackOnly: Boolean = false, done: (SourceSwitch) -> Unit) {
         invalidateHandoff()
         val ext = com.music.spotui.extensions.Extensions
         spotifyDue = null
         val local = LocalPlayer.active.value
         val t = if (local) LocalPlayer.current() else null
         val streamed = t?.let(::streamedTrackId).orEmpty()
-        val trackId = if (local) streamed else trackIdOf(_nowPlaying.value.uri)
+        val downloadedOffline = if (local && t != null && streamed.isBlank()) com.music.spotui.data.offline.OfflineStore.byLocalId(t.id) else null
+        val trackId = when {
+            !local -> trackIdOf(_nowPlaying.value.uri)
+            streamed.isNotBlank() -> streamed
+            else -> downloadedOffline?.trackId.orEmpty()
+        }
         val elsewhere = _activeDevice.value != null || routing || com.music.spotui.data.DataSaver.active || com.music.spotui.cast.CastPlayback.active
+        fun applyPick(targetKey: String, title: String = "", artist: String = "") {
+            if (trackOnly && targetKey.isNotBlank()) {
+                com.music.spotui.extensions.TrackSourceOverrides.setAudioSource(Graph.app, targetKey, id, title, artist)
+                if (ext.downloadChoices().any { it.id == id }) {
+                    com.music.spotui.extensions.TrackSourceOverrides.setDownloadSource(Graph.app, targetKey, id, title, artist)
+                }
+            } else if (!trackOnly) ext.setSessionSource(id)
+        }
         nativeSourceDue = null
         webSpotifyDue = null
         webSpotifyFallback = false
         if (_nowPlaying.value.uri.startsWith("ytmusic:") && !elsewhere) {
+            val ytmKey = com.music.spotui.data.offline.OfflineSongKey.ytmKey(_nowPlaying.value.uri)
             if (local && t?.uri?.scheme != com.music.spotui.extensions.ExtensionAudio.SCHEME) {
                 // Downloaded recordings keep playing their file; the next streamed song uses the pick.
-                ext.setSessionSource(id); done(SourceSwitch.NEXT_SONG)
+                applyPick(ytmKey, t?.title.orEmpty(), t?.artist.orEmpty()); done(SourceSwitch.NEXT_SONG)
             } else if (YtmWebPlayback.active && id == com.music.spotui.extensions.BuiltinAudioSources.YTM) {
-                ext.setSessionSource(id); done(SourceSwitch.PLAYING)
-            } else switchNativeYtmSource(id, done)
+                applyPick(ytmKey, Graph.currentSongState.title.value, Graph.currentSongState.singer.value); done(SourceSwitch.PLAYING)
+            } else switchNativeYtmSource(id, trackOnly = trackOnly, done = done)
             return
         }
         if (YtmWebPlayback.isSource && id == com.music.spotui.extensions.ACCOUNT_SOURCE) {
-            ext.setSessionSource(id)
+            applyPick(trackId, Graph.currentSongState.title.value, Graph.currentSongState.singer.value)
             if (!YtmWebPlayback.playWhenReady) {
                 webSpotifyDue = _nowPlaying.value.uri
                 done(SourceSwitch.PLAYING)
@@ -2393,10 +2408,10 @@ object SongPlayer {
             return
         }
         if (YtmWebPlayback.isSource && id == com.music.spotui.extensions.BuiltinAudioSources.YTM) {
-            ext.setSessionSource(id); done(SourceSwitch.PLAYING); return
+            applyPick(trackId, Graph.currentSongState.title.value, Graph.currentSongState.singer.value); done(SourceSwitch.PLAYING); return
         }
         if (id == com.music.spotui.extensions.ACCOUNT_SOURCE) {
-            ext.setSessionSource(id)
+            applyPick(trackId, t?.title ?: Graph.currentSongState.title.value, t?.artist ?: Graph.currentSongState.singer.value)
             done(when {
                 !local -> SourceSwitch.PLAYING
                 t == null || streamed.isBlank() || elsewhere -> SourceSwitch.NEXT_SONG
@@ -2411,21 +2426,29 @@ object SongPlayer {
             })
             return
         }
-        if (local && streamed.isNotBlank() && com.music.spotui.extensions.ExtensionAudio.providerOf(streamed) == id) { ext.setSessionSource(id); done(SourceSwitch.PLAYING); return }
+        if (local && streamed.isNotBlank() && com.music.spotui.extensions.ExtensionAudio.providerOf(streamed) == id) {
+            applyPick(streamed, t?.title.orEmpty(), t?.artist.orEmpty())
+            done(SourceSwitch.PLAYING)
+            return
+        }
         val song = when {
             trackId.isBlank() || elsewhere -> null
             t != null -> localSong(t)
             else -> _queue.value.current?.takeIf { it.spotifyTrackId == trackId }
         }
-        if (song == null) { ext.setSessionSource(id); done(SourceSwitch.NEXT_SONG); return }
-        AppLog.d("audio: ${song.title} asked to $id, picked in the player")
+        if (song == null) {
+            applyPick(trackId)
+            done(SourceSwitch.NEXT_SONG)
+            return
+        }
+        AppLog.d("audio: ${song.title} asked to $id, picked in the player${if (trackOnly) " (this track)" else ""}")
         scope.launch {
             val stream = runCatching {
                 ext.audioFrom(id, ext.trackInfo(trackId, song.title, song.singer, song.album, song.durationMs.toLong(), song.coverUri))
             }.getOrNull()
             main.post {
                 if (stream == null) { done(SourceSwitch.MISSING); return@post }
-                ext.setSessionSource(id)
+                applyPick(trackId, song.title, song.singer)
                 // Another song meanwhile: it plays as it was asked; the songs after it follow the new order.
                 val nowLocal = LocalPlayer.active.value
                 val nowId = if (nowLocal) LocalPlayer.current()?.let(::streamedTrackId).orEmpty() else trackIdOf(_nowPlaying.value.uri)
@@ -2494,7 +2517,7 @@ object SongPlayer {
     private fun playDueOnSpotify(): Boolean {
         val due = spotifyDue.also { spotifyDue = null } ?: return false
         val t = LocalPlayer.current() ?: return false
-        val first = com.music.spotui.extensions.Extensions.sourceLine(app.myspoti.extensions.Action.AUDIO_SOURCE).firstOrNull()
+        val first = com.music.spotui.extensions.Extensions.audioOrderFor(due).firstOrNull()
         if (!com.music.spotui.extensions.SessionSource.spotifyDue(due, streamedTrackId(t), first)) return false
         if (_activeDevice.value != null || routing || com.music.spotui.cast.CastPlayback.active) return false
         return playLocalOnSpotify(t, LocalPlayer.position(), "picked in the player while paused")
@@ -2583,7 +2606,7 @@ object SongPlayer {
         val id = target.spotifyTrackId
         val remote = _activeDevice.value != null || routing || LocalPlayer.active.value
         if (!com.music.spotui.extensions.AudioRoute.backFromFallback(spotifyFallbackId, leftId, id,
-                com.music.spotui.extensions.Extensions.hasAudioSource(), remote)) return false
+                com.music.spotui.extensions.Extensions.hasAudioSource(id), remote)) return false
         if (id in spotifyPlayed || com.music.spotui.extensions.Extensions.missedLately(id)) {
             spotifyFallbackId = id
             // Spotify plays this one too: the local queue goes on after it.
@@ -2647,7 +2670,7 @@ object SongPlayer {
             routing -> "a song is being asked"
             _activeDevice.value != null && !restoredLocal -> "another device plays"
             id in spotifyPlayed -> "no extension had it this session"
-            !ext.hasAudioSource() && !(restoredLocal && ext.audioSourceOn()) -> ext.audioSkipped() ?: "no audio source on"
+            !ext.hasAudioSource(id) && !(restoredLocal && ext.audioSourceOn()) -> ext.audioSkipped() ?: "no audio source on"
             else -> null
         }
         if (why != null) {

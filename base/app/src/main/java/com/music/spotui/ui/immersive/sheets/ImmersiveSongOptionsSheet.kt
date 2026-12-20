@@ -26,6 +26,7 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Repeat
@@ -100,6 +101,8 @@ fun ImmersiveSongOptionsSheet(
     var showQuality by remember { mutableStateOf(false) }
     var showDevices by remember { mutableStateOf(false) }
     var showAbLoop by remember { mutableStateOf(false) }
+    var showTrackSources by remember { mutableStateOf(false) }
+    if (showTrackSources) { com.music.spotui.ui.components.TrackSourceSheet(song = song, nowPlaying = nowPlaying, onDismiss = { showTrackSources = false; onDismiss() }); return }
     if (showAbLoop) { com.music.spotui.ui.components.AbLoopSheet(onDismiss = { showAbLoop = false; onDismiss() }); return }
     if (showQuality) { com.music.spotui.ui.components.QualitySheet(onDismiss = { showQuality = false; onDismiss() }); return }
     if (showDevices) { com.music.spotui.ui.components.DevicesSheet(onDismiss = { showDevices = false; onDismiss() }); return }
@@ -191,13 +194,23 @@ fun ImmersiveSongOptionsSheet(
             ) {
                 if (episodeKey != null) {
                     com.music.spotui.data.offline.PodcastDownloader.enqueue(song)
-                } else com.music.spotui.ui.components.DownloadAsk.start(context) { q ->
-                    com.music.spotui.data.offline.OfflineCollections.downloadSong(song, q)
+                } else com.music.spotui.ui.components.DownloadAsk.startTrack(context, song) { q, src ->
+                    com.music.spotui.data.offline.OfflineCollections.downloadSong(song, q, sourceId = src)
                     Haptics.confirm()
                     toast(context.getString(R.string.download_notification_downloading))
                 }
                 onDismiss()
             }
+        }
+        if (episodeKey == null && !isRadio && downloadKey.isNotBlank() &&
+            (com.music.spotui.extensions.Extensions.audioChoices().size > 1 || com.music.spotui.extensions.Extensions.hasDownloadSource())
+        ) {
+            val hasOverride = com.music.spotui.extensions.TrackSourceOverrides.hasOverride(downloadKey)
+            ImmersiveSheetRow(
+                Icons.Rounded.Tune,
+                stringResource(R.string.track_sources_title),
+                tint = if (hasOverride) LocalImmersiveSheetTint.current.accent else null,
+            ) { showTrackSources = true }
         }
         ImmersiveSheetRow(Icons.Rounded.Radio, stringResource(R.string.context_menu_go_to_song_radio), enabled = hasId) {
             onDismiss()

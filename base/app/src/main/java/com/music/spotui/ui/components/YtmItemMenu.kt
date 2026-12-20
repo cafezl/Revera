@@ -48,6 +48,7 @@ fun YtmItemMenu(
     val context = LocalContext.current
     var showPlaylists by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
+    var showTrackSources by remember { mutableStateOf(false) }
     val ratings by YtmRuntime.account.actions.ratings.collectAsState()
     val rating = ratings[entry.uri]
     var editable by remember(entry.uri) { mutableStateOf(false) }
@@ -71,6 +72,7 @@ fun YtmItemMenu(
         onDismiss()
     }
     if (showPlaylists && song != null) { YtmPlaylistPicker(song, onDismiss); return }
+    if (showTrackSources && song != null) { TrackSourceSheet(song, nowPlaying = nowPlaying, onDismiss = { showTrackSources = false; onDismiss() }); return }
     if (showSleep) { com.music.spotui.ui.immersive.sheets.ImmersiveSleepTimerSheet(onDismiss); return }
     if (rename) {
         com.music.spotui.ui.screens.NameDialog(stringResource(R.string.ytm_rename_playlist), entry.name,
@@ -141,8 +143,20 @@ fun YtmItemMenu(
                             else com.music.spotui.data.offline.OfflineCollections.keptMessage(context, downloadKey), Toast.LENGTH_SHORT).show()
                     }
                     busy -> com.music.spotui.data.offline.OfflineDownloader.cancel(downloadKey)
-                    else -> DownloadAsk.start(context) { quality -> com.music.spotui.data.offline.OfflineCollections.downloadSong(song, quality) }
+                    else -> DownloadAsk.startTrack(context, song) { quality, src ->
+                        com.music.spotui.data.offline.OfflineCollections.downloadSong(song, quality, sourceId = src)
+                    }
                 }
+            }
+            if (downloadKey.isNotBlank() &&
+                (com.music.spotui.extensions.Extensions.audioChoices().size > 1 || com.music.spotui.extensions.Extensions.hasDownloadSource())
+            ) {
+                val hasOverride = com.music.spotui.extensions.TrackSourceOverrides.hasOverride(downloadKey)
+                ImmersiveSheetRow(
+                    Icons.Rounded.Tune,
+                    stringResource(R.string.track_sources_title),
+                    tint = if (hasOverride) LocalImmersiveSheetTint.current.accent else null,
+                ) { showTrackSources = true }
             }
             ImmersiveSheetRow(if (rating == YtmActions.Rating.LIKE) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                 stringResource(if (rating == YtmActions.Rating.LIKE) R.string.ytm_unlike else R.string.ytm_like)) {

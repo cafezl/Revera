@@ -38,6 +38,9 @@ object ExtensionAudio {
     /** Drops every remembered answer (an extension was removed: none of them may keep playing from it). */
     fun forgetAll() = known.clear()
 
+    /** Drops the remembered answer for a single track (its per-track source override changed). */
+    fun forgetTrack(trackId: String) { known.remove(trackId) }
+
     internal fun allowed(trackId: String): Boolean = known[trackId]?.stream
         ?.let(com.music.spotui.data.preferences.LosslessWifiPref::allows) ?: false
 
@@ -55,7 +58,7 @@ object ExtensionAudio {
     private suspend fun track(u: Uri): TrackInfo {
         val key = u.lastPathSegment.orEmpty()
         val original = OfflineSongKey.ytmUri(key)
-        val directYtm = Extensions.sourceLine(app.myspoti.extensions.Action.AUDIO_SOURCE).firstOrNull() == BuiltinAudioSources.YTM
+        val directYtm = Extensions.audioOrderFor(key).firstOrNull() == BuiltinAudioSources.YTM
         val recording = original?.takeUnless { directYtm }?.let {
             // Matching is optional: providers can search the YTM title/artist themselves.
             // Bound the whole match + ISRC lookup, rather than stacking their timeouts.
@@ -71,8 +74,8 @@ object ExtensionAudio {
     }
 
     /** Enough time for every sequential built-in/extension audio-source group to answer or time out. */
-    private fun pickBudgetMs(): Long {
-        val groups = BuiltinAudioSources.groups(Extensions.sourceLine(app.myspoti.extensions.Action.AUDIO_SOURCE)).size.coerceAtLeast(1)
+    private fun pickBudgetMs(trackKey: String? = null): Long {
+        val groups = BuiltinAudioSources.groups(Extensions.audioOrderFor(trackKey)).size.coerceAtLeast(1)
         return (Extensions.PICK_AUDIO_MS + 1_000L) * groups
     }
 
@@ -95,10 +98,14 @@ object ExtensionAudio {
             }
             return true
         }
-        val cachedStream = known[key]?.takeIf { it.fresh && Extensions.canUseAudioAnswer(it.stream.providerId) }?.stream
+        val pinned = TrackSourceOverrides.audioSourceOf(key)
+        val cachedStream = known[key]?.takeIf {
+            it.fresh && Extensions.canUseAudioAnswer(it.stream.providerId, key) &&
+                (pinned == null || it.stream.providerId == pinned)
+        }?.stream
         val stream = cachedStream ?: run {
             val info = track(uri(song))
-            withTimeoutOrNull(pickBudgetMs()) { Extensions.audio(info, timeoutMs = Extensions.PICK_AUDIO_MS) }
+            withTimeoutOrNull(pickBudgetMs(key)) { Extensions.audio(info, timeoutMs = Extensions.PICK_AUDIO_MS, trackKey = key) }
         }
         if (!isLatest()) return true
         if (stream == null) {
@@ -245,9 +252,9 @@ object ExtensionAudio {
             return withContext(Dispatchers.IO) {
                 val list = AudioRoute.songsFor(trackId, songs) { song ?: lookup(trackId) } ?: return@withContext null
                 val picked = list.first { it.spotifyTrackId == trackId }
-                if (!Extensions.hasAudioSource() && !Extensions.awaitStarted(START_WAIT_MS)) return@withContext null
+                if (!Extensions.hasAudioSource(trackId) && !Extensions.awaitStarted(START_WAIT_MS)) return@withContext null
                 val info = Extensions.trackInfo(trackId, picked.title, picked.singer, picked.album, picked.durationMs.toLong(), picked.coverUri)
-                val stream = Extensions.audio(info) ?: return@withContext null
+                val stream = Extensions.audio(info, trackKey = trackId) ?: return@withContext null
                 val (queue, index) = AudioRoute.queue(list, picked)
                 Handoff(queue.map(::localTrack), index, stream)
             }
@@ -326,7 +333,11 @@ object ExtensionAudio {
             // Its address was refused: the attempt says so, the new ask is an attempt of its own.
             Extensions.noteAttempt(key) { it.copy(fallback = "asked the extensions again: its address was refused (expired or gone)") }
         }
-        known[key]?.takeIf { it.fresh && com.music.spotui.data.preferences.LosslessWifiPref.allows(it.stream) }?.let { return nativeStream(it.stream) }
+        val pinned = TrackSourceOverrides.audioSourceOf(key)
+        known[key]?.takeIf {
+            it.fresh && com.music.spotui.data.preferences.LosslessWifiPref.allows(it.stream) &&
+                (pinned == null || it.stream.providerId == pinned)
+        }?.let { return nativeStream(it.stream) }
         // The song skipped to while its ask ahead is still out: that answer is waited for rather
         // than a second ask (which cost the source a request and the song seconds); only a miss
         // ahead is asked again, as the song now plays.
@@ -337,7 +348,7 @@ object ExtensionAudio {
         val mine = java.util.concurrent.CompletableFuture<AudioStream?>()
         asking[key] = mine
         return try {
-            kotlinx.coroutines.runBlocking(Dispatchers.IO) { Extensions.audio(track(u), ahead = ahead, allowWebSource = OfflineSongKey.ytmUri(key) == null) }?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) }
+            kotlinx.coroutines.runBlocking(Dispatchers.IO) { Extensions.audio(track(u), ahead = ahead, allowWebSource = OfflineSongKey.ytmUri(key) == null || pinned == BuiltinAudioSources.YTM, trackKey = key) }?.takeIf { com.music.spotui.data.preferences.LosslessWifiPref.allows(it) }
                 ?.also { keep(key, it) }.also { mine.complete(it) }?.let(::nativeStream)
         } catch (t: Throwable) {
             mine.complete(null); throw t
@@ -369,7 +380,8 @@ object ExtensionAudio {
         songs: List<SongsModel>, picked: SongsModel, context: String, shuffle: Boolean, contextUri: String = "",
         isLatest: () -> Boolean = { true }, startMs: Long = 0L,
     ): Boolean {
-        if (picked.spotifyTrackId.isBlank() || !Extensions.hasAudioSource()) return false
+        val trackKey = OfflineSongKey.of(picked)
+        if (picked.spotifyTrackId.isBlank() || !Extensions.hasAudioSource(trackKey)) return false
         // Another Spotify Connect device plays: the song goes there, played by Spotify.
         if (com.music.spotui.di.SongPlayer.activeDevice.value != null) return false
         // A song asked ahead (the next one of the queue) is not asked again: the extension would
@@ -382,16 +394,20 @@ object ExtensionAudio {
             // The outer bound also covers a wait in the extension's queue or for extensions still loading.
             // The direct path has no safe handoff after fallback; do not detach the resolution.
             picking.incrementAndGet()
-            val cached = known[picked.spotifyTrackId]?.takeIf { it.fresh }?.stream
+            val pinned = TrackSourceOverrides.audioSourceOf(trackKey)
+            val cached = known[picked.spotifyTrackId]?.takeIf {
+                it.fresh && (pinned == null || it.stream.providerId == pinned) &&
+                    Extensions.canUseAudioAnswer(it.stream.providerId, trackKey)
+            }?.stream
             // Right after a launch the extension may still be starting: its "none" then only means it
             // was not asked. It is asked again once started (reported: a resume after a relaunch went to
             // Spotify, and the song was then held there for the whole session).
             val wasStarting = Extensions.starting()
             val info = Extensions.trackInfo(picked.spotifyTrackId, picked.title, picked.singer, picked.album, picked.durationMs.toLong(), picked.coverUri)
             val first = try {
-                cached ?: withTimeoutOrNull(pickBudgetMs() + if (wasStarting) START_WAIT_MS else 0L) {
-                    Extensions.audio(info, timeoutMs = Extensions.PICK_AUDIO_MS)
-                        ?: if (wasStarting && Extensions.awaitStarted(START_WAIT_MS)) Extensions.audio(info, timeoutMs = Extensions.PICK_AUDIO_MS) else null
+                cached ?: withTimeoutOrNull(pickBudgetMs(trackKey) + if (wasStarting) START_WAIT_MS else 0L) {
+                    Extensions.audio(info, timeoutMs = Extensions.PICK_AUDIO_MS, trackKey = trackKey)
+                        ?: if (wasStarting && Extensions.awaitStarted(START_WAIT_MS)) Extensions.audio(info, timeoutMs = Extensions.PICK_AUDIO_MS, trackKey = trackKey) else null
                 }
             } finally { picking.decrementAndGet() } ?: run {
                 AppLog.d("audio: no timely extension answer for ${picked.title}")

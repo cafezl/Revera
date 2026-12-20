@@ -68,10 +68,12 @@ object OfflineDownloader {
         val coverUrl: String,
         /** The quality chosen for this download ([DownloadQuality.name]); empty = the setting. */
         val quality: String = "",
+        /** Preferred download source extension id for this request; empty = track override or global order. */
+        val sourceId: String = "",
     ) {
         fun toJson(): JSONObject = JSONObject().put("id", trackId).put("title", title).put("artist", artist)
             .put("album", album).put("albumId", albumId).put("duration", durationMs).put("cover", coverUrl)
-            .put("quality", quality)
+            .put("quality", quality).put("source", sourceId)
 
         companion object {
             fun of(s: SongsModel) = Request(
@@ -81,6 +83,7 @@ object OfflineDownloader {
             fun fromJson(o: JSONObject) = Request(
                 o.getString("id"), o.optString("title"), o.optString("artist"), o.optString("album"),
                 o.optString("albumId"), o.optLong("duration"), o.optString("cover"), o.optString("quality"),
+                o.optString("source"),
             )
         }
     }
@@ -151,6 +154,8 @@ object OfflineDownloader {
         quality: com.music.spotui.data.preferences.DownloadQuality? = null,
         /** Started by the app (a downloaded list keeping in step), not by a tap. */
         auto: Boolean = false,
+        /** Optional one-shot download source extension id overriding Settings order for these songs. */
+        sourceId: String? = null,
     ) {
         if (!ready(auto)) return
         if (auto) {
@@ -163,9 +168,27 @@ object OfflineDownloader {
             }
         }
         val q = quality?.let { com.music.spotui.data.preferences.DownloadQuality.saved(it.name) }?.name.orEmpty()
+        val src = sourceId?.trim().orEmpty()
         // Episodes go to PodcastDownloader: their id is no track id, so the download-source lookup
         // would 404 (or worse, match an unrelated recording by title).
-        enqueueAll(songs.filter { OfflineSongKey.of(it).isNotBlank() && !isEpisodeKey(OfflineSongKey.of(it)) }.map { Request.of(it).copy(quality = q) })
+        enqueueAll(songs.filter { OfflineSongKey.of(it).isNotBlank() && !isEpisodeKey(OfflineSongKey.of(it)) }.map { Request.of(it).copy(quality = q, sourceId = src) })
+    }
+
+    /** Removes any existing copy of [song] synchronously on IO and re-queues it from [sourceId] (if set). */
+    fun redownload(
+        song: SongsModel,
+        quality: com.music.spotui.data.preferences.DownloadQuality? = null,
+        sourceId: String? = null,
+    ) {
+        val key = OfflineSongKey.of(song)
+        if (key.isBlank() || isEpisodeKey(key) || !ready(auto = false)) return
+        cancel(key)
+        val q = quality?.let { com.music.spotui.data.preferences.DownloadQuality.saved(it.name) }?.name.orEmpty()
+        val src = sourceId?.trim().orEmpty()
+        scope.launch {
+            OfflineStore.remove(key)
+            enqueueAll(listOf(Request.of(song).copy(quality = q, sourceId = src)))
+        }
     }
 
     private fun enqueueAll(list: List<Request>) {
@@ -475,11 +498,15 @@ object OfflineDownloader {
         // The last error of a file that could not be fetched (not refused or failed a check): the song is then
         // a download that failed and can be tried again, not a recording that was not found.
         var fetchError: Exception? = null
+        val preferredSource = r.sourceId.ifBlank {
+            com.music.spotui.extensions.TrackSourceOverrides.downloadSourceOf(r.trackId).orEmpty()
+        }.takeIf { it.isNotBlank() }
         val fetched = com.music.spotui.extensions.Extensions.download(
             track, queryQuality(quality),
             fit = { files -> files.maxOf { downloadFit(quality, it) } },
             bestFit = BEST_FIT,
             graceMs = { best -> if (best >= BEST_FIT) GRACE_BEST_MS else GRACE_MS },
+            preferredSourceId = preferredSource,
         ) { offers ->
             seen += offers.map { it.name }
             val files = downloadOrder(quality, offers.map { it.files })

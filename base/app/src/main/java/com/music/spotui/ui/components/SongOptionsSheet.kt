@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.ThumbDownOffAlt
+import androidx.compose.material.icons.outlined.Tune
 import kotlinx.coroutines.launch
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -118,6 +119,11 @@ fun SongOptionsSheet(
     var showNerd by remember { mutableStateOf(false) }
     var showQuality by remember { mutableStateOf(false) }
     var showAbLoop by remember { mutableStateOf(false) }
+    var showTrackSources by remember { mutableStateOf(false) }
+    if (showTrackSources) {
+        TrackSourceSheet(song = song, nowPlaying = nowPlaying, onDismiss = { showTrackSources = false; onDismiss() })
+        return
+    }
     if (showAbLoop) {
         AbLoopSheet(onDismiss = { showAbLoop = false; onDismiss() })
         return
@@ -254,13 +260,18 @@ fun SongOptionsSheet(
                     if (episodeKey != null) {
                         // No quality dialog: it is the publisher's own file, encoded once.
                         com.music.spotui.data.offline.PodcastDownloader.enqueue(song)
-                    } else com.music.spotui.ui.components.DownloadAsk.start(context) { q ->
-                        com.music.spotui.data.offline.OfflineCollections.downloadSong(song, q)
+                    } else com.music.spotui.ui.components.DownloadAsk.startTrack(context, song) { q, src ->
+                        com.music.spotui.data.offline.OfflineCollections.downloadSong(song, q, sourceId = src)
                         com.music.spotui.di.Haptics.confirm()
                         toast(context.getString(R.string.download_notification_downloading))
                     }
                     onDismiss()
                 }
+            }
+            if (episodeKey == null && !isRadio && downloadKey.isNotBlank() &&
+                (com.music.spotui.extensions.Extensions.audioChoices().size > 1 || com.music.spotui.extensions.Extensions.hasDownloadSource())
+            ) {
+                MenuRow(Icons.Outlined.Tune, stringResource(R.string.track_sources_title)) { showTrackSources = true }
             }
             MenuRow(Icons.Outlined.Radio, stringResource(R.string.context_menu_go_to_song_radio), enabled = hasId) {
                 onDismiss()

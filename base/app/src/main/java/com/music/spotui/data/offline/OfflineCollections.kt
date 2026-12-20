@@ -91,7 +91,11 @@ object OfflineCollections {
     }
 
     /** Download a song on its own. */
-    fun downloadSong(song: SongsModel, quality: com.music.spotui.data.preferences.DownloadQuality? = null) {
+    fun downloadSong(
+        song: SongsModel,
+        quality: com.music.spotui.data.preferences.DownloadQuality? = null,
+        sourceId: String? = null,
+    ) {
         // Episodes have no track id and their own downloader (PodcastDownloader): sending one
         // here would only be dropped, or worse, hit the track download path.
         if (OfflineSongKey.of(song).isBlank() || episodeKeyOf(song) != null) return
@@ -99,7 +103,21 @@ object OfflineCollections {
         if (!OfflineDownloader.ready()) return
         synchronized(lock) { singles += OfflineSongKey.of(song) }
         save()
-        OfflineDownloader.enqueue(listOf(song), quality)
+        OfflineDownloader.enqueue(listOf(song), quality, sourceId = sourceId)
+    }
+
+    /** Replace an already-downloaded song by re-downloading it (optionally from [sourceId]). */
+    fun redownloadSong(
+        song: SongsModel,
+        quality: com.music.spotui.data.preferences.DownloadQuality? = null,
+        sourceId: String? = null,
+    ) {
+        val key = OfflineSongKey.of(song)
+        if (key.isBlank() || episodeKeyOf(song) != null) return
+        if (!OfflineDownloader.ready()) return
+        synchronized(lock) { singles += key }
+        save()
+        OfflineDownloader.redownload(song, quality, sourceId = sourceId)
     }
 
     /**

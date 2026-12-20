@@ -289,6 +289,27 @@ private fun SourcesPage(navController: NavController, back: () -> Unit) {
     val blocked = app.myspoti.extensions.SafeNet.LocalAccessMode.BLOCK
     val vpn = app.myspoti.extensions.SafeNet.LocalAccessMode.VPN_ONLY
     val always = app.myspoti.extensions.SafeNet.LocalAccessMode.ALWAYS
+    val overrideCount = com.music.spotui.extensions.TrackSourceOverrides.entries.size
+    var askClearOverrides by remember { mutableStateOf(false) }
+    if (askClearOverrides) {
+        com.music.spotui.ui.components.LookAlertDialog(
+            onDismissRequest = { askClearOverrides = false },
+            containerColor = com.music.spotui.ui.theme.tone(0xFF282828),
+            title = { Text(stringResource(R.string.settings_track_overrides_clear_title), color = Immersive.Text) },
+            text = { Text(stringResource(R.string.settings_track_overrides_clear_detail), color = Immersive.TextSecondary) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    askClearOverrides = false
+                    com.music.spotui.extensions.TrackSourceOverrides.clearAll(ctx)
+                }) { Text(stringResource(R.string.settings_track_overrides_clear_confirm), color = Immersive.Accent) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { askClearOverrides = false }) {
+                    Text(stringResource(R.string.add_to_playlist_button_cancel), color = Immersive.Text)
+                }
+            },
+        )
+    }
     ImmersivePage(title = stringResource(R.string.settings_sources_tab), onBack = back) {
         immersiveGroup("extension-network") {
             row {
@@ -310,6 +331,15 @@ private fun SourcesPage(navController: NavController, back: () -> Unit) {
         }
         sourcesGroup(app.myspoti.extensions.Action.AUDIO_SOURCE, navController)
         sourcesGroup(app.myspoti.extensions.Action.DOWNLOAD_SOURCE, navController)
+        if (overrideCount > 0) immersiveGroup("track-overrides") {
+            row {
+                ImmersiveGroupRow(
+                    stringResource(R.string.settings_track_overrides_title),
+                    value = stringResource(R.string.settings_track_overrides_count, overrideCount),
+                    onClick = { askClearOverrides = true },
+                )
+            }
+        }
         // Where searches, albums and artists come from: the metadata providers, in their order.
         immersiveGroup("metadata", headerRes = R.string.metadata_title, footerRes = R.string.metadata_footer) {
             row {
@@ -915,6 +945,20 @@ private fun DownloadsPage(navController: NavController, open: (SettingsPage) -> 
         if (ext != null && extHeader != null) extensionSectionGroup(ext, extHeader)
         // Where downloads come from: the download-source extensions, in the order they are asked.
         sourcesLink(app.myspoti.extensions.Action.DOWNLOAD_SOURCE, open)
+        immersiveGroup("ask-source") {
+            row {
+                var askSource by remember { mutableStateOf(com.music.spotui.data.preferences.isAskDownloadSource(ctx)) }
+                ImmersiveSwitchRow(
+                    stringResource(R.string.settings_download_ask_source_title),
+                    checked = askSource,
+                    onChecked = {
+                        askSource = it
+                        com.music.spotui.data.preferences.setAskDownloadSource(ctx, it)
+                    },
+                    detail = stringResource(R.string.settings_download_ask_source_detail),
+                )
+            }
+        }
         if (com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isEmpty()) immersiveGroup("source") {
             row {
                 ImmersiveGroupRow(
