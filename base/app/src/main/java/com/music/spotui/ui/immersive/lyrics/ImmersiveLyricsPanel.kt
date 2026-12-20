@@ -130,6 +130,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
@@ -189,23 +190,50 @@ fun ImmersiveLyricsPanel(
     }
     val selecting by vm.selecting.collectAsState()
     val picked by vm.picked.collectAsState()
+    var sourcesOpen by remember { mutableStateOf(false) }
     // Back and closing the panel end the picking before anything else.
     androidx.activity.compose.BackHandler(enabled = selecting) { vm.stopSelecting() }
     DisposableEffect(vm) { onDispose { vm.stopSelecting() } }
+    if (sourcesOpen) com.music.spotui.ui.components.LyricsSourceSheet(onDismiss = { sourcesOpen = false }, vm = vm)
 
     when (val current = state) {
         is LyricsViewModel.State.Loading -> LyricsSkeleton(
             modifier.padding(contentPadding).padding(horizontal = Immersive.Gutter),
         )
-        is LyricsViewModel.State.NotFound -> Box(
-            modifier.padding(contentPadding).padding(horizontal = Immersive.Gutter),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stringResource(R.string.immersive_lyrics_none),
-                style = Immersive.Headline,
-                color = Immersive.TextSecondary,
-            )
+        is LyricsViewModel.State.NotFound -> Box(modifier) {
+            val layoutDirection = LocalLayoutDirection.current
+            Box(
+                Modifier.fillMaxSize().padding(contentPadding).padding(horizontal = Immersive.Gutter),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.immersive_lyrics_none),
+                    style = Immersive.Headline,
+                    color = Immersive.TextSecondary,
+                )
+            }
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(
+                        top = contentPadding.calculateTopPadding(),
+                        end = Immersive.Gutter + contentPadding.calculateEndPadding(layoutDirection),
+                    ),
+            ) {
+                if (onExpand != null) LyricsToggle(
+                    icon = Icons.Rounded.OpenInFull,
+                    description = stringResource(R.string.lyrics_fullscreen),
+                    on = false,
+                    onClick = onExpand,
+                )
+                LyricsToggle(
+                    icon = Icons.Rounded.SwapHoriz,
+                    description = stringResource(R.string.lyrics_other_source),
+                    on = sourcesOpen,
+                    onClick = { sourcesOpen = true },
+                )
+            }
         }
         is LyricsViewModel.State.Loaded -> {
             // A new track starts the list over: its scroll position and handover state belong to
@@ -215,7 +243,7 @@ fun ImmersiveLyricsPanel(
                     val target = com.music.spotui.ui.components.readerLanguage()
                     val canRomanize = current.lyrics.hasRomanization
                     val showTranslateButton = com.music.spotui.data.preferences.LyricsTranslateButtonPref.on
-                    val controlsVisible = !selecting && (onExpand != null || canRomanize || showTranslateButton)
+                    val controlsVisible = !selecting
                     // Other lyrics for the same song (the line-timed ones shown first, then the
                     // word-timed ones): each has its own list, opened on the line being sung, and the
                     // new one fades in over the old. Reported: the lines jumped when the words came,
@@ -234,9 +262,9 @@ fun ImmersiveLyricsPanel(
                             romanizing = LyricsRomanizationPref.on && shown.hasRomanization,
                         )
                     }
-                    // Expand the panel, then romanization when present and the Classic screen's translation,
-                    // with its language setting and its service: the lyrics are only sent when it is
-                    // tapped, including songs with verses in several languages.
+                    // Expand the panel, then romanization when present, the Classic screen's translation
+                    // (with its language setting and its service: the lyrics are only sent when it is
+                    // tapped, including songs with verses in several languages), and the lyrics source picker.
                     if (controlsVisible) {
                         val layoutDirection = LocalLayoutDirection.current
                         Column(
@@ -266,6 +294,12 @@ fun ImmersiveLyricsPanel(
                                 on = current.showTranslation,
                                 loading = current.translating && current.translationRequested,
                                 onClick = { vm.toggleTranslation(target) },
+                            )
+                            LyricsToggle(
+                                icon = Icons.Rounded.SwapHoriz,
+                                description = stringResource(R.string.lyrics_other_source),
+                                on = sourcesOpen,
+                                onClick = { sourcesOpen = true },
                             )
                         }
                     }

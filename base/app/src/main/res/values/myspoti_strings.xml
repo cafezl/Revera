@@ -55,7 +55,7 @@
     <string name="lyrics_select_max">You can share up to %d lines</string>
     <string name="lyrics_romanization">Show romanization</string>
     <string name="lyrics_romanize">Romanize</string>
-    <string name="lyrics_other_source">Try another source</string>
+    <string name="lyrics_other_source">Lyrics source</string>
     <string name="lyrics_source_shown">Shown now</string>
     <string name="lyrics_source_words">Word by word</string>
     <string name="lyrics_source_aside">Not answering for now</string>
@@ -97,6 +97,7 @@
     <string name="podcast_download_unavailable">This episode cannot be downloaded: the publisher audio file is missing.</string>
     <string name="podcast_download_failed">Download failed. Try again.</string>
     <string name="not_signed_in">You\'re signed out of Spotify. Sign in again to see this.</string>
+    <string name="spotify_temporarily_unavailable">Spotify isn\'t responding right now. Try again.</string>
     <string name="artist_not_found">Artist not found</string>
     <string name="playlist_not_found">Playlist not found</string>
     <string name="browse_new_releases">New releases</string>

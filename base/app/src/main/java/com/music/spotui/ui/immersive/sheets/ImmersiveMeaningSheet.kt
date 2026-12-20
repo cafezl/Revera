@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -227,45 +229,55 @@ private fun MeaningText(text: String) {
  * Where the text came from, small, and what can be done with it: translate it (or go back to the
  * original), and read it on Genius, where the note's own page opens when Genius gave one.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MeaningFooter(shown: com.music.spotui.ui.components.ShownMeaning, url: String, votes: Int?) {
     val context = LocalContext.current
     val accent = LocalImmersiveSheetTint.current.accent
     Spacer(Modifier.height(18.dp))
     ImmersiveSheetDivider(Modifier.padding(horizontal = 22.dp))
-    Row(
-        Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp, top = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        Modifier.fillMaxWidth().padding(start = 22.dp, end = 22.dp, top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.immersive_genius_source), style = Immersive.Caption.copy(color = Immersive.TextSecondary))
-            if (votes != null && votes > 0) {
-                Text(pluralStringResource(R.plurals.immersive_genius_upvotes, votes, votes), style = Immersive.Caption.copy(color = Immersive.TextTertiary))
-            }
-        }
-        when {
-            shown.translating -> Text(
-                stringResource(R.string.lyrics_meaning_translating),
-                style = Immersive.Subhead,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-            )
-            shown.canTranslate -> FooterPill(
-                label = stringResource(if (showOriginal.value) R.string.lyrics_meaning_translate else R.string.lyrics_meaning_original),
-                icon = { Icon(Icons.Rounded.Translate, null, tint = Immersive.Text, modifier = Modifier.size(15.dp)) },
-                color = Immersive.Text,
-                onClick = { showOriginal.value = !showOriginal.value },
-            )
-        }
-        if (url.isNotBlank()) FooterPill(
-            label = stringResource(R.string.immersive_genius_read),
-            icon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = accent, modifier = Modifier.size(15.dp)) },
-            color = accent,
-            onClick = {
-                runCatching {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
-            },
+        val meta = listOfNotNull(
+            stringResource(R.string.immersive_genius_source),
+            if (votes != null && votes > 0) pluralStringResource(R.plurals.immersive_genius_upvotes, votes, votes) else null,
+        ).joinToString(" · ")
+        Text(
+            meta,
+            style = Immersive.Caption.copy(color = Immersive.TextSecondary),
+            modifier = Modifier.fillMaxWidth(),
         )
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when {
+                shown.translating -> Text(
+                    stringResource(R.string.lyrics_meaning_translating),
+                    style = Immersive.Subhead,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+                shown.canTranslate -> FooterPill(
+                    label = stringResource(if (showOriginal.value) R.string.lyrics_meaning_translate else R.string.lyrics_meaning_original),
+                    icon = { Icon(Icons.Rounded.Translate, null, tint = Immersive.Text, modifier = Modifier.size(15.dp)) },
+                    color = Immersive.Text,
+                    onClick = { showOriginal.value = !showOriginal.value },
+                )
+            }
+            if (url.isNotBlank()) FooterPill(
+                label = stringResource(R.string.immersive_genius_read),
+                icon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = accent, modifier = Modifier.size(15.dp)) },
+                color = accent,
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -273,7 +285,6 @@ private fun MeaningFooter(shown: com.music.spotui.ui.components.ShownMeaning, ur
 private fun FooterPill(label: String, icon: @Composable () -> Unit, color: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
     Row(
         Modifier
-            .padding(start = 6.dp)
             .clip(RoundedCornerShape(50))
             .background(Immersive.Text.copy(alpha = 0.08f))
             .immersiveClickable(onClick = onClick)
@@ -283,6 +294,11 @@ private fun FooterPill(label: String, icon: @Composable () -> Unit, color: andro
     ) {
         icon()
         Spacer(Modifier.width(6.dp))
-        Text(label, style = Immersive.Subhead.copy(color = color, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1)
+        Text(
+            label,
+            style = Immersive.Subhead.copy(color = color, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

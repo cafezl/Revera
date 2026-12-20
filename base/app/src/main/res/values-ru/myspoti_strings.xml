@@ -55,7 +55,7 @@
     <string name="lyrics_select_max">Можно поделиться не более чем %d строками</string>
     <string name="lyrics_romanization">Показать романизацию</string>
     <string name="lyrics_romanize">Романизация</string>
-    <string name="lyrics_other_source">Попробовать другой источник</string>
+    <string name="lyrics_other_source">Источник текста</string>
     <string name="lyrics_source_shown">Показан сейчас</string>
     <string name="lyrics_source_words">По словам</string>
     <string name="lyrics_source_aside">Пока не отвечает</string>
@@ -94,6 +94,7 @@
     <string name="podcast_download_unavailable">Этот выпуск нельзя скачать: нет аудиофайла от издателя.</string>
     <string name="podcast_download_failed">Не удалось скачать. Повторите попытку.</string>
     <string name="not_signed_in">Вы вышли из Spotify. Войдите снова, чтобы это увидеть.</string>
+    <string name="spotify_temporarily_unavailable">Spotify сейчас не отвечает. Попробуйте ещё раз.</string>
     <string name="artist_not_found">Исполнитель не найден</string>
     <string name="playlist_not_found">Плейлист не найден</string>
     <string name="browse_new_releases">Новинки</string>

@@ -43,7 +43,7 @@ internal fun MetadataOrderList(look: SourceLook, rowPadding: Modifier = Modifier
     val ctx = LocalContext.current
     val order = MetadataPref.order
     val off = MetadataPref.off
-    val signedIn = CatalogRuntime.signedIn()
+    val signedIn = rememberSpotifySignedIn()
     Column(Modifier.fillMaxWidth()) {
         order.forEachIndexed { i, id ->
             val on = id !in off

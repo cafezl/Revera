@@ -17,7 +17,7 @@ internal object SettingsSearch {
         SettingsEntry(R.string.settings_transitions_title, R.string.settings_transitions_detail, "Crossfade"),
         SettingsEntry(R.string.accounts_title, 0, "Accounts"),
         SettingsEntry(R.string.settings_account_provider_title, R.string.settings_account_provider_detail, "Accounts"),
-        SettingsEntry(R.string.extensions_title, R.string.extensions_row_detail, "Sources"),
+        SettingsEntry(R.string.extensions_title, R.string.extensions_row_detail, "Root"),
         SettingsEntry(R.string.settings_autoplay_title, R.string.settings_autoplay_detail, "Playback"),
         SettingsEntry(R.string.ytm_continue_after_playlist_title, R.string.ytm_continue_after_playlist_detail, "Playback"),
         SettingsEntry(R.string.settings_normalize_volume_title, R.string.settings_normalize_volume_detail, "NormalizeVolume"),

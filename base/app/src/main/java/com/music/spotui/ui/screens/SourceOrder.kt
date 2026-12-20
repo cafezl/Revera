@@ -64,11 +64,23 @@ internal class SourceLook(
  * asked).
  */
 @Composable
+internal fun rememberSpotifySignedIn(): Boolean {
+    val loginRequired by app.myspoti.host.android.MyspotiRuntime.loginRequired.collectAsState()
+    val ready by app.myspoti.host.android.MyspotiRuntime.spotify.ready.collectAsState()
+    val accounts by app.myspoti.host.android.MyspotiRuntime.host.accounts.list.collectAsState()
+    val plan by app.myspoti.spotify.AccountPlan.premium.collectAsState()
+    return remember(loginRequired, ready, accounts, plan) {
+        com.music.spotui.data.catalog.CatalogRuntime.signedIn()
+    }
+}
+
+@Composable
 internal fun SourceOrderList(action: Action, withAccount: Boolean, look: SourceLook, onOpen: (String) -> Unit, rowPadding: Modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
     val registry by Extensions.registry.collectAsState()
     val errors by Extensions.errors.collectAsState()
     val statuses by Extensions.statuses.collectAsState()
     val activity by Extensions.activity.state.collectAsState()
+    val spotifySignedIn = rememberSpotifySignedIn()
     // The order the user set: a source picked in the player for this session is only said above it.
     val line = remember(registry, action, com.music.spotui.data.preferences.SpotifyAudioSourcePref.on, com.music.spotui.data.preferences.YtmAudioSourcePref.on, com.music.spotui.data.preferences.AccountProviderPref.id) { Extensions.savedSourceLine(action).filter { withAccount || it != ACCOUNT_SOURCE } }
     val lead by Extensions.sessionSource.collectAsState()
@@ -86,7 +98,7 @@ internal fun SourceOrderList(action: Action, withAccount: Boolean, look: SourceL
                     com.music.spotui.data.preferences.SpotifyAudioSourcePref.set(ctx, it)
                 })
             }
-            if (spotify) TextButton(onClick = { AccountBrowser.openSourceLogin(ctx) }, modifier = rowPadding) {
+            if (spotify && !spotifySignedIn) TextButton(onClick = { AccountBrowser.openSourceLogin(ctx) }, modifier = rowPadding) {
                 Text(stringResource(R.string.spotify_audio_source_sign_in), color = look.accent)
             }
             val enabled = com.music.spotui.data.preferences.YtmAudioSourcePref.on
@@ -124,7 +136,7 @@ internal fun SourceOrderList(action: Action, withAccount: Boolean, look: SourceL
                 Rank(i + 1, look)
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.sources_account), style = look.name, maxLines = 1)
-                    Text(stringResource(R.string.sources_account_detail), style = look.line, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(stringResource(if (spotifySignedIn) R.string.sources_account_detail else R.string.accounts_not_signed_in), style = look.line, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 arrows()
             } else if (id == com.music.spotui.extensions.BuiltinAudioSources.YTM) {

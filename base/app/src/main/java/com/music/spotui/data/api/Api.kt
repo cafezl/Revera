@@ -171,7 +171,11 @@ class Api constructor(
     private suspend fun diskHome(): HomeFeedModel? =
         withContext(Dispatchers.IO) { ScreenCache.home.read() }?.also { HomeCache.home = it }
 
-    private fun notSignedIn() = context.getString(if (com.music.spotui.data.NetworkStatus.isOnline(context)) R.string.not_signed_in else R.string.no_internet_connection)
+    private fun notSignedIn() = context.getString(when {
+        !com.music.spotui.data.NetworkStatus.isOnline(context) -> R.string.no_internet_connection
+        com.music.spotui.data.catalog.CatalogRuntime.signedIn() -> R.string.spotify_temporarily_unavailable
+        else -> R.string.not_signed_in
+    })
 
     // ── Mapping ──
 

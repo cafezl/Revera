@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -207,7 +208,11 @@ private fun SettingsRoot(navController: NavController, open: (SettingsPage) -> U
                         row {
                             ImmersiveGroupRow(
                                 stringResource(h.title), detail = if (h.detail != 0) stringResource(h.detail) else null, chevron = true,
-                                onClick = { query = null; open(SettingsPage.valueOf(h.place)) },
+                                onClick = {
+                                    query = null
+                                    if (h.title == R.string.extensions_title) navController.navigate(Routes.Extensions.route)
+                                    else open(SettingsPage.valueOf(h.place))
+                                },
                             )
                         }
                     }
@@ -225,8 +230,17 @@ private fun SettingsRoot(navController: NavController, open: (SettingsPage) -> U
                 )
             }
             row {
-                ImmersiveGroupRow(stringResource(R.string.settings_sources_tab), icon = Icons.Rounded.Extension, chevron = true,
+                ImmersiveGroupRow(stringResource(R.string.settings_sources_tab), icon = Icons.Rounded.Tune, chevron = true,
                     detail = audioLine ?: stringResource(R.string.settings_sources_detail), onClick = { open(SettingsPage.Sources) })
+            }
+            row {
+                ImmersiveGroupRow(
+                    stringResource(R.string.extensions_title),
+                    detail = stringResource(R.string.extensions_row_detail),
+                    icon = Icons.Rounded.Extension,
+                    chevron = true,
+                    onClick = { navController.navigate(Routes.Extensions.route) },
+                )
             }
         }
         immersiveGroup("root") {
@@ -269,8 +283,6 @@ private fun SourcesPage(navController: NavController, back: () -> Unit) {
     val withSettings = registry.extensions.mapNotNull { e ->
         com.music.spotui.extensions.Extensions.manifest(e.id)?.settings?.takeIf { it.isNotEmpty() }?.let { e to it }
     }
-    val none = com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.AUDIO_SOURCE).isEmpty() &&
-        com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).isEmpty()
     val ctx = LocalContext.current
     val pref = com.music.spotui.data.preferences.ExtensionNetworkPref
     val mode by pref.mode.collectAsState()
@@ -313,15 +325,6 @@ private fun SourcesPage(navController: NavController, back: () -> Unit) {
                         onClick = { navController.navigate(installedRoute(e.id)) },
                     )
                 }
-            }
-        }
-        immersiveGroup("extensions", footerRes = if (none) R.string.settings_sources_none else null) {
-            row {
-                ImmersiveGroupRow(
-                    stringResource(R.string.extensions_title), detail = stringResource(R.string.extensions_row_detail),
-                    icon = Icons.Rounded.Extension, chevron = true,
-                    onClick = { navController.navigate(Routes.Extensions.route) },
-                )
             }
         }
     }
