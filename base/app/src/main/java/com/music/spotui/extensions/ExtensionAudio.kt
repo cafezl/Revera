@@ -70,6 +70,12 @@ object ExtensionAudio {
         ).let { if (recording != null) it.copy(isrc = recording.isrc) else it }
     }
 
+    /** Enough time for every sequential built-in/extension audio-source group to answer or time out. */
+    private fun pickBudgetMs(): Long {
+        val groups = BuiltinAudioSources.groups(Extensions.sourceLine(app.myspoti.extensions.Action.AUDIO_SOURCE)).size.coerceAtLeast(1)
+        return (Extensions.PICK_AUDIO_MS + 1_000L) * groups
+    }
+
     /** YTM keeps its own identity in the native player, even when a provider matches a Spotify recording. */
     suspend fun playYtm(
         key: String, songs: List<SongsModel>?, context: String, contextUri: String,
@@ -89,8 +95,11 @@ object ExtensionAudio {
             }
             return true
         }
-        val stream = known[key]?.takeIf { it.fresh && Extensions.canUseAudioAnswer(it.stream.providerId) }?.stream
-            ?: withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_000) { Extensions.audio(track(uri(song))) }
+        val cachedStream = known[key]?.takeIf { it.fresh && Extensions.canUseAudioAnswer(it.stream.providerId) }?.stream
+        val stream = cachedStream ?: run {
+            val info = track(uri(song))
+            withTimeoutOrNull(pickBudgetMs()) { Extensions.audio(info, timeoutMs = Extensions.PICK_AUDIO_MS) }
+        }
         if (!isLatest()) return true
         if (stream == null) {
             if (!com.music.spotui.data.preferences.SpotifyAudioSourcePref.on) return false
@@ -380,9 +389,9 @@ object ExtensionAudio {
             val wasStarting = Extensions.starting()
             val info = Extensions.trackInfo(picked.spotifyTrackId, picked.title, picked.singer, picked.album, picked.durationMs.toLong(), picked.coverUri)
             val first = try {
-                cached ?: withTimeoutOrNull(Extensions.PICK_AUDIO_MS + 1_000) {
-                    Extensions.audio(info, timeoutMs = Extensions.AUDIO_MS)
-                        ?: if (wasStarting && Extensions.awaitStarted(START_WAIT_MS)) Extensions.audio(info, timeoutMs = Extensions.AUDIO_MS) else null
+                cached ?: withTimeoutOrNull(pickBudgetMs() + if (wasStarting) START_WAIT_MS else 0L) {
+                    Extensions.audio(info, timeoutMs = Extensions.PICK_AUDIO_MS)
+                        ?: if (wasStarting && Extensions.awaitStarted(START_WAIT_MS)) Extensions.audio(info, timeoutMs = Extensions.PICK_AUDIO_MS) else null
                 }
             } finally { picking.decrementAndGet() } ?: run {
                 AppLog.d("audio: no timely extension answer for ${picked.title}")

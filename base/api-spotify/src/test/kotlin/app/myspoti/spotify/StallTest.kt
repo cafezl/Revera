@@ -73,4 +73,14 @@ class StallTest {
 
     // Chromium pauses a hidden page's media that (re)starts at volume 0.
     @Test fun `a fade never reaches volume 0`() = SpotifyPlayer.FADE_STEPS.forEach { assertEquals(true, it > 0.0) }
+
+    @Test fun `active buffering waits longer than a silent stall`() {
+        assertEquals(true, SpotifyPlayer.isActivelyBuffering(readyState = 2, networkState = 2, paused = false, error = null, keyWaits = 0))
+        assertEquals(true, SpotifyPlayer.isActivelyBuffering(readyState = 1, networkState = 2, paused = false, error = null, keyWaits = -1))
+        assertEquals(false, SpotifyPlayer.isActivelyBuffering(readyState = 4, networkState = 2, paused = false, error = null, keyWaits = 0))
+        assertEquals(false, SpotifyPlayer.isActivelyBuffering(readyState = 2, networkState = 1, paused = false, error = null, keyWaits = 0))
+        assertEquals(false, SpotifyPlayer.isActivelyBuffering(readyState = 2, networkState = 2, paused = true, error = null, keyWaits = 0))
+        assertEquals(false, SpotifyPlayer.isActivelyBuffering(readyState = 2, networkState = 2, paused = false, error = "MEDIA_ERR_NETWORK", keyWaits = 0))
+        assertEquals(false, SpotifyPlayer.isActivelyBuffering(readyState = 2, networkState = 2, paused = false, error = null, keyWaits = 1))
+    }
 }

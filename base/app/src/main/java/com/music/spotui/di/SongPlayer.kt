@@ -930,7 +930,7 @@ object SongPlayer {
     }
 
     private fun applyState(s: PlayerState?) {
-        if (s == null) return
+        if (s == null || YtmWebPlayback.active) return
         stateSeen = true
         if (LocalPlayer.active.value && engineWhileLocal(s)) return
         // The watch's song, played unheard by the listen sync: the page's states are the sync's (on
@@ -1149,7 +1149,7 @@ object SongPlayer {
             refreshCurrentLiked()
             refreshDevice()
             // The engine moved on by itself from a song no extension had: the new one is asked there.
-            if (playing && !adState.value) main.post {
+            if (playing && !adState.value && !MixedPlaylistQueue.active) main.post {
                 if (_nowPlaying.value.uri == uri) backToExtensions(song, leftId, upcomingSongs(song), spotifyFirst = false) { intendPlaying(); playing = true; transport { api.player.resume() } }
             }
         }
@@ -1900,7 +1900,7 @@ object SongPlayer {
         spotifySkip: Boolean, continueCurrent: Boolean = false, start: () -> Unit,
     ): Boolean {
         if (com.music.spotui.data.preferences.ExtensionStartupPref.waitForExtensions ||
-            trackId.isBlank() || !MyspotiRuntime.isStarted || !spotifyPlaysHere() || !Extensions.hasAudioSource() || !OfflineStore.isOnline(Graph.app) ||
+            trackId.isBlank() || !MyspotiRuntime.isStarted || !MyspotiRuntime.spotify.ready.value || MixedPlaylistQueue.active || !spotifyPlaysHere() || !Extensions.hasAudioSource() || !OfflineStore.isOnline(Graph.app) ||
             MyspotiRuntime.host.licenseLimited() || MyspotiRuntime.spotify.player.licencesHeld ||
             (!continueCurrent && (OfflineStore.isDownloaded(trackId) || ExtensionAudio.hasFreshAnswer(trackId)))) return false
         val uri = SPOTIFY_TRACK_PREFIX + trackId
@@ -2008,7 +2008,14 @@ object SongPlayer {
                         spotifyPlayed.remove(trackId)
                         spotifyFallbackId = null; fallbackRest = null
                         intendPaused(); playing = false // Already paused by the handoff.
-                        LocalPlayer.play(answer.tracks, answer.index, shuffle, context, contextUri, position, continues = true)
+                        val video = answer.stream.webVideoId
+                        if (video != null) {
+                            val list = songs?.takeIf { it.isNotEmpty() } ?: listOfNotNull(song)
+                            val picked = list.firstOrNull { it.spotifyTrackId == trackId } ?: song ?: list.first()
+                            YtmWebPlayback.startSource(picked, list, video, contextUri, context, position, shuffle)
+                        } else {
+                            LocalPlayer.play(answer.tracks, answer.index, shuffle, context, contextUri, position, continues = true)
+                        }
                         AppLog.d("audio: Spotify-first handoff after ${SystemClock.elapsedRealtime() - issuedAt} ms")
                     },
                 )
@@ -2424,7 +2431,20 @@ object SongPlayer {
                 val nowId = if (nowLocal) LocalPlayer.current()?.let(::streamedTrackId).orEmpty() else trackIdOf(_nowPlaying.value.uri)
                 if (nowId != trackId || routing) { done(SourceSwitch.NEXT_SONG); return@post }
                 com.music.spotui.extensions.ExtensionAudio.use(trackId, stream)
-                if (nowLocal) { done(if (LocalPlayer.reopen()) SourceSwitch.PLAYING else SourceSwitch.NEXT_SONG); return@post }
+                if (nowLocal) {
+                    val web = stream.webVideoId
+                    if (web != null) {
+                        if (!LocalPlayer.playWhenReady()) {
+                            val list = listOfNotNull(LocalPlayer.current()?.let(::localSong)) + LocalPlayer.upcoming().map { localSong(it.second) }
+                            putPausedOnExtension(trackId, list.ifEmpty { listOf(song) }, done)
+                        } else {
+                            done(if (playWebSource(web)) SourceSwitch.PLAYING else SourceSwitch.NEXT_SONG)
+                        }
+                    } else {
+                        done(if (LocalPlayer.reopen()) SourceSwitch.PLAYING else SourceSwitch.NEXT_SONG)
+                    }
+                    return@post
+                }
                 // Spotify played it: the extension plays it from there, the engine's queue after it, as a resume does.
                 val np = _nowPlaying.value
                 val q = _queue.value
@@ -2623,6 +2643,7 @@ object SongPlayer {
         // Reported: a play right after a relaunch resumed on Spotify, and the source had to be picked again.
         val why = when {
             !np.uri.startsWith(SPOTIFY_TRACK_PREFIX) || id.isBlank() -> "not a song"
+            MixedPlaylistQueue.active -> "mixed queue owns playback"
             routing -> "a song is being asked"
             _activeDevice.value != null && !restoredLocal -> "another device plays"
             id in spotifyPlayed -> "no extension had it this session"
@@ -4642,7 +4663,7 @@ object SongPlayer {
         engineUriBeforeLocal = lastPageUri
         engineRepaused = false
         // The listen sync's page goes on to the new song itself (or is paused by it if that one is not synced).
-        if (playing && !AccountSync.holdsSpotify) command { api.player.pause() }
+        if ((playing || api.player.state.value?.isPaused == false) && !AccountSync.holdsSpotify) command { api.player.pause() }
         playing = false
         // The local player keeps the output open itself; the engine's states, which
         // would close the silent stream, are ignored while it plays.

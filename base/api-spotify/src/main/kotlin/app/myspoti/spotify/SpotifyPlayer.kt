@@ -1031,7 +1031,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             // An unknown readyState (-1, an older page) is not taken for waiting.
             val waiting = media != null && (media.paused || media.readyState in 0 until HAVE_FUTURE_DATA)
             _stalled.value = stillSince != 0L && (waiting || now - stillSince >= WATCH_TICK_MS)
-            val silent = silentSince != 0L && now - silentSince >= SILENT_MS
+            val silentThreshold = if (media != null && isActivelyBuffering(media.readyState, media.networkState, media.paused, media.error, media.keyWaits)) BUFFERING_STALL_MS else SILENT_MS
+            val silent = silentSince != 0L && now - silentSince >= silentThreshold
             val reason = s?.let { stallOf(it, now, pausedByUser) } ?: (if (silent) SILENT else null)
             if (repairsHeld()) { key = null; attempts = 0; notStalled(); continue }
             // A song heard again: a reload for a stale token may be tried again from the first gap.
@@ -2723,6 +2724,12 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         const val SILENT = "silent"
         /** HTMLMediaElement.HAVE_FUTURE_DATA: below it, the element cannot play on. */
         const val HAVE_FUTURE_DATA = 3
+        /** HTMLMediaElement.NETWORK_LOADING: the element is actively downloading media data. */
+        const val NETWORK_LOADING = 2
+
+        /** True when the media element is actively loading chunks over a slow network rather than stalled silently. */
+        internal fun isActivelyBuffering(readyState: Int, networkState: Int, paused: Boolean, error: String?, keyWaits: Int): Boolean =
+            !paused && error == null && keyWaits <= 0 && readyState in 0 until HAVE_FUTURE_DATA && networkState == NETWORK_LOADING
         /** The next song is preloaded once the current one has played that long. */
         const val PRELOAD_AFTER_MS = 2_000L
         /** Licence answers of each page logged with what they were for (see [onLicence]). */

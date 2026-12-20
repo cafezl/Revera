@@ -339,7 +339,7 @@ object MixedPlaylistQueue {
     ) {
         val p = plan ?: return
         if (SongPlayer.repeatMode.value in 2..3) return
-        if (dispatching || LocalPlayer.active.value) return
+        if (dispatching || LocalPlayer.active.value || YtmWebPlayback.active) return
         val cur = p.current() ?: return
         if (p.isLocal(cur)) return
 

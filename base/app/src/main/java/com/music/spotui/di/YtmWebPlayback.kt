@@ -413,7 +413,7 @@ object YtmWebPlayback {
             radioEnabled() && !com.music.spotui.data.DataSaver.active) {
             continueWithRadio(); return
         }
-        if (!readyForState && job?.isActive != true) picked?.let { start(uri(it), list, context, name, position, queueIndex = index, source = sourceMode) }
+        if (!readyForState && job?.isActive != true) picked?.let { start(uri(it), list, context, name, position, queueIndex = index, source = sourceMode, askExtensions = false) }
         else setPaused(false)
     }
     private fun setPaused(paused: Boolean) {

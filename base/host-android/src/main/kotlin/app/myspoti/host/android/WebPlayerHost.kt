@@ -464,7 +464,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                     main.removeCallbacks(loginProbe)
                     main.postDelayed(loginProbe, LoginLoad.FIRST_PROBE_MS)
                 }
-                if (url.startsWith(PLAYER_URL)) {
+                if (url.startsWith(PLAYER_URL) && !mainFrameFailed) {
                     // Again, same secret: the page start's call may have run before the new document existed.
                     armChannels(view, renew = false)
                     onPageLoaded?.invoke()
@@ -643,7 +643,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     private val drmWatch: Runnable = Runnable {
-        if (drmAsked || !loadAsked || !_url.value.startsWith(PLAYER_URL) || isLoginPage(_url.value)) return@Runnable
+        if (drmAsked || mainFrameFailed || !loadAsked || !_url.value.startsWith(PLAYER_URL) || isLoginPage(_url.value)) return@Runnable
         if (!newViewAllowed()) { AppLog.d("player never started on this page (no DRM request); new WebViews used up for now"); return@Runnable }
         AppLog.d("player never started on this page (no DRM request ${DRM_WATCH_MS / 1000} s after load): new WebView")
         rebuild()
@@ -1092,8 +1092,8 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         private const val ROOT_KEY = "player_root"
         private const val SIGNED_IN_KEY = "signed_in_since"
         private const val PLAYER_HOST = "open.spotify.com"
-        private const val PAGE_LOAD_TIMEOUT_MS = 25_000L
-        private const val DRM_WATCH_MS = 10_000L
+        private const val PAGE_LOAD_TIMEOUT_MS = 35_000L
+        private const val DRM_WATCH_MS = 25_000L
         private const val DRM_REBUILDS_MAX = 2
         private const val DRM_REBUILD_WINDOW_MS = 600_000L
         private const val LICENSE_PATH = "/widevine-license/v1/audio/license"

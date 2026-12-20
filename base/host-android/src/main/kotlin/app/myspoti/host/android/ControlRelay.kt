@@ -518,8 +518,8 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
          */
         private val http: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(10, TimeUnit.SECONDS)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
                 .pingInterval(15, TimeUnit.SECONDS)
                 .addInterceptor(DECODING)
                 .eventListener(RelayEvents)
