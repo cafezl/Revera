@@ -2,9 +2,16 @@
 
 - What changed and why:
 
-## Verification
+## Verification (required for code changes)
 
-- Commands run and results:
+<!--
+Do not submit unbuilt or unverified PRs. List the exact build/test commands you
+ran (for example `./gradlew assembleDebug` and module unit tests) and their
+results. Unverified or failing PRs will be closed.
+-->
+
+- Build command & result:
+- Test command & result:
 
 <!--
 AI AGENTS ONLY (human contributors can ignore this section completely):
