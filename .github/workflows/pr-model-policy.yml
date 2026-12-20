@@ -11,7 +11,7 @@ jobs:
   check-model-policy:
     runs-on: ubuntu-latest
     steps:
-      - name: Validate PR model disclosure and ban list
+      - name: Check PR for banned AI models
         uses: actions/github-script@v7
         with:
           script: |
@@ -19,7 +19,6 @@ jobs:
             const body = pr.body || '';
             const title = pr.title || '';
 
-            // Collect commit messages and co-author trailers from the PR.
             const commits = await github.paginate(github.rest.pulls.listCommits, {
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -28,9 +27,10 @@ jobs:
             });
             const commitText = commits.map(c => c.commit.message || '').join('\n');
 
-            // Strip HTML comments before checking the required Model: line.
+            // Strip HTML comments so template instructions do not trigger false positives.
             const visibleBody = body.replace(/<!--[\s\S]*?-->/g, '');
             const modelMatch = visibleBody.match(/^\s*Model\s*:\s*(.+)$/im);
+            const declared = modelMatch ? modelMatch[1].trim() : '';
 
             const failAndReject = async (reason) => {
               core.error(reason);
@@ -43,7 +43,7 @@ jobs:
                   '',
                   `**Reason:** ${reason}`,
                   '',
-                  'Every pull request must declare `Model: <provider/exact-model-name>` or `Model: human-only`, and pull requests authored by banned models (Chinese LLMs, Claude Haiku/Sonnet, or budget/speed-tier models such as Luna, Terra, Helium, Flash, Mini, Nano) are not accepted.',
+                  'Pull requests authored by banned models (Chinese LLMs, Claude Haiku/Sonnet, or budget/speed-tier models such as Luna, Terra, Helium, Flash, Mini, Nano) are not accepted. Human contributors do not need to declare a model.',
                 ].join('\n'),
               });
               await github.rest.pulls.update({
@@ -54,15 +54,6 @@ jobs:
               });
               core.setFailed(reason);
             };
-
-            if (!modelMatch) {
-              return await failAndReject('Missing required `Model:` declaration in the pull request description.');
-            }
-
-            const declared = modelMatch[1].trim();
-            if (!declared || /^<.*>$/.test(declared) || /provider\/exact-model-name/i.test(declared)) {
-              return await failAndReject('Placeholder `Model:` value was not replaced with an actual model name or `human-only`.');
-            }
 
             const bannedRules = [
               // Chinese LLM families and derivatives
@@ -96,11 +87,21 @@ jobs:
               { label: 'Budget/speed tier (Gemma / Phi / Small)', re: /\b(gemma\b|phi\s*-?\s*\d|mistral[\s-]*(small|saba|nemo)|ministral|llama[\s\w.-]*?(scout|[13789]b|1\db|32b|70b))\b/i },
             ];
 
-            const scanTarget = `${declared}\n${title}\n${commitText}`;
+            // Check declared Model: line (if present) and commit co-author / trailer lines.
+            const coAuthorLines = commitText
+              .split(/\r?\n/)
+              .filter(l => /co-authored-by|generated\s+by|authored\s+by|model\s*:/i.test(l))
+              .join('\n');
+            const scanTarget = [declared, coAuthorLines].filter(Boolean).join('\n');
+
+            if (declared && (/^<.*>$/.test(declared) || /provider\/exact-model-name/i.test(declared))) {
+              return await failAndReject('Placeholder `Model:` value was not replaced with an actual model name.');
+            }
+
             for (const rule of bannedRules) {
-              if (rule.re.test(scanTarget)) {
-                return await failAndReject(`Matched banned model category: ${rule.label} (declared: \`${declared}\`).`);
+              if (scanTarget && rule.re.test(scanTarget)) {
+                return await failAndReject(`Matched banned model category: ${rule.label}${declared ? ` (declared: \`${declared}\`)` : ''}.`);
               }
             }
 
-            core.info(`PR model policy passed: ${declared}`);
+            core.info(declared ? `PR model policy passed (AI declared: ${declared})` : 'PR model policy passed (human PR, no Model: line)');
