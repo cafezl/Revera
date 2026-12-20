@@ -1,0 +1,106 @@
+name: PR Model Policy Gate
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: write
+
+jobs:
+  check-model-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate PR model disclosure and ban list
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const body = pr.body || '';
+            const title = pr.title || '';
+
+            // Collect commit messages and co-author trailers from the PR.
+            const commits = await github.paginate(github.rest.pulls.listCommits, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: pr.number,
+              per_page: 100,
+            });
+            const commitText = commits.map(c => c.commit.message || '').join('\n');
+
+            // Strip HTML comments before checking the required Model: line.
+            const visibleBody = body.replace(/<!--[\s\S]*?-->/g, '');
+            const modelMatch = visibleBody.match(/^\s*Model\s*:\s*(.+)$/im);
+
+            const failAndReject = async (reason) => {
+              core.error(reason);
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                body: [
+                  'This pull request violates the repository AI model policy (`CONTRIBUTING.md`).',
+                  '',
+                  `**Reason:** ${reason}`,
+                  '',
+                  'Every pull request must declare `Model: <provider/exact-model-name>` or `Model: human-only`, and pull requests authored by banned models (Chinese LLMs, Claude Haiku/Sonnet, or budget/speed-tier models such as Luna, Terra, Helium, Flash, Mini, Nano) are not accepted.',
+                ].join('\n'),
+              });
+              await github.rest.pulls.update({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                pull_number: pr.number,
+                state: 'closed',
+              });
+              core.setFailed(reason);
+            };
+
+            if (!modelMatch) {
+              return await failAndReject('Missing required `Model:` declaration in the pull request description.');
+            }
+
+            const declared = modelMatch[1].trim();
+            if (!declared || /^<.*>$/.test(declared) || /provider\/exact-model-name/i.test(declared)) {
+              return await failAndReject('Placeholder `Model:` value was not replaced with an actual model name or `human-only`.');
+            }
+
+            const bannedRules = [
+              // Chinese LLM families and derivatives
+              { label: 'Chinese LLM (DeepSeek)', re: /\bdeep\s*-?\s*seek\b/i },
+              { label: 'Chinese LLM (Qwen / QwQ)', re: /\b(qwen\w*|qwq\w*)\b/i },
+              { label: 'Chinese LLM (Kimi / Moonshot)', re: /\b(kimi\b|moonshot\s*ai)/i },
+              { label: 'Chinese LLM (GLM / Zhipu / CodeGeeX)', re: /\b(chat\s*glm|glm\s*-?\s*\d|zhipu|z\.ai|codegeex)\b/i },
+              { label: 'Chinese LLM (MiniMax)', re: /\b(minimax|abab\d)/i },
+              { label: 'Chinese LLM (Doubao / ByteDance Seed)', re: /\b(doubao|seed\s*-?\s*(oss|2\.\d|1\.\d)|bytedance\s+seed)\b/i },
+              { label: 'Chinese LLM (Xiaomi MiMo)', re: /\bmimo\s*-?\s*v?\d/i },
+              { label: 'Chinese LLM (StepFun)', re: /\b(stepfun|step\s*-?\s*[1-9](\.\d)?)\b/i },
+              { label: 'Chinese LLM (ERNIE / Baidu)', re: /\b(ernie\s*-?\s*\d|wenxin)\b/i },
+              { label: 'Chinese LLM (Hunyuan / Tencent)', re: /\bhunyuan\b/i },
+              { label: 'Chinese LLM (01.AI Yi)', re: /\b(01\.ai|yi\s*-?\s*(1\.5|lightning|large|coder|34b|9b|6b))\b/i },
+              { label: 'Chinese LLM (Baichuan)', re: /\bbaichuan\b/i },
+              { label: 'Chinese LLM (InternLM)', re: /\binternlm\b/i },
+              { label: 'Chinese LLM (Skywork)', re: /\bskywork\b/i },
+              { label: 'Chinese LLM (SparkDesk / iFlytek)', re: /\b(sparkdesk|iflytek)\b/i },
+              { label: 'Chinese LLM (SenseNova)', re: /\bsensenova\b/i },
+              { label: 'Chinese LLM (LongCat / Meituan)', re: /\blongcat\b/i },
+
+              // Anthropic Claude Haiku and Sonnet only (Opus / Fable / Mythos allowed)
+              { label: 'Anthropic Claude (Haiku / Sonnet)', re: /\b(sonnet|haiku)\b/i },
+
+              // Budget, speed, mini, nano, lite, and mid-tier models
+              { label: 'Budget/speed tier (Luna)', re: /\b(gpt[\s-]*\d*(\.\d)?[\s-]*)?luna\b/i },
+              { label: 'Budget/speed tier (Terra)', re: /\b(gpt[\s-]*\d*(\.\d)?[\s-]*)?terra\b/i },
+              { label: 'Budget/speed tier (Helium)', re: /\b(gemini[\s-]*\d*(\.\d)?[\s-]*)?helium\b/i },
+              { label: 'Budget/speed tier (Flash / Flash-Lite)', re: /\bflash(\s*-?\s*lite)?\b/i },
+              { label: 'Budget/speed tier (Mini / Nano / Lite / Fast)', re: /\b(gpt[\s\w.-]*?(mini|nano|lite|fast)|o[134][\s-]*mini|grok[\s\w.-]*?(mini|fast)|gemini[\s\w.-]*?(nano|lite)|nova[\s-]*(micro|lite)|command[\s-]*r7b)\b/i },
+              { label: 'Budget/speed tier (Gemma / Phi / Small)', re: /\b(gemma\b|phi\s*-?\s*\d|mistral[\s-]*(small|saba|nemo)|ministral|llama[\s\w.-]*?(scout|[13789]b|1\db|32b|70b))\b/i },
+            ];
+
+            const scanTarget = `${declared}\n${title}\n${commitText}`;
+            for (const rule of bannedRules) {
+              if (rule.re.test(scanTarget)) {
+                return await failAndReject(`Matched banned model category: ${rule.label} (declared: \`${declared}\`).`);
+              }
+            }
+
+            core.info(`PR model policy passed: ${declared}`);
