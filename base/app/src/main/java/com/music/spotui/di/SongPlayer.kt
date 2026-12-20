@@ -1416,7 +1416,7 @@ object SongPlayer {
     /** Runs an API call off the caller, logging failures instead of crashing the UI. */
     private fun command(onFailure: (Throwable) -> Unit = {}, block: suspend () -> Unit) {
         scope.launch {
-            runCatching { block() }.onFailure { Log.w(TAG, "command failed: ${it.message}"); onFailure(it) }
+            runCatching { block() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; Log.w(TAG, "command failed: ${it.message}"); onFailure(it) }
         }
     }
 
@@ -1498,11 +1498,11 @@ object SongPlayer {
                         answered = true
                         tell(true)
                     } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-                        Log.w(TAG, "transport timed out after ${TRANSPORT_TIMEOUT_MS} ms")
+                        Log.w(TAG, "transport #$gen timed out after ${TRANSPORT_TIMEOUT_MS} ms; reconciling observed state")
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.w(TAG, "transport failed: ${e.message}")
+                        Log.w(TAG, "transport #$gen failed: ${e.message}")
                     }
                     if (checkLater && gen == transportGen.get() && api.ready.value) takeBackPlayback()
                 }
@@ -1850,15 +1850,17 @@ object SongPlayer {
         val isLatest = { routeAsk.get() == ask && com.music.spotui.data.preferences.AccountProviderPref.id == accountAtRequest }
         spotifyFallbackId = null; fallbackRest = null
         cancelBurst()
+        // The old web player can publish its pause synchronously and keep sending state
+        // while the new recording is resolved. Reserve the screen before pausing it.
+        routingState.value = trackId; routingUntil = SystemClock.elapsedRealtime() + ROUTE_HOLD_MS
+        routingContext = contextName
+        routingContextUri = contextUri
+        routingSongs = songs
         if (YtmWebPlayback.active) YtmWebPlayback.pause()
         else if (LocalPlayer.active.value) LocalPlayer.pause()
         else if (playing) { intendPaused(); transport(pullBack = false) { api.player.pause() } }
         playing = false; bufferingState.value = true
         positionMs = 0; positionAt = SystemClock.elapsedRealtime()
-        routingState.value = trackId; routingUntil = SystemClock.elapsedRealtime() + ROUTE_HOLD_MS
-        routingContext = contextName
-        routingContextUri = contextUri
-        routingSongs = songs
         song?.let(::showRouted)
         scope.launch {
             val played = try { play(isLatest) { s -> main.post { if (isLatest()) showRouted(s) } } }
@@ -2628,7 +2630,7 @@ object SongPlayer {
 
     internal fun onYtmPlayback(song: SongsModel, context: String, name: String, state: app.myspoti.web.PageState?,
         isPlaying: Boolean, loading: Boolean, previous: SongsModel?, next: SongsModel?, upcoming: List<SongsModel>) {
-        if (!YtmWebPlayback.active) return
+        if (!YtmWebPlayback.active || routingState.value != null) return
         val shown = song.copy(coverUri = app.myspoti.host.android.Covers.large(song.coverUri))
         val uri = if (song.spotifyTrackId.isNotBlank()) SPOTIFY_TRACK_PREFIX + song.spotifyTrackId else song.url.removePrefix("catalog:")
         currentTrackId = song.spotifyTrackId
@@ -2683,7 +2685,7 @@ object SongPlayer {
     }
 
     internal fun onYtmQueueChanged() {
-        if (!YtmWebPlayback.active) return
+        if (!YtmWebPlayback.active || routingState.value != null) return
         MixedPlaylistQueue.toEngineQueue()?.let { _queue.value = it; return }
         val rows = YtmWebPlayback.queueItems()
         _queue.value = _queue.value.copy(queued = rows.first, nextUp = rows.second,
@@ -2700,7 +2702,7 @@ object SongPlayer {
     private fun showRouted(song: SongsModel) {
         val uri = song.url.removePrefix("catalog:").takeIf { it.startsWith("ytmusic:track:") }
             ?: (SPOTIFY_TRACK_PREFIX + song.spotifyTrackId)
-        currentTrackId = if (uri.startsWith("ytmusic:")) uri.substringAfterLast(':') else song.spotifyTrackId
+        currentTrackId = if (uri.startsWith("ytmusic:")) "" else song.spotifyTrackId
         durationMs = song.durationMs.toLong()
         val changed = _nowPlaying.value.uri != uri
         if (changed) _nowPlaying.value = NowPlaying(uri = uri, contextName = routingContext)
@@ -3616,7 +3618,7 @@ object SongPlayer {
 
     /** [uris] in one request; two callers asking the same list share that one request. */
     private suspend fun savedFlags(uris: List<String>): List<Boolean>? {
-        val key = uris.sorted().joinToString("\n")
+        val key = uris.joinToString("\n")
         val flight = savedFlightLock.withLock {
             savedFlights[key] ?: scope.async {
                 try {
@@ -3763,14 +3765,10 @@ object SongPlayer {
     private fun refreshDevice() {
         deviceRefreshJob?.cancel()
         deviceRefreshJob = scope.launch {
-            // Defer Connect device polling past the initial audio start window to avoid main-thread contention.
             kotlinx.coroutines.delay(450)
-            try {
-                api.devices.refresh()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-            }
+            try { api.devices.refresh() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { return@launch }
             val active = api.devices.devices.value.firstOrNull { it.active }
             _activeDevice.value = active?.takeIf { !it.local }?.let { ConnectDevice(it.id, it.name, it.type, false, true) }
             MyspotiRuntime.spotify.player.remoteControl = _activeDevice.value != null
@@ -4530,7 +4528,7 @@ object SongPlayer {
 
     fun getCurrentPosition(): Long {
         if (LocalPlayer.active.value && !routing) return LocalPlayer.position()
-        val base = positionMs
+        val base = positionMs.coerceAtLeast(0L).let { if (durationMs > 0L) it.coerceAtMost(durationMs) else it }
         if (!playing || isBuffering) return base
         val rate = if (isEpisode) _speed.value.coerceIn(0.5, 3.5) else 1.0
         val now = base + ((SystemClock.elapsedRealtime() - positionAt) * rate).toLong()
@@ -4754,7 +4752,13 @@ object SongPlayer {
     }
 
     /** The song a real crossfade fades out, as the screens showed it when the fade began. */
-    data class FadingSong(val title: String, val artist: String, val coverUri: String, val durationMs: Long)
+    data class FadingSong(
+        val title: String,
+        val artist: String,
+        val coverUri: String,
+        val durationMs: Long,
+        val track: com.music.spotui.data.local.LocalTrack? = null,
+    )
 
     private val fadingOutState = mutableStateOf<FadingSong?>(null)
     /**
@@ -4764,10 +4768,10 @@ object SongPlayer {
     val fadingOut: State<FadingSong?> get() = fadingOutState
 
     /** [LocalPlayer]'s fade starts (just after its switch to the next song) or ends. */
-    fun onLocalFade(on: Boolean) {
+    fun onLocalFade(on: Boolean, track: com.music.spotui.data.local.LocalTrack? = null) {
         // The new song's state is posted: what the screens hold is still the song going out.
         fadingOutState.value = if (!on) null else boundState?.let {
-            FadingSong(it.title.value, it.singer.value, it.coverUri.value, durationMs)
+            FadingSong(it.title.value, it.singer.value, it.coverUri.value, durationMs, track)
         }
     }
     fun release() {}

@@ -76,14 +76,6 @@ object LyricsApi {
     )
     private val inFlight = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<Lyrics?>>()
     private val health = LyricsHealth()
-    // Share the API connection pool (also cleared on network changes). TLS setup over
-    // a VPN can take longer than the old five-second URLConnection read timeout.
-    private val http by lazy {
-        app.myspoti.host.android.MyspotiRuntime.apiHttp.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
-    }
     // Set while one provider is asked by hand ([fetchFrom]): it is asked even when set aside.
     private val bypass = ThreadLocal<Boolean>()
     private val scope =

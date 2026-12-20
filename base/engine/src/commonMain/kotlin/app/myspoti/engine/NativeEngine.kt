@@ -462,7 +462,11 @@ class NativeEngine(
      * loaded again at the seek's position, a loop of "the page moved on by itself").
      */
     suspend fun seekTo(positionMs: Long) {
-        lock.withLock {}
+        val duration = lock.withLock { current?.durationMs }
+        if (positionMs < 0L || (duration != null && duration > 0L && positionMs > duration)) {
+            emit(EngineEvent.Failure("invalid seek position $positionMs ms; ignored"))
+            return
+        }
         command("seek_to", buildJsonObject { put("value", positionMs.toDouble()) })
     }
 
@@ -652,10 +656,14 @@ class NativeEngine(
             lastSkippedFromTrack = null
             machine = sm
             stateIndex = index
-            val initial = (state.initialPlaybackPosition ?: 0L).let { pos ->
-                if (track.metadata.duration > 0L && pos >= track.metadata.duration) 0L else pos
-            }
-            load(state, track, seekTo ?: initial, paused, "remote", cur?.lastPosition, outgoing, acknowledgeAtMs = env.nowMs())
+            val duration = track.metadata.duration
+            val previous = cur?.takeIf { it.track.metadata.uri == track.metadata.uri }?.lastPosition
+            val initial = state.initialPlaybackPosition ?: 0L
+            val requested = seekTo ?: initial
+            // A corrupt server resume offset must not seek to EOF and skip the song.
+            val start = safeLoadPosition(requested, duration, previous)
+            if (start != requested) emit(EngineEvent.Failure("invalid load position $requested ms for $duration ms; using $start ms"))
+            load(state, track, start, paused, "remote", cur?.lastPosition, outgoing, acknowledgeAtMs = env.nowMs())
             return
         }
         ackCommand()
@@ -663,9 +671,11 @@ class NativeEngine(
         stateIndex = index
         var acted = false
         if (seekTo != null) {
-            cur.pending = Playback.Pending.Seek(cur.lastPosition)
-            player.seekTo(seekTo)
-            acted = true
+            if (seekTo >= 0L && (cur.durationMs <= 0L || seekTo <= cur.durationMs)) {
+                cur.pending = Playback.Pending.Seek(cur.lastPosition)
+                player.seekTo(seekTo)
+                acted = true
+            } else emit(EngineEvent.Failure("invalid seek position $seekTo ms for ${cur.durationMs} ms; ignored"))
         }
         if (paused != cur.wantPaused) {
             cur.wantPaused = paused

@@ -858,7 +858,7 @@ class PlaybackService : MediaBrowserServiceCompat() {
             PlaybackStateCompat.ACTION_SET_SHUFFLE_MODE or PlaybackStateCompat.ACTION_SET_REPEAT_MODE
         /** Added while an episode plays: the notification's 15 s buttons and the keys of the same name. */
         private val SKIP_ACTIONS = PlaybackStateCompat.ACTION_FAST_FORWARD or PlaybackStateCompat.ACTION_REWIND
-        private val http = OkHttpClient()
+        private val http: OkHttpClient by lazy { MyspotiRuntime.apiHttp.newBuilder().build() }
         /** The largest side kept for artwork: what Android's media controls expect (640 is Spotify's biggest cover). */
         private const val COVER_MAX_PX = 640
         /** About four 640 px covers. */
@@ -895,7 +895,14 @@ class PlaybackService : MediaBrowserServiceCompat() {
         }
 
         /** The position the notification was last given. */
-        internal fun statusPosition(): Long = current?.positionMs ?: 0L
+        internal fun statusTrack(): String? = current?.id
+        internal fun statusPosition(): Long {
+            val c = current ?: return 0L
+            val p = published?.takeIf { it.id == c.id && it.sameAs(c) } ?: return c.positionMs
+            val elapsed = (android.os.SystemClock.elapsedRealtime() - publishedAt).coerceAtLeast(0L)
+            val estimate = p.positionMs + if (p.playing && !p.buffering) (elapsed * p.speed).toLong() else 0L
+            return if (p.durationMs > 0) estimate.coerceIn(0L, p.durationMs) else estimate.coerceAtLeast(0L)
+        }
 
         private const val PAUSE_GRACE_MS = 60_000L
         /** The state last published to the session (see [update]), and when (elapsed realtime). */
