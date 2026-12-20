@@ -337,7 +337,10 @@ internal fun TvHero(items: List<TvHeroItem>, modifier: Modifier = Modifier, onOp
             }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onOpen(index) },
     ) {
-        Crossfade(index.coerceIn(0, items.lastIndex), animationSpec = tween(1000), label = "hero") { i -> TvHeroSlide(items[i]) }
+        // Keep the outgoing slide's item even if a refresh shortens the list.
+        Crossfade(items[index.coerceIn(0, items.lastIndex)], animationSpec = tween(1000), label = "hero") { item ->
+            TvHeroSlide(item)
+        }
         if (items.size > 1) {
             Row(
                 Modifier.align(Alignment.BottomEnd).padding(24.dp).clip(RoundedCornerShape(4.dp)).background(Color.White.copy(alpha = 0.1f)).padding(8.dp),

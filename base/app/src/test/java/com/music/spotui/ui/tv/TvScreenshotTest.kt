@@ -10,10 +10,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
@@ -40,6 +43,7 @@ import com.music.spotui.ui.immersive.player.ImmersivePlayerActions
 import com.music.spotui.ui.immersive.player.ImmersivePlayerState
 import com.music.spotui.ui.immersive.player.ImmersiveRepeat
 import com.music.spotui.ui.look.MeshPalette
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -97,6 +101,28 @@ class TvScreenshotTest {
     @Test fun home() = shoot("home") { homeContent() }
 
     @Test fun homeFocused() = shoot("home-focused", { focus("Daily Mix 2") }) { homeContent() }
+
+    @Test fun featuredShelfShrinksWhileTheLastItemIsFocused() {
+        val first = TvHeroItem("First", "", "", "")
+        val items = mutableStateOf(listOf(first, first.copy(title = "Second")))
+        var opened = -1
+        rule.mainClock.autoAdvance = false
+        rule.setContent { RemoteMode { TvHero(items.value) { opened = it } } }
+        rule.mainClock.advanceTimeBy(300)
+        focus("First")
+        rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionRight) }
+        rule.mainClock.advanceTimeBy(1_200)
+        rule.onNode(hasText("Second")).assertIsDisplayed()
+
+        rule.runOnIdle {
+            items.value = listOf(first.copy(title = "New"))
+            Snapshot.sendApplyNotifications()
+        }
+        rule.mainClock.advanceTimeBy(1_200)
+        rule.onNode(hasText("New")).assertIsDisplayed()
+        rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionCenter) }
+        rule.runOnIdle { assertEquals(0, opened) }
+    }
 
     @Test fun tabsFocused() = shoot("tabs-focused", { focus("Library") }) { homeContent() }
 
