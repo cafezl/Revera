@@ -68,4 +68,19 @@ class YtmLibrarySyncTest {
             .append("ytmusic:playlist:PLtest", "ytmusic:track:vidAAAAAAA0")
         assertEquals("DEDUPE_OPTION_SKIP", sent!!["actions"]!!.jsonArray.single().jsonObject["dedupeOption"]!!.jsonPrimitive.content)
     }
+
+    @Test fun `appendBatch sends all tracks in order in one request`() = runTest {
+        var sent: JsonObject? = null
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            sent = Json.parseToJsonElement(okio.Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()).jsonObject
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("{\"status\":\"STATUS_SUCCEEDED\"}".toResponseBody()).build()
+        }.build()
+        YtmLibrarySync(InnerTube(http, cookies = { "SAPISID=test" }))
+            .appendBatch("ytmusic:playlist:PLtest", listOf("ytmusic:track:vidAAAAAAA0", "ytmusic:track:vidAAAAAAA1", "ytmusic:track:vidAAAAAAA0"))
+        val actions = sent!!["actions"]!!.jsonArray
+        assertEquals(3, actions.size)
+        assertEquals(listOf("vidAAAAAAA0", "vidAAAAAAA1", "vidAAAAAAA0"), actions.map { it.jsonObject["addedVideoId"]!!.jsonPrimitive.content })
+        assertTrue(actions.all { it.jsonObject["dedupeOption"]!!.jsonPrimitive.content == "DEDUPE_OPTION_SKIP" })
+    }
 }

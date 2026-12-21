@@ -64,8 +64,8 @@ object LibrarySyncRuntime {
         _active.value = true
         try {
             withTimeoutOrNull(if (manual) 30 * 60_000L else 8 * 60_000L) {
-                LibrarySyncEngine(database, ::provider, permitted = ::allowed).run(
-                    maxWrites = if (manual) LibrarySyncEngine.DAILY_WRITES else 35,
+                LibrarySyncEngine(database, ::provider, permitted = ::allowed, resolveConcurrency = 3).run(
+                    maxWrites = if (manual) LibrarySyncEngine.DAILY_WRITES else 60,
                     maxSteps = if (manual) 1_000 else 100)
             }
         } finally { _active.value = false; running = null; lock.unlock() }

@@ -4,8 +4,13 @@ package com.music.spotui.data.librarysync
 import androidx.room.withTransaction
 import app.myspoti.catalog.Match
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -16,10 +21,13 @@ class LibrarySyncEngine(
     private val now: () -> Long = System::currentTimeMillis,
     private val wait: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
     private val permitted: suspend (SyncJob) -> Boolean = { true },
+    private val resolveConcurrency: Int = 1,
 ) {
     private val dao = db.sync()
     private val json = Json
     private var writes = 0
+    private var lastSourceCheckAt = Long.MIN_VALUE
+    private var lastTargetCheckAt = Long.MIN_VALUE
     private val checkedSnapshots = mutableSetOf<String>()
     private lateinit var source: SyncProvider
     private lateinit var target: SyncProvider
@@ -36,8 +44,10 @@ class LibrarySyncEngine(
         source = provider(job.source)
         target = provider(job.target)
         writes = 0
+        lastSourceCheckAt = Long.MIN_VALUE
+        lastTargetCheckAt = Long.MIN_VALUE
         try {
-            checkAccounts(job, requireSource = !job.snapshotDone)
+            checkAccounts(job, requireSource = !job.snapshotDone, force = true)
             repeat(maxSteps) {
                 currentCoroutineContext().ensureActive()
                 job = dao.job() ?: return
@@ -48,7 +58,7 @@ class LibrarySyncEngine(
                     job = dao.job()!!
                     if (!job.fast) return@repeat
                 }
-                val window = dao.pendingTracks(40)
+                val window = dao.pendingTracks(RESOLVE_WINDOW)
                 if (window.isNotEmpty()) resolve(window)
                 applyLikes(maxWrites)
                 applyPlaylists(maxWrites)
@@ -78,8 +88,16 @@ class LibrarySyncEngine(
         }
     }
 
-    private suspend fun checkAccounts(job: SyncJob, requireSource: Boolean = false) {
-        if ((requireSource && source.accountId() != job.sourceAccount) || target.accountId() != job.targetAccount) throw AccountChanged()
+    private suspend fun checkAccounts(job: SyncJob, requireSource: Boolean = false, force: Boolean = false) {
+        val t = now()
+        if (requireSource && (force || lastSourceCheckAt == Long.MIN_VALUE || t - lastSourceCheckAt >= ACCOUNT_CHECK_TTL_MS)) {
+            if (source.accountId() != job.sourceAccount) throw AccountChanged()
+            lastSourceCheckAt = t
+        }
+        if (force || lastTargetCheckAt == Long.MIN_VALUE || t - lastTargetCheckAt >= ACCOUNT_CHECK_TTL_MS) {
+            if (target.accountId() != job.targetAccount) throw AccountChanged()
+            lastTargetCheckAt = t
+        }
     }
 
     private suspend fun snapshot(job: SyncJob) {
@@ -96,7 +114,7 @@ class LibrarySyncEngine(
             if (previousHead != null && fingerprint(first) != previousHead) {
                 restartSnapshot(job, playlist); return
             }
-            wait(1_200)
+            wait(READ_DELAY_MS)
         }
         val page = try { source.page(playlist?.sourceId, cursor) }
         catch (e: app.myspoti.ytmusic.YtmHttpFailure) {
@@ -106,7 +124,7 @@ class LibrarySyncEngine(
         check(page.next == null || page.next != cursor) { "Repeated source page" }
         val head = if (cursor == null) fingerprint(page) else previousHead
         if (cursor != null && page.next == null && head != null) {
-            wait(1_200)
+            wait(READ_DELAY_MS)
             if (fingerprint(source.page(playlist?.sourceId, null)) != head) { restartSnapshot(job, playlist); return }
         }
         // Rechecking also prevents a read from another account being merged into this snapshot.
@@ -148,7 +166,7 @@ class LibrarySyncEngine(
                 dao.save(job.copy(message = "SNAPSHOT"))
             }
         }
-        wait(1_200)
+        wait(READ_DELAY_MS)
     }
 
     private fun fingerprint(page: SyncSlice): String = java.security.MessageDigest.getInstance("SHA-256")
@@ -164,27 +182,33 @@ class LibrarySyncEngine(
 
     private suspend fun resolve(window: List<SourceTrack>) {
         dao.job()?.let { dao.save(it.copy(message = "RESOLVE")) }
-        for ((key, tracks) in window.groupBy { it.albumId ?: "${it.artist}|${it.albumTitle.orEmpty()}" }) {
+        val groups = window.groupBy { it.albumId ?: "${it.artist}|${it.albumTitle.orEmpty()}" }.entries.toList()
+        suspend fun resolveGroup(key: String, tracks: List<SourceTrack>) {
             val cached = dao.albumByKey(key)
             val candidates: List<SyncCandidate> = if (cached != null) json.decodeFromString(cached.candidatesJson) else {
                 val first = tracks.first()
                 val found = mutableListOf<SyncCandidate>()
                 if (!first.albumTitle.isNullOrBlank()) {
-                    wait(1_200)
+                    wait(READ_DELAY_MS)
                     val releases = target.searchAlbums("${first.albumTitle} ${first.artist}")
                         .filter { Match.title(it.name) == Match.title(first.albumTitle) && Match.artistFit(first.artist, it.artists.map { a -> a.name }) >= 0.85 }
                         .sortedByDescending { Match.name(it.name) == Match.name(first.albumTitle) }.take(3)
-                    for (release in releases) { wait(1_200); found += target.albumTracks(release.uri) }
+                    for (release in releases) {
+                        wait(READ_DELAY_MS)
+                        found += target.albumTracks(release.uri)
+                        if (tracks.all { LibrarySyncMatch.choose(it, found) != null }) break
+                    }
                 }
                 dao.saveAlbums(listOf(AlbumCache(key, json.encodeToString(found))))
                 found
             }
+            val resolved = mutableListOf<TrackMapping>()
             for (track in tracks) {
                 var hit = LibrarySyncMatch.choose(track, candidates)
                 if (hit == null) {
                     for (title in listOf(track.title, Match.stripped(track.title)).distinct()) {
-                        wait(1_200)
-                        hit = LibrarySyncMatch.choose(track, target.searchSongs("$title ${track.artist}"))
+                        wait(READ_DELAY_MS)
+                        hit = target.resolveFallbackSong(track, title)
                         if (hit != null) break
                     }
                 }
@@ -193,13 +217,25 @@ class LibrarySyncEngine(
                     !track.albumTitle.isNullOrBlank() && Match.name(hit.albumTitle.orEmpty()) == Match.name(track.albumTitle) -> "EXACT_ALBUM"
                     else -> "ALT_EDITION"
                 }
-                dao.saveMappings(listOf(TrackMapping(track.sourceId, hit?.id, quality, if (hit == null) "NOT_FOUND" else "RESOLVED")))
+                resolved += TrackMapping(track.sourceId, hit?.id, quality, if (hit == null) "NOT_FOUND" else "RESOLVED")
+            }
+            if (resolved.isNotEmpty()) dao.saveMappings(resolved)
+        }
+        val parallelism = resolveConcurrency.coerceAtLeast(1)
+        if (parallelism == 1 || groups.size <= 1) {
+            for ((key, tracks) in groups) resolveGroup(key, tracks)
+        } else {
+            val sem = Semaphore(parallelism)
+            coroutineScope {
+                groups.map { (key, tracks) ->
+                    async { sem.withPermit { resolveGroup(key, tracks) } }
+                }.awaitAll()
             }
         }
         dao.job()?.let { dao.save(it.copy(message = "APPLY")) }
     }
 
-    private suspend fun reserve(op: SyncOperation): SyncOperation {
+    private suspend fun reserveBatch(ops: List<SyncOperation>): List<SyncOperation> {
         currentCoroutineContext().ensureActive()
         val job = dao.job() ?: throw CancellationException()
         if (job.paused || !permitted(job)) throw CancellationException()
@@ -210,14 +246,16 @@ class LibrarySyncEngine(
         wait((budget.nextWriteAt - now()).coerceAtLeast(0))
         checkAccounts(dao.job()!!)
         if (!permitted(dao.job()!!)) throw CancellationException()
-        val sending = op.copy(status = "IN_FLIGHT", attempts = op.attempts + 1)
+        val sending = ops.map { it.copy(status = "IN_FLIGHT", attempts = it.attempts + 1) }
         db.withTransaction {
-            dao.saveBudget(budget.copy(used = budget.used + 1, nextWriteAt = now() + kotlin.random.Random.nextLong(2_500, 6_001)))
-            dao.saveOperations(listOf(sending))
+            dao.saveBudget(budget.copy(used = budget.used + 1, nextWriteAt = now() + kotlin.random.Random.nextLong(WRITE_DELAY_MIN_MS, WRITE_DELAY_MAX_MS)))
+            dao.saveOperations(sending)
         }
         writes++
         return sending
     }
+
+    private suspend fun reserve(op: SyncOperation): SyncOperation = reserveBatch(listOf(op)).single()
 
     private suspend fun mappingsFor(ops: List<SyncOperation>): Map<String, TrackMapping> {
         val ids = ops.map { it.sourceTrackId }.filter { it.isNotEmpty() }.distinct()
@@ -230,17 +268,43 @@ class LibrarySyncEngine(
         val ops = if (job.fast) dao.pendingLikeOperationsFast() else dao.pendingLikeOperations()
         if (ops.isEmpty()) return
         val maps = mappingsFor(ops)
+        val skipped = mutableListOf<SyncOperation>()
+        val ready = mutableListOf<Pair<SyncOperation, String>>()
         for (op in ops) {
-            if (writes >= limit) return
             val mapping = maps[op.sourceTrackId] ?: continue
-            if (mapping.status == "NOT_FOUND") { dao.saveOperations(listOf(op.copy(status = "SKIPPED"))); continue }
-            if (mapping.targetTrackId == null) { if (!job.fast) return else continue }
-            checkAccounts(dao.job()!!)
-            if (!target.liked(mapping.targetTrackId)) {
-                reserve(op)
-                target.like(mapping.targetTrackId)
+            if (mapping.status == "NOT_FOUND") { skipped += op.copy(status = "SKIPPED"); continue }
+            if (mapping.targetTrackId == null) { if (!job.fast) break else continue }
+            ready += op to mapping.targetTrackId
+        }
+        if (skipped.isNotEmpty()) dao.saveOperations(skipped)
+        if (ready.isEmpty() || writes >= limit) return
+        checkAccounts(dao.job()!!)
+        val alreadyLiked = if (target.likeBatchSize > 1) {
+            ready.map { it.second }.distinct().chunked(40).flatMap { target.likedBatch(it) }.toSet()
+        } else emptySet()
+        if (alreadyLiked.isNotEmpty()) {
+            val applied = ready.filter { it.second in alreadyLiked }.map { it.first.copy(status = "APPLIED") }
+            if (applied.isNotEmpty()) dao.saveOperations(applied)
+        }
+        val toLike = ready.filter { it.second !in alreadyLiked }
+        if (job.fast && target.likeBatchSize > 1) {
+            for (chunk in toLike.chunked(target.likeBatchSize)) {
+                if (writes >= limit) return
+                checkAccounts(dao.job()!!)
+                val sending = reserveBatch(chunk.map { it.first })
+                target.likeBatch(chunk.map { it.second }.distinct())
+                dao.saveOperations(sending.map { it.copy(status = "APPLIED") })
             }
-            dao.saveOperations(listOf(op.copy(status = "APPLIED")))
+        } else {
+            for ((op, targetTrackId) in toLike) {
+                if (writes >= limit) return
+                checkAccounts(dao.job()!!)
+                if (target.likeBatchSize > 1 || !target.liked(targetTrackId)) {
+                    reserve(op)
+                    target.like(targetTrackId)
+                }
+                dao.saveOperations(listOf(op.copy(status = "APPLIED")))
+            }
         }
     }
 
@@ -269,29 +333,47 @@ class LibrarySyncEngine(
                 db.withTransaction { dao.savePlaylists(listOf(playlist)); dao.saveOperations(listOf(creation.copy(status = "APPLIED"))) }
             }
             val targetId = playlist.targetId!!
-            checkAccounts(dao.job()!!)
-            val remote = target.allTracks(targetId).toMutableList()
+            val notFoundOps = ops.filter { maps[it.sourceTrackId]?.status == "NOT_FOUND" && it.status != "SKIPPED" }
+            if (notFoundOps.isNotEmpty()) dao.saveOperations(notFoundOps.map { it.copy(status = "SKIPPED") })
             val expected = ops.filter { maps[it.sourceTrackId]?.targetTrackId != null }
             val desired = expected.map { maps.getValue(it.sourceTrackId).targetTrackId!! }
+            val firstUnapplied = expected.indexOfFirst { it.status != "APPLIED" }
+            val blockedByResolve = firstUnapplied >= 0 && ops.any { it.position < expected[firstUnapplied].position && maps[it.sourceTrackId]?.status == "PENDING_RESOLVE" }
+            val needsRename = expected.all { it.status == "APPLIED" } && renameOp?.status != "APPLIED"
+            if (blockedByResolve && !needsRename) continue
+            checkAccounts(dao.job()!!)
+            val remote = target.allTracks(targetId).toMutableList()
             // The target may be a prefix after an interrupted batch, including repeated recordings.
             if (!isPrefix(remote, desired)) throw TargetChanged()
-            for ((index, op) in expected.withIndex()) {
-                if (index < remote.size) dao.saveOperations(listOf(op.copy(status = "APPLIED")))
-                else if (op.status == "APPLIED") throw TargetChanged()
-            }
-            for (op in ops.filter { maps[it.sourceTrackId]?.status == "NOT_FOUND" }) dao.saveOperations(listOf(op.copy(status = "SKIPPED")))
+            val alreadyApplied = expected.withIndex().filter { (index, op) -> index < remote.size && op.status != "APPLIED" }.map { it.value.copy(status = "APPLIED") }
+            if (alreadyApplied.isNotEmpty()) dao.saveOperations(alreadyApplied)
+            expected.withIndex().forEach { (index, op) -> if (index >= remote.size && op.status == "APPLIED") throw TargetChanged() }
             var dirty = false
             try {
-                for ((index, op) in expected.withIndex()) {
-                    if (index < remote.size) continue
-                    // Never jump over an unresolved earlier playlist position, even in fast mode.
-                    if (ops.any { it.position < op.position && maps[it.sourceTrackId]?.status == "PENDING_RESOLVE" }) break
-                    if (writes >= limit) break
-                    reserve(op)
-                    target.append(targetId, desired[index])
-                    dao.saveOperations(listOf(op.copy(status = "SENT", attempts = op.attempts + 1)))
-                    remote += desired[index]
+                var index = remote.size
+                val maxBatch = target.appendBatchSize.coerceAtLeast(1)
+                while (index < expected.size && writes < limit) {
+                    val batch = mutableListOf<SyncOperation>()
+                    val batchIds = mutableListOf<String>()
+                    while (index + batch.size < expected.size && batch.size < maxBatch) {
+                        val op = expected[index + batch.size]
+                        // Never jump over an unresolved earlier playlist position, even in fast mode.
+                        if (ops.any { it.position < op.position && maps[it.sourceTrackId]?.status == "PENDING_RESOLVE" }) break
+                        batch += op
+                        batchIds += desired[index + batch.size - 1]
+                    }
+                    if (batch.isEmpty()) break
+                    if (batch.size == 1 && maxBatch == 1) {
+                        reserve(batch.single())
+                        target.append(targetId, batchIds.single())
+                    } else {
+                        reserveBatch(batch)
+                        target.appendBatch(targetId, batchIds)
+                    }
+                    dao.saveOperations(batch.map { it.copy(status = "SENT", attempts = it.attempts + 1) })
+                    remote += batchIds
                     dirty = true
+                    index += batch.size
                 }
             } finally {
                 // Confirm whole mini-batch once, not a full playlist walk after every append.
@@ -321,6 +403,11 @@ class LibrarySyncEngine(
     companion object {
         const val DAY = 86_400_000L
         const val DAILY_WRITES = 200
+        const val READ_DELAY_MS = 350L
+        const val WRITE_DELAY_MIN_MS = 1_200L
+        const val WRITE_DELAY_MAX_MS = 2_501L
+        const val ACCOUNT_CHECK_TTL_MS = 60_000L
+        const val RESOLVE_WINDOW = 80
         suspend fun refresh(db: SyncDatabase, now: Long) = db.withTransaction {
             val dao = db.sync()
             val job = dao.job() ?: return@withTransaction

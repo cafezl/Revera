@@ -68,7 +68,7 @@ class YtmLibrarySync(private val api: InnerTube) {
                 artists = it.artists.ifEmpty { album.artists }) }
             val next = YtmParse.continuation(catalogShelf(current)) ?: return tracks.distinctBy { it.uri }
             check(seen.add(next)) { "YTM repeated an album page" }
-            kotlinx.coroutines.delay(1_200)
+            kotlinx.coroutines.delay(350)
             current = api.browseMore(next)
         }
     }
@@ -101,14 +101,25 @@ class YtmLibrarySync(private val api: InnerTube) {
         }
     }
 
-    /** A single append, preserving duplicate occurrences. Caller reconciles the complete target prefix after a lost response. */
-    suspend fun append(playlist: String, track: String) {
+    /** Batch append, preserving order and duplicate occurrences. Caller reconciles target prefix after a lost response. */
+    suspend fun appendBatch(playlist: String, tracks: List<String>) {
+        if (tracks.isEmpty()) return
+        val playlistId = YtmLibrary.idOf(playlist, "playlist")
+        val videoIds = tracks.map { YtmLibrary.idOf(it, "track").also { id -> require(Ytm.isVideoId(id)) } }
         api.execute(buildJsonObject { putJsonObject("playlistEditEndpoint") {
-            put("playlistId", YtmLibrary.idOf(playlist, "playlist"))
-            putJsonArray("actions") { add(buildJsonObject {
-                put("action", "ACTION_ADD_VIDEO"); put("addedVideoId", YtmLibrary.idOf(track, "track").also { require(Ytm.isVideoId(it)) })
-                put("dedupeOption", "DEDUPE_OPTION_SKIP")
-            }) }
+            put("playlistId", playlistId)
+            putJsonArray("actions") {
+                videoIds.forEach { videoId ->
+                    add(buildJsonObject {
+                        put("action", "ACTION_ADD_VIDEO")
+                        put("addedVideoId", videoId)
+                        put("dedupeOption", "DEDUPE_OPTION_SKIP")
+                    })
+                }
+            }
         } })
     }
+
+    /** A single append, preserving duplicate occurrences. Caller reconciles the complete target prefix after a lost response. */
+    suspend fun append(playlist: String, track: String) = appendBatch(playlist, listOf(track))
 }

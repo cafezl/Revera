@@ -155,9 +155,44 @@ class LibrarySyncEngineTest {
         assertEquals(listOf("ytmusic:track:a", "ytmusic:track:b"), target.likesSent)
     }
 
+    @Test fun `batched playlist append sends multiple tracks in one write and reconciles cleanly`() = runBlocking {
+        seed(playlist = true)
+        target.batchAppend = 20
+        engine().run()
+        assertEquals(1, target.appendBatchCalls)
+        assertEquals(listOf("ytmusic:track:a", "ytmusic:track:a", "ytmusic:track:b"), target.remote)
+        assertEquals(3, db.sync().budget("ytmusic|ytmusic:account")!!.used) // 1 create + 1 batch append + 1 rename
+    }
+
+    @Test fun `batched fast likes skip already liked tracks in one precheck call`() = runBlocking {
+        db.sync().save(job(likes = true).copy(fast = true))
+        val songs = listOf(song("a"), song("b"), song("c"))
+        db.sync().saveTracks(songs.mapIndexed { i, t -> SourceTrack(t.uri, t.name, t.name, "Artist", t.album!!.uri, "Album", 180_000, false, likedOrder = -i.toLong()) })
+        db.sync().saveMappings(songs.map { TrackMapping(it.uri, it.uri.replace("spotify", "ytmusic"), "EXACT_ALBUM", "RESOLVED") })
+        db.sync().saveOperations(songs.mapIndexed { i, t -> SyncOperation("like:${t.uri}", "LIKE", t.uri, position = -i.toLong()) })
+        target.batchLike = 20
+        target.liked += "ytmusic:track:a"
+        engine().run()
+        assertEquals(1, target.likedBatchCalls)
+        assertEquals(1, target.likeBatchCalls)
+        assertEquals(setOf("ytmusic:track:a", "ytmusic:track:b", "ytmusic:track:c"), target.liked)
+        assertTrue(db.sync().job()!!.finished)
+    }
+
+    @Test fun `account identity check is cached within a run`() = runBlocking {
+        db.sync().save(job(likes = true).copy(fast = true))
+        val songs = (1..5).map { song("t$it") }
+        db.sync().saveTracks(songs.mapIndexed { i, t -> SourceTrack(t.uri, t.name, t.name, "Artist", t.album!!.uri, "Album", 180_000, false, likedOrder = -i.toLong()) })
+        db.sync().saveMappings(songs.map { TrackMapping(it.uri, it.uri.replace("spotify", "ytmusic"), "EXACT_ALBUM", "RESOLVED") })
+        db.sync().saveOperations(songs.mapIndexed { i, t -> SyncOperation("like:${t.uri}", "LIKE", t.uri, position = -i.toLong()) })
+        engine().run()
+        assertEquals(1, target.identityChecks)
+    }
+
     private class Fake(override val id: String) : SyncProvider {
         var identity = "$id:account"
         var identityUnavailable = false
+        var identityChecks = 0
         var pages = emptyList<List<Track>>()
         var pagesRead = 0
         var candidates = emptyList<SyncCandidate>()
@@ -168,10 +203,17 @@ class LibrarySyncEngineTest {
         var loseAppend = false
         var loseCreate = false
         var appends = 0
+        var appendBatchCalls = 0
+        var batchAppend = 1
+        var batchLike = 1
+        var likedBatchCalls = 0
+        var likeBatchCalls = 0
         var creates = 0
         val remote = mutableListOf<String>()
         val lists = mutableListOf<Playlist>()
-        override suspend fun accountId(): String { check(!identityUnavailable); return identity }
+        override val appendBatchSize: Int get() = batchAppend
+        override val likeBatchSize: Int get() = batchLike
+        override suspend fun accountId(): String { identityChecks++; check(!identityUnavailable); return identity }
         override suspend fun playlists() = lists.toList()
         override suspend fun page(playlist: String?, cursor: String?): SyncSlice {
             pagesRead++
@@ -197,6 +239,18 @@ class LibrarySyncEngineTest {
         override suspend fun append(playlist: String, track: String) {
             appends++; remote += track
             if (loseAppend) { loseAppend = false; error("Lost response") }
+        }
+        override suspend fun appendBatch(playlist: String, tracks: List<String>) {
+            appendBatchCalls++
+            tracks.forEach { append(playlist, it) }
+        }
+        override suspend fun likedBatch(ids: List<String>): Set<String> {
+            likedBatchCalls++
+            return ids.filter { it in liked }.toSet()
+        }
+        override suspend fun likeBatch(ids: List<String>) {
+            likeBatchCalls++
+            ids.forEach { like(it) }
         }
         override suspend fun allTracks(playlist: String) = remote.toList()
     }

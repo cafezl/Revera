@@ -36,6 +36,13 @@ interface SyncProvider {
     suspend fun createPlaylist(title: String): String
     suspend fun renamePlaylist(id: String, title: String)
     suspend fun append(playlist: String, track: String)
+    val appendBatchSize: Int get() = 1
+    suspend fun appendBatch(playlist: String, tracks: List<String>) { tracks.forEach { append(playlist, it) } }
+    val likeBatchSize: Int get() = 1
+    suspend fun likedBatch(ids: List<String>): Set<String> = ids.filter { liked(it) }.toSet()
+    suspend fun likeBatch(ids: List<String>) { ids.forEach { like(it) } }
+    suspend fun resolveFallbackSong(track: SourceTrack, titleQuery: String): SyncCandidate? =
+        LibrarySyncMatch.choose(track, searchSongs("$titleQuery ${track.artist}"))
     suspend fun editablePlaylist(id: String): Boolean = playlists().any { it.uri == id && it.editable }
 
     suspend fun allTracks(playlist: String): List<String> {
@@ -47,7 +54,7 @@ interface SyncProvider {
             result += p.songs.map { it.uri }
             cursor = p.next
             check(cursor == null || seen.add(cursor)) { "Repeated target page" }
-            if (cursor != null) delay(1_200)
+            if (cursor != null) delay(350)
         } while (cursor != null)
         return result
     }
@@ -73,16 +80,36 @@ class SpotifySyncProvider : SyncProvider {
             val next = page.nextOffset ?: break
             check(next > offset)
             offset = next
-            delay(1_200)
+            delay(350)
         } while (true)
         return songs
     }
     override suspend fun searchSongs(query: String) = api.search.tracks(query, 0, 10).items.map(SyncCandidate::of)
     override suspend fun liked(id: String) = api.library.contains(listOf(id)).single()
+    override val likeBatchSize = 20
+    override suspend fun likedBatch(ids: List<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        val likedSet = mutableSetOf<String>()
+        for (chunk in ids.distinct().chunked(40)) {
+            val flags = api.library.contains(chunk)
+            chunk.zip(flags).forEach { (id, isLiked) -> if (isLiked) likedSet += id }
+        }
+        return likedSet
+    }
     override suspend fun like(id: String) { api.library.add(listOf(id)); check(liked(id)) { "Like not confirmed" } }
+    override suspend fun likeBatch(ids: List<String>) {
+        if (ids.isEmpty()) return
+        api.library.add(ids)
+        check(likedBatch(ids).containsAll(ids)) { "Like not confirmed" }
+    }
     override suspend fun createPlaylist(title: String): String = api.playlists.create(title)
     override suspend fun renamePlaylist(id: String, title: String) = api.playlists.rename(id, title)
     override suspend fun append(playlist: String, track: String) = api.playlists.addTracks(playlist, listOf(track))
+    override val appendBatchSize = 25
+    override suspend fun appendBatch(playlist: String, tracks: List<String>) {
+        if (tracks.isEmpty()) return
+        api.playlists.addTracks(playlist, tracks)
+    }
 }
 
 class YoutubeSyncProvider : SyncProvider {
@@ -98,16 +125,27 @@ class YoutubeSyncProvider : SyncProvider {
         val hits = account.metadata.tracks(query, 0, 10).items
         val result = mutableListOf<SyncCandidate>()
         for (album in hits.mapNotNull { it.album?.uri }.distinct().take(3)) {
-            delay(1_200)
+            delay(350)
             result += albumTracks(album)
         }
         return result.distinctBy { it.id }
+    }
+    override suspend fun resolveFallbackSong(track: SourceTrack, titleQuery: String): SyncCandidate? {
+        val hits = account.metadata.tracks("$titleQuery ${track.artist}", 0, 10).items
+        for (album in hits.mapNotNull { it.album?.uri }.distinct().take(3)) {
+            delay(350)
+            val hit = LibrarySyncMatch.choose(track, albumTracks(album))
+            if (hit != null) return hit
+        }
+        return null
     }
     override suspend fun liked(id: String) = account.actions.rating(id) == app.myspoti.ytmusic.YtmActions.Rating.LIKE
     override suspend fun like(id: String) = account.actions.rate(id, app.myspoti.ytmusic.YtmActions.Rating.LIKE)
     override suspend fun createPlaylist(title: String) = account.actions.createPlaylist(title)
     override suspend fun renamePlaylist(id: String, title: String) = account.actions.renamePlaylist(id, title)
     override suspend fun append(playlist: String, track: String) = account.librarySync.append(playlist, track)
+    override val appendBatchSize = 20
+    override suspend fun appendBatch(playlist: String, tracks: List<String>) = account.librarySync.appendBatch(playlist, tracks)
     override suspend fun editablePlaylist(id: String) = account.actions.editablePlaylist(id)
 }
 
