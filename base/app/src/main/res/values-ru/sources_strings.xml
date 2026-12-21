@@ -7,6 +7,8 @@
     <string name="sources_account">Spotify</string>
     <string name="sources_account_detail">Воспроизводится, когда ни один источник выше не содержит песню</string>
     <string name="sources_account_player">Плеер вашего аккаунта</string>
+    <string name="sources_primary_player">Основной плеер (основной аккаунт)</string>
+    <string name="sources_secondary_player">Дополнительный плеер</string>
     <string name="sources_ready">Готово</string>
     <string name="sources_details_show">Показать подробности</string>
     <string name="sources_details_hide">Скрыть подробности</string>

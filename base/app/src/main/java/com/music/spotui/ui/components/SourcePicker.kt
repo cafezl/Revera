@@ -78,6 +78,7 @@ private class SourceChoices(
     val asking: String?,
     val ytmEnabled: Boolean,
     val ytmSignedIn: Boolean,
+    val primaryAccount: String,
 )
 
 /**
@@ -109,9 +110,10 @@ fun SourcePicker(modifier: Modifier = Modifier) {
         trackKey.takeIf { it.isNotBlank() }?.let { k -> OfflineStore.tracks[k]?.takeIf { OfflineStore.isDownloaded(k) } }
     }
     var trackOnly by remember(trackKey) { mutableStateOf(trackOverride != null || downloaded != null) }
-    // The account's player first, the extensions in the order they are asked in.
-    val ids = remember(registry, lead, YtmRuntime.signedIn, YtmAudioSourcePref.on, com.music.spotui.data.preferences.SpotifyAudioSourcePref.on) {
-        BuiltinAudioSources.pickerIds(Extensions.audioChoices()).sortedBy { it != ACCOUNT_SOURCE }
+    // The primary account's built-in player first, then secondary built-in, then extensions in order.
+    val primaryAccount = com.music.spotui.data.preferences.AccountProviderPref.id
+    val ids = remember(registry, lead, YtmRuntime.signedIn, YtmAudioSourcePref.on, com.music.spotui.data.preferences.SpotifyAudioSourcePref.on, primaryAccount) {
+        BuiltinAudioSources.pickerOrder(BuiltinAudioSources.pickerIds(Extensions.audioChoices()), primaryAccount)
     }
     if (ids.none { it != ACCOUNT_SOURCE } || uri.startsWith("spotify:episode:")) return
     val account = stringResource(R.string.sources_account)
@@ -196,6 +198,7 @@ fun SourcePicker(modifier: Modifier = Modifier) {
         asking = asking,
         ytmEnabled = YtmAudioSourcePref.on,
         ytmSignedIn = YtmRuntime.signedIn,
+        primaryAccount = primaryAccount,
     )
     if (com.music.spotui.ui.navigation.isImmersive()) ImmersiveSourcePicker(c, select, reset, resetTrack, redownload, { trackOnly = it }, modifier)
     else ClassicSourcePicker(c, select, reset, resetTrack, redownload, { trackOnly = it }, modifier)
@@ -210,7 +213,8 @@ private fun detailOf(c: SourceChoices, id: String): String? = when {
     id == c.trackOverride -> stringResource(R.string.source_pick_track_pinned)
     id == c.lead -> stringResource(R.string.source_pick_temporary)
     id == c.playing -> stringResource(R.string.source_pick_playing)
-    id == ACCOUNT_SOURCE -> stringResource(R.string.sources_account_player)
+    BuiltinAudioSources.playerRole(id, c.primaryAccount) == BuiltinAudioSources.PlayerRole.PRIMARY -> stringResource(R.string.sources_primary_player)
+    BuiltinAudioSources.playerRole(id, c.primaryAccount) == BuiltinAudioSources.PlayerRole.SECONDARY -> stringResource(R.string.sources_secondary_player)
     else -> null
 }
 

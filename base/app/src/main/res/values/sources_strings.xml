@@ -7,6 +7,8 @@
     <string name="sources_account">Spotify</string>
     <string name="sources_account_detail">Plays when no source above it has the song</string>
     <string name="sources_account_player">Your account\'s player</string>
+    <string name="sources_primary_player">Primary player (main account)</string>
+    <string name="sources_secondary_player">Secondary player</string>
     <string name="sources_ready">Ready</string>
     <string name="sources_details_show">Show details</string>
     <string name="sources_details_hide">Hide details</string>

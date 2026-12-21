@@ -129,6 +129,14 @@ internal fun SourceOrderList(action: Action, withAccount: Boolean, look: SourceL
                 }
             }
         }
+        val primaryAccount = com.music.spotui.data.preferences.AccountProviderPref.id
+        val primaryRoleText = stringResource(R.string.sources_primary_player)
+        val secondaryRoleText = stringResource(R.string.sources_secondary_player)
+        fun rolePrefix(id: String): String = when (com.music.spotui.extensions.BuiltinAudioSources.playerRole(id, primaryAccount)) {
+            com.music.spotui.extensions.BuiltinAudioSources.PlayerRole.PRIMARY -> "$primaryRoleText · "
+            com.music.spotui.extensions.BuiltinAudioSources.PlayerRole.SECONDARY -> "$secondaryRoleText · "
+            com.music.spotui.extensions.BuiltinAudioSources.PlayerRole.NONE -> ""
+        }
         line.forEachIndexed { i, id ->
             val arrows: @Composable () -> Unit = { MoveArrows(action, id, i, line.size, look) }
             val e = registry.find(id)
@@ -136,7 +144,7 @@ internal fun SourceOrderList(action: Action, withAccount: Boolean, look: SourceL
                 Rank(i + 1, look)
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.sources_account), style = look.name, maxLines = 1)
-                    Text(stringResource(if (spotifySignedIn) R.string.sources_account_detail else R.string.accounts_not_signed_in), style = look.line, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(rolePrefix(id) + stringResource(if (spotifySignedIn) R.string.sources_account_detail else R.string.accounts_not_signed_in), style = look.line, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
                 arrows()
             } else if (id == com.music.spotui.extensions.BuiltinAudioSources.YTM) {
@@ -144,7 +152,7 @@ internal fun SourceOrderList(action: Action, withAccount: Boolean, look: SourceL
                     Rank(i + 1, look)
                     Column(Modifier.weight(1f)) {
                         Text("YouTube Music", style = look.name)
-                        Text(stringResource(if (!com.music.spotui.di.YtmRuntime.signedIn) R.string.settings_ytm_signed_out else if (accountAt in 0 until i) R.string.sources_below_account else R.string.sources_ready), style = look.line)
+                        Text(rolePrefix(id) + stringResource(if (!com.music.spotui.di.YtmRuntime.signedIn) R.string.settings_ytm_signed_out else if (accountAt in 0 until i) R.string.sources_below_account else R.string.sources_ready), style = look.line)
                     }
                     arrows()
                 }

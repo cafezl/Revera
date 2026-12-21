@@ -78,8 +78,9 @@ fun TrackSourceSheet(
     val audioPin = override?.audioSourceId?.takeIf { it.isNotBlank() }
     val downloadPin = override?.downloadSourceId?.takeIf { it.isNotBlank() }
     val accountName = stringResource(R.string.sources_account)
-    val audioIds = remember(registry) {
-        BuiltinAudioSources.pickerIds(Extensions.audioChoices()).sortedBy { it != ACCOUNT_SOURCE }
+    val primaryAccount = com.music.spotui.data.preferences.AccountProviderPref.id
+    val audioIds = remember(registry, primaryAccount) {
+        BuiltinAudioSources.pickerOrder(BuiltinAudioSources.pickerIds(Extensions.audioChoices()), primaryAccount)
     }
     val audioNames = remember(audioIds, registry, accountName) {
         audioIds.associateWith { id ->
@@ -106,6 +107,13 @@ fun TrackSourceSheet(
         downloaded -> stringResource(R.string.track_sources_redownload)
         selectedDownloadName != null -> stringResource(R.string.track_sources_download_from, selectedDownloadName)
         else -> stringResource(R.string.track_sources_download_now)
+    }
+    val primaryLabel = stringResource(R.string.sources_primary_player)
+    val secondaryLabel = stringResource(R.string.sources_secondary_player)
+    fun roleLabel(id: String): String? = when (BuiltinAudioSources.playerRole(id, primaryAccount)) {
+        BuiltinAudioSources.PlayerRole.PRIMARY -> primaryLabel
+        BuiltinAudioSources.PlayerRole.SECONDARY -> secondaryLabel
+        BuiltinAudioSources.PlayerRole.NONE -> null
     }
     val immersive = isImmersive()
 
@@ -176,7 +184,7 @@ fun TrackSourceSheet(
                         ImmersiveChoiceRow(stringResource(R.string.track_sources_default), selected = audioPin == null, onClick = { selectAudio(null) })
                         audioIds.forEach { id ->
                             Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(Immersive.Separator))
-                            ImmersiveChoiceRow(audioNames[id] ?: id, selected = audioPin == id, onClick = { selectAudio(id) })
+                            ImmersiveChoiceRow(audioNames[id] ?: id, selected = audioPin == id, detail = roleLabel(id), onClick = { selectAudio(id) })
                         }
                     }
                     Spacer(Modifier.height(16.dp))
@@ -228,7 +236,7 @@ fun TrackSourceSheet(
                     Text(stringResource(R.string.track_sources_streaming), color = AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp))
                     ClassicRadioRow(stringResource(R.string.track_sources_default), audioPin == null) { selectAudio(null) }
-                    audioIds.forEach { id -> ClassicRadioRow(audioNames[id] ?: id, audioPin == id) { selectAudio(id) } }
+                    audioIds.forEach { id -> ClassicRadioRow(audioNames[id] ?: id, audioPin == id, detail = roleLabel(id)) { selectAudio(id) } }
                 }
                 Text(stringResource(R.string.track_sources_download), color = AppText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp))
@@ -264,7 +272,7 @@ fun TrackSourceSheet(
 }
 
 @Composable
-private fun ClassicRadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun ClassicRadioRow(label: String, selected: Boolean, detail: String? = null, onClick: () -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
@@ -275,6 +283,9 @@ private fun ClassicRadioRow(label: String, selected: Boolean, onClick: () -> Uni
             selected = selected, onClick = null, modifier = Modifier.padding(horizontal = 8.dp),
             colors = RadioButtonDefaults.colors(selectedColor = AppAccent, unselectedColor = AppMuted),
         )
-        Text(label, color = if (selected) AppAccent else AppText, fontSize = 15.sp)
+        Column {
+            Text(label, color = if (selected) AppAccent else AppText, fontSize = 15.sp)
+            if (detail != null) Text(detail, color = AppMuted, fontSize = 12.sp)
+        }
     }
 }
