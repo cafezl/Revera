@@ -24,9 +24,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
+import com.music.spotui.ui.immersive.lyrics.BlurEffectCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -312,6 +311,7 @@ fun SweptLyricLine(
             modifier = riseAgainst(room),
         )
         if (glowAlpha > 0.01f) {
+            val glowBlurCache = remember { BlurEffectCache() }
             Text(
                 text = line.text,
                 style = style,
@@ -319,8 +319,11 @@ fun SweptLyricLine(
                 maxLines = maxLines,
                 overflow = overflow,
                 modifier = Modifier
-                    .graphicsLayer { alpha = glowAlpha }
-                    .blur(glowRadius, BlurredEdgeTreatment.Unbounded)
+                    .graphicsLayer {
+                        alpha = glowAlpha
+                        renderEffect = glowBlurCache.get(glowRadius.toPx())
+                        clip = false
+                    }
                     .then(room)
                     // Each letter is masked to its own brightness with DstIn,
                     // which needs a layer of its own to erase into — against the

@@ -403,9 +403,15 @@ internal fun ImmersiveTopGlass(visible: () -> Float, modifier: Modifier, hazeSta
     val reduce = rememberReduceMotion()
     val overscan = with(LocalDensity.current) { HeaderOverscan.roundToPx() }
     val shape = remember(overscan) { HeaderShape }
+    val drawEnabled = remember(visible, reduce) {
+        {
+            val v = visible()
+            if (reduce) v > 0.02f else v > 0.001f
+        }
+    }
     val glass = when {
         page != null && hazeState != null && hazeState === LocalImmersiveHaze.current ->
-            Modifier.immersiveLiquidGlass(shape, page)
+            Modifier.immersiveLiquidGlass(shape, page, drawEnabled = drawEnabled)
         hazeState != null -> Modifier.clip(shape).immersiveFrost(hazeState, tint = Immersive.Page.copy(alpha = 0.55f))
         else -> Modifier.background(Immersive.Page.copy(alpha = 0.94f), shape)
     }

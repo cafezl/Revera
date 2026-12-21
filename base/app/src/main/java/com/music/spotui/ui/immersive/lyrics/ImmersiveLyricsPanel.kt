@@ -143,6 +143,24 @@ import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.glass
 import com.music.spotui.ui.components.shareLyricLines
 
+internal class BlurEffectCache {
+    private var lastRadius = Float.NaN
+    private var lastEffect: BlurEffect? = null
+
+    fun get(radius: Float): BlurEffect? {
+        if (radius <= 0f) {
+            lastRadius = 0f
+            lastEffect = null
+            return null
+        }
+        if (lastRadius == radius) return lastEffect
+        return BlurEffect(radius, radius, TileMode.Decal).also {
+            lastRadius = radius
+            lastEffect = it
+        }
+    }
+}
+
 /**
  * The lyrics of the playing track, inside the player: big tight type, the playing line crisp
  * and everything else falling out of focus the further it is from it. Blur needs API 31+, so
@@ -822,6 +840,7 @@ private fun PanelRow(
         if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
         tween(180), label = "lyricPicked",
     )
+    val blurEffectCache = remember { BlurEffectCache() }
     val shape = Modifier
         .fillMaxWidth()
         .graphicsLayer {
@@ -844,8 +863,7 @@ private fun PanelRow(
                     )
             }
             // What Modifier.blur does, with its radius read here instead of at composition.
-            val radius = blur.value.toPx()
-            renderEffect = if (radius > 0f) BlurEffect(radius, radius, TileMode.Decal) else null
+            renderEffect = blurEffectCache.get(blur.value.toPx())
         }
         .clip(RoundedCornerShape(10.dp))
         .background(pickedFill)
@@ -1237,6 +1255,7 @@ private fun GapRow(
         animationSpec = tween(durationMillis = if (isActive) 400 else 350, easing = LYRIC_EASING),
         label = "gapSwell",
     )
+    val gapBlurCache = remember { BlurEffectCache() }
     val instrumental = stringResource(R.string.immersive_lyrics_instrumental)
     Box(
         contentAlignment = Alignment.CenterStart,
@@ -1249,8 +1268,7 @@ private fun GapRow(
                 // Its own layer, outside the clip and the grow below: the dots blur at the full
                 // radius and the blur bleeds past the rounded rect, as a sung line's does.
                 .graphicsLayer {
-                    val radius = blur.value.toPx()
-                    renderEffect = if (radius > 0f) BlurEffect(radius, radius, TileMode.Decal) else null
+                    renderEffect = gapBlurCache.get(blur.value.toPx())
                 }
                 .clip(RoundedCornerShape(10.dp))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {

@@ -28,6 +28,8 @@ import com.music.spotui.ui.immersive.shell.backdrop.internal.AmbientHighlightSha
 import com.music.spotui.ui.immersive.shell.backdrop.internal.DefaultHighlightShaderString
 import com.music.spotui.ui.immersive.shell.backdrop.isRuntimeShaderSupported
 import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Immutable
 interface HighlightStyle {
@@ -70,10 +72,14 @@ interface HighlightStyle {
                     "Default",
                     DefaultHighlightShaderString
                 ).apply {
-                    setFloatUniform("size", size.width, size.height)
-                    setFloatUniform("cornerRadii", getCornerRadii(shape))
+                    val halfW = size.width * 0.5f
+                    val halfH = size.height * 0.5f
+                    val rad = angle * (PI / 180.0)
+                    setFloatUniform("halfSize", halfW, halfH)
+                    setFloatUniform("minHalfSize", if (halfW < halfH) halfW else halfH)
+                    setCornerRadiiUniform(this, shape)
                     setColorUniform("color", color.copy(alpha = 1f))
-                    setFloatUniform("angle", angle * (PI / 180f).toFloat())
+                    setFloatUniform("lightNormal", cos(rad).toFloat(), sin(rad).toFloat())
                     setFloatUniform("falloff", falloff)
                 }
             } else {
@@ -100,9 +106,12 @@ interface HighlightStyle {
                     "Ambient",
                     AmbientHighlightShaderString
                 ).apply {
-                    setFloatUniform("size", size.width, size.height)
-                    setFloatUniform("cornerRadii", getCornerRadii(shape))
-                    setFloatUniform("angle", 45f * (PI / 180f).toFloat())
+                    val halfW = size.width * 0.5f
+                    val halfH = size.height * 0.5f
+                    setFloatUniform("halfSize", halfW, halfH)
+                    setFloatUniform("minHalfSize", if (halfW < halfH) halfW else halfH)
+                    setCornerRadiiUniform(this, shape)
+                    setFloatUniform("lightNormal", COS_45, COS_45)
                     setFloatUniform("falloff", 1f)
                 }
             } else {
@@ -124,27 +133,28 @@ interface HighlightStyle {
     }
 }
 
-private fun DrawScope.getCornerRadii(shape: Shape): FloatArray {
+private const val COS_45 = 0.70710677f
+
+private fun DrawScope.setCornerRadiiUniform(shader: RuntimeShader, shape: Shape) {
     val size = size
     val maxRadius = size.minDimension / 2f
-    val shape = shape as? CornerBasedShape ?: return FloatArray(4) { maxRadius }
+    val cornerShape = shape as? CornerBasedShape
+    if (cornerShape == null) {
+        shader.setFloatUniform("cornerRadii", maxRadius, maxRadius, maxRadius, maxRadius)
+        return
+    }
     val isLtr = layoutDirection == LayoutDirection.Ltr
     val topLeft =
-        if (isLtr) shape.topStart.toPx(size, this)
-        else shape.topEnd.toPx(size, this)
+        (if (isLtr) cornerShape.topStart.toPx(size, this)
+        else cornerShape.topEnd.toPx(size, this)).fastCoerceAtMost(maxRadius)
     val topRight =
-        if (isLtr) shape.topEnd.toPx(size, this)
-        else shape.topStart.toPx(size, this)
+        (if (isLtr) cornerShape.topEnd.toPx(size, this)
+        else cornerShape.topStart.toPx(size, this)).fastCoerceAtMost(maxRadius)
     val bottomRight =
-        if (isLtr) shape.bottomEnd.toPx(size, this)
-        else shape.bottomStart.toPx(size, this)
+        (if (isLtr) cornerShape.bottomEnd.toPx(size, this)
+        else cornerShape.bottomStart.toPx(size, this)).fastCoerceAtMost(maxRadius)
     val bottomLeft =
-        if (isLtr) shape.bottomStart.toPx(size, this)
-        else shape.bottomEnd.toPx(size, this)
-    return floatArrayOf(
-        topLeft.fastCoerceAtMost(maxRadius),
-        topRight.fastCoerceAtMost(maxRadius),
-        bottomRight.fastCoerceAtMost(maxRadius),
-        bottomLeft.fastCoerceAtMost(maxRadius)
-    )
+        (if (isLtr) cornerShape.bottomStart.toPx(size, this)
+        else cornerShape.bottomEnd.toPx(size, this)).fastCoerceAtMost(maxRadius)
+    shader.setFloatUniform("cornerRadii", topLeft, topRight, bottomRight, bottomLeft)
 }

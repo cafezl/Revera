@@ -31,28 +31,17 @@ package com.music.spotui.ui.immersive.shell.backdrop.internal
 import org.intellij.lang.annotations.Language
 
 @Language("AGSL")
-private const val RoundedRectSDF = """
+private const val RoundedRectGradSDF = """
 float radiusAt(float2 coord, float4 radii) {
-    if (coord.x >= 0.0) {
-        if (coord.y <= 0.0) return radii.y;
-        else return radii.z;
-    } else {
-        if (coord.y <= 0.0) return radii.x;
-        else return radii.w;
-    }
-}
-
-float sdRoundedRect(float2 coord, float2 halfSize, float radius) {
-    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
-    float outside = length(max(cornerCoord, 0.0)) - radius;
-    float inside = min(max(cornerCoord.x, cornerCoord.y), 0.0);
-    return outside + inside;
+    float2 r = (coord.x >= 0.0) ? radii.yz : radii.xw;
+    return (coord.y <= 0.0) ? r.x : r.y;
 }
 
 float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
     float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
-    if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0) {
-        return sign(coord) * normalize(max(cornerCoord, 0.0));
+    if (cornerCoord.x > 0.0 || cornerCoord.y > 0.0) {
+        float2 v = max(cornerCoord, 0.0);
+        return sign(coord) * (v * inversesqrt(dot(v, v)));
     } else {
         float gradX = step(cornerCoord.y, cornerCoord.x);
         return sign(coord) * float2(gradX, 1.0 - gradX);
@@ -60,157 +49,214 @@ float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
 }"""
 
 @Language("AGSL")
-internal const val RoundedRectRefractionShaderString = """
-uniform shader content;
+private const val RoundedRectSDF = """
+$RoundedRectGradSDF
 
-uniform float2 size;
-uniform float2 offset;
-uniform float4 cornerRadii;
-uniform float refractionHeight;
-uniform float refractionAmount;
-uniform float depthEffect;
-
-$RoundedRectSDF
-
-float circleMap(float x) {
-    return 1.0 - sqrt(1.0 - x * x);
-}
-
-half4 main(float2 coord) {
-    float2 halfSize = size * 0.5;
-    float2 centeredCoord = (coord + offset) - halfSize;
-    float radius = radiusAt(coord, cornerRadii);
-    
-    float sd = sdRoundedRect(centeredCoord, halfSize, radius);
-    if (-sd >= refractionHeight) {
-        return content.eval(coord);
-    }
-    sd = min(sd, 0.0);
-    
-    float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
-    
-    float2 refractedCoord = coord + d * grad;
-    return content.eval(refractedCoord);
+float sdRoundedRect(float2 coord, float2 halfSize, float radius) {
+    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
+    float outside = length(max(cornerCoord, 0.0)) - radius;
+    float inside = min(max(cornerCoord.x, cornerCoord.y), 0.0);
+    return outside + inside;
 }"""
 
 @Language("AGSL")
-internal val RoundedRectRefractionWithDispersionShaderString = """
+private const val ApplyColorControls = """
+half4 applyColorControls(half4 c) {
+    if (hasColorControls > 0.5) {
+        half luma = dot(c.rgb, half3(0.213, 0.715, 0.072));
+        c.rgb = clamp(mix(half3(luma), c.rgb, half(colorSaturation)) + half(colorBrightness) * c.a, half3(0.0), half3(c.a));
+    }
+    return c;
+}"""
+
+@Language("AGSL")
+internal const val RoundedRectRefractionShaderString = """
 uniform shader content;
 
-uniform float2 size;
-uniform float2 offset;
+uniform float2 halfSize;
+uniform float minHalfSize;
+uniform float2 coordShift;
 uniform float4 cornerRadii;
 uniform float refractionHeight;
+uniform float invRefractionHeight;
 uniform float refractionAmount;
 uniform float depthEffect;
-uniform float chromaticAberration;
+uniform float hasColorControls;
+uniform float colorSaturation;
+uniform float colorBrightness;
 
 $RoundedRectSDF
 
+$ApplyColorControls
+
 float circleMap(float x) {
-    return 1.0 - sqrt(1.0 - x * x);
+    return 1.0 - sqrt(max(0.0, 1.0 - x * x));
 }
 
 half4 main(float2 coord) {
-    float2 halfSize = size * 0.5;
-    float2 centeredCoord = (coord + offset) - halfSize;
-    float radius = radiusAt(coord, cornerRadii);
-    
+    float2 centeredCoord = coord + coordShift;
+    float radius = radiusAt(centeredCoord, cornerRadii);
+
     float sd = sdRoundedRect(centeredCoord, halfSize, radius);
     if (-sd >= refractionHeight) {
-        return content.eval(coord);
+        return applyColorControls(content.eval(coord));
     }
     sd = min(sd, 0.0);
-    
-    float d = circleMap(1.0 - -sd / refractionHeight) * refractionAmount;
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-    float2 grad = normalize(gradSdRoundedRect(centeredCoord, halfSize, gradRadius) + depthEffect * normalize(centeredCoord));
-    
+
+    float d = circleMap(1.0 + sd * invRefractionHeight) * refractionAmount;
+    float gradRadius = min(radius * 1.5, minHalfSize);
+    float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
+    if (depthEffect != 0.0) {
+        float cLen2 = dot(centeredCoord, centeredCoord);
+        if (cLen2 > 1e-6) {
+            grad = normalize(grad + depthEffect * centeredCoord * inversesqrt(cLen2));
+        }
+    }
+
     float2 refractedCoord = coord + d * grad;
-    float dispersionIntensity = chromaticAberration * ((centeredCoord.x * centeredCoord.y) / (halfSize.x * halfSize.y));
-    float2 dispersedCoord = d * grad * dispersionIntensity;
-    
+    return applyColorControls(content.eval(refractedCoord));
+}"""
+
+@Language("AGSL")
+internal const val RoundedRectRefractionWithDispersionShaderString = """
+uniform shader content;
+
+uniform float2 halfSize;
+uniform float minHalfSize;
+uniform float2 coordShift;
+uniform float4 cornerRadii;
+uniform float refractionHeight;
+uniform float invRefractionHeight;
+uniform float refractionAmount;
+uniform float depthEffect;
+uniform float dispersionScale;
+uniform float hasColorControls;
+uniform float colorSaturation;
+uniform float colorBrightness;
+
+$RoundedRectSDF
+
+$ApplyColorControls
+
+float circleMap(float x) {
+    return 1.0 - sqrt(max(0.0, 1.0 - x * x));
+}
+
+half4 main(float2 coord) {
+    float2 centeredCoord = coord + coordShift;
+    float radius = radiusAt(centeredCoord, cornerRadii);
+
+    float sd = sdRoundedRect(centeredCoord, halfSize, radius);
+    if (-sd >= refractionHeight) {
+        return applyColorControls(content.eval(coord));
+    }
+    sd = min(sd, 0.0);
+
+    float d = circleMap(1.0 + sd * invRefractionHeight) * refractionAmount;
+    float gradRadius = min(radius * 1.5, minHalfSize);
+    float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
+    if (depthEffect != 0.0) {
+        float cLen2 = dot(centeredCoord, centeredCoord);
+        if (cLen2 > 1e-6) {
+            grad = normalize(grad + depthEffect * centeredCoord * inversesqrt(cLen2));
+        }
+    }
+
+    float2 refractedDelta = d * grad;
+    float2 refractedCoord = coord + refractedDelta;
+    float dispersionIntensity = (centeredCoord.x * centeredCoord.y) * dispersionScale;
+    float2 dispersedCoord = refractedDelta * dispersionIntensity;
+
+    if (dot(dispersedCoord, dispersedCoord) < 1e-4) {
+        return applyColorControls(content.eval(refractedCoord));
+    }
+
+    float2 step1 = dispersedCoord * (1.0 / 3.0);
+    float2 step2 = dispersedCoord * (2.0 / 3.0);
+
+    const half INV_3_5 = 2.0 / 7.0;
+    const half INV_7 = 1.0 / 7.0;
+    const half INV_3 = 1.0 / 3.0;
+
     half4 color = half4(0.0);
-    
+
     half4 red = content.eval(refractedCoord + dispersedCoord);
-    color.r += red.r / 3.5;
-    color.a += red.a / 7.0;
-    
-    half4 orange = content.eval(refractedCoord + dispersedCoord * (2.0 / 3.0));
-    color.r += orange.r / 3.5;
-    color.g += orange.g / 7.0;
-    color.a += orange.a / 7.0;
-    
-    half4 yellow = content.eval(refractedCoord + dispersedCoord * (1.0 / 3.0));
-    color.r += yellow.r / 3.5;
-    color.g += yellow.g / 3.5;
-    color.a += yellow.a / 7.0;
-    
+    color.r += red.r * INV_3_5;
+    color.a += red.a * INV_7;
+
+    half4 orange = content.eval(refractedCoord + step2);
+    color.r += orange.r * INV_3_5;
+    color.g += orange.g * INV_7;
+    color.a += orange.a * INV_7;
+
+    half4 yellow = content.eval(refractedCoord + step1);
+    color.r += yellow.r * INV_3_5;
+    color.g += yellow.g * INV_3_5;
+    color.a += yellow.a * INV_7;
+
     half4 green = content.eval(refractedCoord);
-    color.g += green.g / 3.5;
-    color.a += green.a / 7.0;
-    
-    half4 cyan = content.eval(refractedCoord - dispersedCoord * (1.0 / 3.0));
-    color.g += cyan.g / 3.5;
-    color.b += cyan.b / 3.0;
-    color.a += cyan.a / 7.0;
-    
-    half4 blue = content.eval(refractedCoord - dispersedCoord * (2.0 / 3.0));
-    color.b += blue.b / 3.0;
-    color.a += blue.a / 7.0;
-    
+    color.g += green.g * INV_3_5;
+    color.a += green.a * INV_7;
+
+    half4 cyan = content.eval(refractedCoord - step1);
+    color.g += cyan.g * INV_3_5;
+    color.b += cyan.b * INV_3;
+    color.a += cyan.a * INV_7;
+
+    half4 blue = content.eval(refractedCoord - step2);
+    color.b += blue.b * INV_3;
+    color.a += blue.a * INV_7;
+
     half4 purple = content.eval(refractedCoord - dispersedCoord);
-    color.r += purple.r / 7.0;
-    color.b += purple.b / 3.0;
-    color.a += purple.a / 7.0;
-    
-    return color;
+    color.r += purple.r * INV_7;
+    color.b += purple.b * INV_3;
+    color.a += purple.a * INV_7;
+
+    return applyColorControls(color);
 }"""
 
 @Language("AGSL")
 internal const val DefaultHighlightShaderString = """
-uniform float2 size;
+uniform float2 halfSize;
+uniform float minHalfSize;
 uniform float4 cornerRadii;
 layout(color) uniform half4 color;
-uniform float angle;
+uniform float2 lightNormal;
 uniform float falloff;
 
-$RoundedRectSDF
+$RoundedRectGradSDF
 
 half4 main(float2 coord) {
-    float2 halfSize = size * 0.5;
     float2 centeredCoord = coord - halfSize;
-    float radius = radiusAt(coord, cornerRadii);
-    
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float radius = radiusAt(centeredCoord, cornerRadii);
+
+    float gradRadius = min(radius * 1.5, minHalfSize);
     float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
-    float2 normal = float2(cos(angle), sin(angle));
-    float d = dot(grad, normal);
-    float intensity = pow(abs(d), falloff);
-    return color * intensity;
+    float d = dot(grad, lightNormal);
+    float absD = abs(d);
+    float intensity = (falloff == 1.0) ? absD : pow(absD, falloff);
+    return color * half(intensity);
 }"""
 
 @Language("AGSL")
 internal const val AmbientHighlightShaderString = """
-uniform float2 size;
+uniform float2 halfSize;
+uniform float minHalfSize;
 uniform float4 cornerRadii;
-uniform float angle;
+uniform float2 lightNormal;
 uniform float falloff;
 
-$RoundedRectSDF
+$RoundedRectGradSDF
 
 half4 main(float2 coord) {
-    float2 halfSize = size * 0.5;
     float2 centeredCoord = coord - halfSize;
-    float radius = radiusAt(coord, cornerRadii);
-    
-    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float radius = radiusAt(centeredCoord, cornerRadii);
+
+    float gradRadius = min(radius * 1.5, minHalfSize);
     float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
-    float2 normal = float2(cos(angle), sin(angle));
-    float d = dot(grad, normal);
-    float intensity = pow(abs(d), falloff);
-    float t = step(0.0, d);
-    return half4(t, t, t, 1.0) * intensity;
+    float d = dot(grad, lightNormal);
+    float absD = abs(d);
+    float intensity = (falloff == 1.0) ? absD : pow(absD, falloff);
+    half t = half(step(0.0, d));
+    return half4(t, t, t, 1.0) * half(intensity);
 }"""

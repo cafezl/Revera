@@ -13,6 +13,7 @@
 package com.music.spotui.ui.immersive.shell.backdrop.highlight
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.PaintingStyle
@@ -29,7 +30,9 @@ import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.fastCoerceAtMost
 import com.music.spotui.ui.immersive.shell.backdrop.RuntimeShaderCacheImpl
 import com.music.spotui.ui.immersive.shell.backdrop.internal.ShapeProvider
@@ -39,18 +42,75 @@ import com.music.spotui.ui.immersive.shell.backdrop.internal.setRuntimeShader
 import com.music.spotui.ui.immersive.shell.backdrop.isRuntimeShaderSupported
 import kotlin.math.ceil
 
+internal class HighlightRecordCache {
+    private var hasRecord = false
+    private var lastOutline: Outline? = null
+    private var lastSize = Size.Unspecified
+    private var lastDensity = Float.NaN
+    private var lastLayoutDirection: LayoutDirection? = null
+    private var lastWidth = Dp.Unspecified
+    private var lastBlurRadius = Dp.Unspecified
+    private var lastStyle: HighlightStyle? = null
+
+    fun needsRecord(
+        outline: Outline,
+        size: Size,
+        density: Float,
+        layoutDirection: LayoutDirection,
+        width: Dp,
+        blurRadius: Dp,
+        style: HighlightStyle
+    ): Boolean {
+        if (outline is Outline.Generic) {
+            hasRecord = false
+            return true
+        }
+        val hit = hasRecord &&
+            lastOutline == outline &&
+            lastSize == size &&
+            lastDensity == density &&
+            lastLayoutDirection == layoutDirection &&
+            lastWidth == width &&
+            lastBlurRadius == blurRadius &&
+            lastStyle == style
+        if (hit) return false
+        hasRecord = true
+        lastOutline = outline
+        lastSize = size
+        lastDensity = density
+        lastLayoutDirection = layoutDirection
+        lastWidth = width
+        lastBlurRadius = blurRadius
+        lastStyle = style
+        return true
+    }
+
+    fun reset() {
+        hasRecord = false
+        lastOutline = null
+        lastSize = Size.Unspecified
+        lastDensity = Float.NaN
+        lastLayoutDirection = null
+        lastWidth = Dp.Unspecified
+        lastBlurRadius = Dp.Unspecified
+        lastStyle = null
+    }
+}
+
 internal class HighlightElement(
     val shapeProvider: ShapeProvider,
-    val highlight: () -> Highlight?
+    val highlight: () -> Highlight?,
+    val drawEnabled: (() -> Boolean)? = null
 ) : ModifierNodeElement<HighlightNode>() {
 
     override fun create(): HighlightNode {
-        return HighlightNode(shapeProvider, highlight)
+        return HighlightNode(shapeProvider, highlight, drawEnabled)
     }
 
     override fun update(node: HighlightNode) {
         node.shapeProvider = shapeProvider
         node.highlight = highlight
+        node.drawEnabled = drawEnabled
         node.invalidateDraw()
     }
 
@@ -58,6 +118,7 @@ internal class HighlightElement(
         name = "highlight"
         properties["shapeProvider"] = shapeProvider
         properties["highlight"] = highlight
+        properties["drawEnabled"] = drawEnabled
     }
 
     override fun equals(other: Any?): Boolean {
@@ -66,6 +127,7 @@ internal class HighlightElement(
 
         if (shapeProvider != other.shapeProvider) return false
         if (highlight != other.highlight) return false
+        if (drawEnabled != other.drawEnabled) return false
 
         return true
     }
@@ -73,13 +135,15 @@ internal class HighlightElement(
     override fun hashCode(): Int {
         var result = shapeProvider.hashCode()
         result = 31 * result + highlight.hashCode()
+        result = 31 * result + (drawEnabled?.hashCode() ?: 0)
         return result
     }
 }
 
 internal class HighlightNode(
     var shapeProvider: ShapeProvider,
-    var highlight: () -> Highlight?
+    var highlight: () -> Highlight?,
+    var drawEnabled: (() -> Boolean)? = null
 ) : DrawModifierNode, Modifier.Node() {
 
     override val shouldAutoInvalidate: Boolean = false
@@ -93,10 +157,13 @@ internal class HighlightNode(
     private var clipPath: Path? = null
 
     private val runtimeShaderCache = RuntimeShaderCacheImpl()
-
-    private var prevStyle: HighlightStyle? = null
+    private val recordCache = HighlightRecordCache()
+    private var prevBlurPx = Float.NaN
 
     override fun ContentDrawScope.draw() {
+        if (drawEnabled != null && !drawEnabled!!.invoke()) {
+            return drawContent()
+        }
         val highlight = highlight()
         if (highlight == null || highlight.width.value <= 0f) {
             return drawContent()
@@ -110,33 +177,46 @@ internal class HighlightNode(
             val density: Density = this
             val layoutDirection = layoutDirection
 
-            val safeSize =
-                IntSize(
-                    ceil(size.width).toInt() + 2,
-                    ceil(size.height).toInt() + 2
-                )
-
             val outline = shapeProvider.shape.createOutline(size, layoutDirection, density)
-            val clipPath =
-                if (outline is Outline.Rounded) {
-                    clipPath ?: Path().also { clipPath = it }
-                } else {
-                    null
-                }
 
-            configurePaint(highlight)
+            if (
+                recordCache.needsRecord(
+                    outline = outline,
+                    size = size,
+                    density = density.density,
+                    layoutDirection = layoutDirection,
+                    width = highlight.width,
+                    blurRadius = highlight.blurRadius,
+                    style = highlight.style
+                )
+            ) {
+                val safeSize =
+                    IntSize(
+                        ceil(size.width).toInt() + 2,
+                        ceil(size.height).toInt() + 2
+                    )
+                val clipPath =
+                    if (outline is Outline.Rounded) {
+                        clipPath ?: Path().also { clipPath = it }
+                    } else {
+                        null
+                    }
+
+                configurePaint(highlight)
+
+                highlightLayer.record(safeSize) {
+                    translate(1f, 1f) {
+                        val canvas = drawContext.canvas
+                        canvas.save()
+                        canvas.clipOutline(outline, clipPath)
+                        canvas.drawOutline(outline, paint)
+                        canvas.restore()
+                    }
+                }
+            }
 
             highlightLayer.alpha = highlight.alpha
             highlightLayer.blendMode = highlight.style.blendMode
-            highlightLayer.record(safeSize) {
-                translate(1f, 1f) {
-                    val canvas = drawContext.canvas
-                    canvas.save()
-                    canvas.clipOutline(outline, clipPath)
-                    canvas.drawOutline(outline, paint)
-                    canvas.restore()
-                }
-            }
 
             translate(-1f, -1f) {
                 drawLayer(highlightLayer)
@@ -157,13 +237,18 @@ internal class HighlightNode(
         }
         clipPath = null
         runtimeShaderCache.clear()
-        prevStyle = null
+        recordCache.reset()
+        prevBlurPx = Float.NaN
     }
 
     private fun DrawScope.configurePaint(highlight: Highlight) {
         paint.color = highlight.style.color
         paint.strokeWidth = ceil(highlight.width.toPx().fastCoerceAtMost(size.minDimension / 2f)) * 2f
-        paint.blur(highlight.blurRadius.toPx())
+        val blurPx = highlight.blurRadius.toPx()
+        if (prevBlurPx != blurPx) {
+            paint.blur(blurPx)
+            prevBlurPx = blurPx
+        }
         if (isRuntimeShaderSupported()) {
             val shader =
                 with(highlight.style) {

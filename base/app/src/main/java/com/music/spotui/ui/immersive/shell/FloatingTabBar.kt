@@ -297,8 +297,9 @@ private fun ExpandedTabs(
     // Unclipped: the lifted pill stands past the bar's edges, so it is drawn
     // here, over the bar, rather than inside the bar's clip.
     Box(modifier = modifier) {
-        // The bar's glass is exported for the lens to refract.
-        CompositionLocalProvider(LocalGlassExport provides if (glassPill) barGlass else null) {
+        // The bar's glass is exported only while the lifted selection pill needs it.
+        val exportGlass = glassPill && !pill.isFlat
+        CompositionLocalProvider(LocalGlassExport provides if (exportGlass) barGlass else null) {
         Box(
             modifier = Modifier
                 .background(colors.backgroundColor, shapes.tabBarShape)
@@ -325,7 +326,7 @@ private fun ExpandedTabs(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onSizeChanged { rowSize = it }
-                    .then(if (glassPill) Modifier.layerBackdrop(tabRow) else Modifier)
+                    .then(if (exportGlass) Modifier.layerBackdrop(tabRow) else Modifier)
                     // Keyed on whether a pill tab is selected too: the bar can be (re)composed with
                     // Search selected (it has no pill), and a handler that returned then would stay
                     // dead after the user came back to Home or Library.

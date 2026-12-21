@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.fastCoerceAtLeast
 import androidx.compose.ui.util.fastCoerceAtMost
 import com.music.spotui.ui.immersive.shell.backdrop.BackdropEffectScope
+import com.music.spotui.ui.immersive.shell.backdrop.RuntimeShader
 import com.music.spotui.ui.immersive.shell.backdrop.internal.RoundedRectRefractionShaderString
 import com.music.spotui.ui.immersive.shell.backdrop.internal.RoundedRectRefractionWithDispersionShaderString
 import com.music.spotui.ui.immersive.shell.backdrop.internal.RuntimeShaderEffect
@@ -28,7 +29,9 @@ fun BackdropEffectScope.lens(
     @FloatRange(from = 0.0) refractionHeight: Float,
     @FloatRange(from = 0.0) refractionAmount: Float,
     depthEffect: Boolean = false,
-    chromaticAberration: Boolean = false
+    chromaticAberration: Boolean = false,
+    brightness: Float = 0f,
+    saturation: Float = 1f,
 ) {
     if (!isRuntimeShaderSupported()) return
     if (refractionHeight <= 0f || refractionAmount <= 0f) return
@@ -37,44 +40,48 @@ fun BackdropEffectScope.lens(
         padding = (padding - refractionHeight).fastCoerceAtLeast(0f)
     }
 
-    val cornerRadii = cornerRadii
-    val effect =
-        if (cornerRadii != null) {
-            val shader =
-                if (!chromaticAberration) {
-                    obtainRuntimeShader(
-                        "Refraction",
-                        RoundedRectRefractionShaderString
-                    )
-                } else {
-                    obtainRuntimeShader(
-                        "RefractionWithDispersion",
-                        RoundedRectRefractionWithDispersionShaderString
-                    )
-                }
-            shader.apply {
-                setFloatUniform("size", size.width, size.height)
-                setFloatUniform("offset", -padding, -padding)
-                setFloatUniform("cornerRadii", cornerRadii)
-                setFloatUniform("refractionHeight", refractionHeight)
-                setFloatUniform("refractionAmount", -refractionAmount)
-                setFloatUniform("depthEffect", if (depthEffect) 1f else 0f)
-                if (chromaticAberration) {
-                    setFloatUniform("chromaticAberration", 1f)
-                }
-            }
-            RuntimeShaderEffect(shader, "content")
+    val shader =
+        if (!chromaticAberration) {
+            obtainRuntimeShader(
+                "Refraction",
+                RoundedRectRefractionShaderString
+            )
         } else {
-            throwUnsupportedSDFException()
+            obtainRuntimeShader(
+                "RefractionWithDispersion",
+                RoundedRectRefractionWithDispersionShaderString
+            )
         }
-    effect(effect)
+    if (!setCornerRadiiUniform(shader)) {
+        throwUnsupportedSDFException()
+    }
+    val halfW = size.width * 0.5f
+    val halfH = size.height * 0.5f
+    val hasColorControls = brightness != 0f || saturation != 1f
+    shader.apply {
+        setFloatUniform("halfSize", halfW, halfH)
+        setFloatUniform("minHalfSize", if (halfW < halfH) halfW else halfH)
+        setFloatUniform("coordShift", -padding - halfW, -padding - halfH)
+        setFloatUniform("refractionHeight", refractionHeight)
+        setFloatUniform("invRefractionHeight", 1f / refractionHeight)
+        setFloatUniform("refractionAmount", -refractionAmount)
+        setFloatUniform("depthEffect", if (depthEffect) 1f else 0f)
+        setFloatUniform("hasColorControls", if (hasColorControls) 1f else 0f)
+        setFloatUniform("colorSaturation", saturation)
+        setFloatUniform("colorBrightness", brightness)
+        if (chromaticAberration) {
+            val area = halfW * halfH
+            setFloatUniform("dispersionScale", if (area > 0f) 1f / area else 0f)
+        }
+    }
+    effect(RuntimeShaderEffect(shader, "content"))
 }
 
 // Vendored change: support for io.github.kyant0:shapes' RoundedRectangularShape was
 // dropped so the vendored sources have no external dependency; this app only passes
 // CornerBasedShape here.
-private val BackdropEffectScope.cornerRadii: FloatArray?
-    get() = when (val shape = shape) {
+private fun BackdropEffectScope.setCornerRadiiUniform(shader: RuntimeShader): Boolean =
+    when (val shape = shape) {
         is AbsoluteRoundedCornerShape -> {
             val size = size
             val maxRadius = size.minDimension / 2f
@@ -82,16 +89,12 @@ private val BackdropEffectScope.cornerRadii: FloatArray?
             // scaled-down layer; a radius in dp must follow the scale (a percent one already does).
             val full = size / contentScale
             val k = contentScale
-            val topLeft = shape.topStart.toPx(full, this) * k
-            val topRight = shape.topEnd.toPx(full, this) * k
-            val bottomRight = shape.bottomEnd.toPx(full, this) * k
-            val bottomLeft = shape.bottomStart.toPx(full, this) * k
-            floatArrayOf(
-                topLeft.fastCoerceAtMost(maxRadius),
-                topRight.fastCoerceAtMost(maxRadius),
-                bottomRight.fastCoerceAtMost(maxRadius),
-                bottomLeft.fastCoerceAtMost(maxRadius)
-            )
+            val topLeft = (shape.topStart.toPx(full, this) * k).fastCoerceAtMost(maxRadius)
+            val topRight = (shape.topEnd.toPx(full, this) * k).fastCoerceAtMost(maxRadius)
+            val bottomRight = (shape.bottomEnd.toPx(full, this) * k).fastCoerceAtMost(maxRadius)
+            val bottomLeft = (shape.bottomStart.toPx(full, this) * k).fastCoerceAtMost(maxRadius)
+            shader.setFloatUniform("cornerRadii", topLeft, topRight, bottomRight, bottomLeft)
+            true
         }
 
         is CornerBasedShape -> {
@@ -102,26 +105,22 @@ private val BackdropEffectScope.cornerRadii: FloatArray?
             val full = size / contentScale
             val k = contentScale
             val topLeft =
-                (if (isLtr) shape.topStart.toPx(full, this)
-                else shape.topEnd.toPx(full, this)) * k
+                ((if (isLtr) shape.topStart.toPx(full, this)
+                else shape.topEnd.toPx(full, this)) * k).fastCoerceAtMost(maxRadius)
             val topRight =
-                (if (isLtr) shape.topEnd.toPx(full, this)
-                else shape.topStart.toPx(full, this)) * k
+                ((if (isLtr) shape.topEnd.toPx(full, this)
+                else shape.topStart.toPx(full, this)) * k).fastCoerceAtMost(maxRadius)
             val bottomRight =
-                (if (isLtr) shape.bottomEnd.toPx(full, this)
-                else shape.bottomStart.toPx(full, this)) * k
+                ((if (isLtr) shape.bottomEnd.toPx(full, this)
+                else shape.bottomStart.toPx(full, this)) * k).fastCoerceAtMost(maxRadius)
             val bottomLeft =
-                (if (isLtr) shape.bottomStart.toPx(full, this)
-                else shape.bottomEnd.toPx(full, this)) * k
-            floatArrayOf(
-                topLeft.fastCoerceAtMost(maxRadius),
-                topRight.fastCoerceAtMost(maxRadius),
-                bottomRight.fastCoerceAtMost(maxRadius),
-                bottomLeft.fastCoerceAtMost(maxRadius)
-            )
+                ((if (isLtr) shape.bottomStart.toPx(full, this)
+                else shape.bottomEnd.toPx(full, this)) * k).fastCoerceAtMost(maxRadius)
+            shader.setFloatUniform("cornerRadii", topLeft, topRight, bottomRight, bottomLeft)
+            true
         }
 
-        else -> null
+        else -> false
     }
 
 private fun throwUnsupportedSDFException(): Nothing {

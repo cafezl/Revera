@@ -41,7 +41,8 @@ import com.music.spotui.ui.immersive.shell.backdrop.backdrops.LayerBackdrop
 import com.music.spotui.ui.immersive.shell.backdrop.backdrops.rememberLayerBackdrop
 import com.music.spotui.ui.immersive.shell.backdrop.drawBackdrop
 import com.music.spotui.ui.immersive.shell.backdrop.effects.blur
-import com.music.spotui.ui.immersive.shell.backdrop.effects.colorControls
+import com.music.spotui.ui.immersive.shell.backdrop.effects.colorControlsColorFilter
+import com.music.spotui.ui.immersive.shell.backdrop.effects.colorFilter
 import com.music.spotui.ui.immersive.shell.backdrop.effects.lens
 import com.music.spotui.ui.immersive.shell.backdrop.highlight.Highlight
 import com.music.spotui.ui.immersive.shell.backdrop.shadow.Shadow
@@ -156,6 +157,10 @@ private val GlassHighlightProvider: () -> Highlight = { GlassHighlight }
 private val RectangleShapeProvider: () -> Shape = { androidx.compose.ui.graphics.RectangleShape }
 
 /** How much the lens bulges while the glass is pressed (fraction of its refraction). */
+private const val GLASS_BRIGHTNESS = -0.03f
+private const val GLASS_SATURATION = 1.6f
+private val GlassColorFilter = colorControlsColorFilter(brightness = GLASS_BRIGHTNESS, saturation = GLASS_SATURATION)
+
 private const val PRESS_BULGE = 0.35f
 
 private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
@@ -179,6 +184,7 @@ internal fun Modifier.immersiveLiquidGlass(
     lens: Boolean = true,
     rim: Boolean = true,
     press: (() -> Float)? = null,
+    drawEnabled: (() -> Boolean)? = null,
 ): Modifier {
     val export = LocalGlassExport.current
     val backdrop = remember(page) { PageBackdrop(page) }
@@ -191,19 +197,23 @@ internal fun Modifier.immersiveLiquidGlass(
             val k = GLASS_RESOLUTION_SCALE
             val minDp = size.minDimension / k / density
             val depth = ((minDp - THIN_DP) / (LARGE_DP - THIN_DP)).coerceIn(0f, 1f)
-            // Vibrancy, and a touch darker so a bright cover behind never washes the text out.
-            colorControls(brightness = -0.03f, saturation = 1.6f)
+            // Blur first so renderEffect is null (no extra padding under TileMode.Clamp).
             blur(mix(3.5f, 14f, depth) * density * k)
             if (bend) {
                 val bulge = 1f + PRESS_BULGE * (press?.invoke() ?: 0f)
                 val height = mix((minDp * 0.42f).coerceAtMost(22f), 30f, depth)
                 val amount = height * mix(1.7f, 1.2f, depth) * bulge
+                // Vibrancy, and a touch darker so a bright cover behind never washes the text out.
                 lens(
                     refractionHeight = height * density * k,
                     refractionAmount = amount * density * k,
                     depthEffect = true,
                     chromaticAberration = true,
+                    brightness = GLASS_BRIGHTNESS,
+                    saturation = GLASS_SATURATION,
                 )
+            } else {
+                colorFilter(GlassColorFilter)
             }
         }
         block
@@ -233,9 +243,10 @@ internal fun Modifier.immersiveLiquidGlass(
         highlight = if (rim) GlassHighlightProvider else null,
         shadow = if (rim) GlassShadowProvider else null,
         layerBlock = layerBlock,
-        onDrawSurface = surface,
         exportedBackdrop = export,
+        onDrawSurface = surface,
         backdropScale = GLASS_RESOLUTION_SCALE,
+        drawEnabled = drawEnabled,
     )
 }
 

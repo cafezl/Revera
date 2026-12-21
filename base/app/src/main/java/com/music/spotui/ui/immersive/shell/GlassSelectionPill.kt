@@ -576,32 +576,43 @@ internal fun GlassSelectionPill(
     modifier: Modifier,
 ) {
     val shape = remember { RoundedCornerShape(percent = 50) }
+    val shapeProvider = remember(shape) { { shape } }
     val backdrop = remember(page, barGlass, tabRow, fillColor) {
         SelectionPillBackdrop(PageBackdrop(page), barGlass, tabRow) {
             fillColor.copy(alpha = fillColor.alpha * (1f - motion.material))
         }
     }
+    val effects = remember(motion) {
+        val block: com.music.spotui.ui.immersive.shell.backdrop.BackdropEffectScope.() -> Unit = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                lens(
+                    refractionHeight = LENS_HEIGHT.toPx() * motion.glassPresence,
+                    refractionAmount = LENS_AMOUNT.toPx() * motion.material,
+                    chromaticAberration = true,
+                )
+            }
+        }
+        block
+    }
+    val highlight = remember(motion) {
+        {
+            val alpha = motion.material * rimOf(motion.glassPresence)
+            if (alpha > 0f) Highlight.Default.copy(alpha = alpha) else null
+        }
+    }
+    val shadow = remember(motion) {
+        {
+            val alpha = motion.material * rimOf(motion.glassPresence)
+            if (alpha > 0f) PILL_SHADOW.copy(alpha = alpha) else null
+        }
+    }
     Box(
         modifier.drawBackdrop(
             backdrop = backdrop,
-            shape = { shape },
-            effects = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    lens(
-                        refractionHeight = LENS_HEIGHT.toPx() * motion.glassPresence,
-                        refractionAmount = LENS_AMOUNT.toPx() * motion.material,
-                        chromaticAberration = true,
-                    )
-                }
-            },
-            highlight = {
-                val alpha = motion.material * rimOf(motion.glassPresence)
-                if (alpha > 0f) Highlight.Default.copy(alpha = alpha) else null
-            },
-            shadow = {
-                val alpha = motion.material * rimOf(motion.glassPresence)
-                if (alpha > 0f) PILL_SHADOW.copy(alpha = alpha) else null
-            },
+            shape = shapeProvider,
+            effects = effects,
+            highlight = highlight,
+            shadow = shadow,
         ),
     )
 }

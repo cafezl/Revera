@@ -37,16 +37,18 @@ import com.music.spotui.ui.immersive.shell.backdrop.isRenderEffectSupported
 
 internal class InnerShadowElement(
     val shapeProvider: ShapeProvider,
-    val shadow: () -> InnerShadow?
+    val shadow: () -> InnerShadow?,
+    val drawEnabled: (() -> Boolean)? = null
 ) : ModifierNodeElement<InnerShadowNode>() {
 
     override fun create(): InnerShadowNode {
-        return InnerShadowNode(shapeProvider, shadow)
+        return InnerShadowNode(shapeProvider, shadow, drawEnabled)
     }
 
     override fun update(node: InnerShadowNode) {
         node.shapeProvider = shapeProvider
         node.shadow = shadow
+        node.drawEnabled = drawEnabled
         node.invalidateDraw()
     }
 
@@ -54,6 +56,7 @@ internal class InnerShadowElement(
         name = "innerShadow"
         properties["shapeProvider"] = shapeProvider
         properties["shadow"] = shadow
+        properties["drawEnabled"] = drawEnabled
     }
 
     override fun equals(other: Any?): Boolean {
@@ -62,6 +65,7 @@ internal class InnerShadowElement(
 
         if (shapeProvider != other.shapeProvider) return false
         if (shadow != other.shadow) return false
+        if (drawEnabled != other.drawEnabled) return false
 
         return true
     }
@@ -69,13 +73,15 @@ internal class InnerShadowElement(
     override fun hashCode(): Int {
         var result = shapeProvider.hashCode()
         result = 31 * result + shadow.hashCode()
+        result = 31 * result + (drawEnabled?.hashCode() ?: 0)
         return result
     }
 }
 
 internal class InnerShadowNode(
     var shapeProvider: ShapeProvider,
-    var shadow: () -> InnerShadow?
+    var shadow: () -> InnerShadow?,
+    var drawEnabled: (() -> Boolean)? = null
 ) : DrawModifierNode, Modifier.Node() {
 
     override val shouldAutoInvalidate: Boolean = false
@@ -90,6 +96,7 @@ internal class InnerShadowNode(
     override fun ContentDrawScope.draw() {
         drawContent()
 
+        if (drawEnabled != null && !drawEnabled!!.invoke()) return
         if (!isRenderEffectSupported()) return
 
         val shadow = shadow() ?: return

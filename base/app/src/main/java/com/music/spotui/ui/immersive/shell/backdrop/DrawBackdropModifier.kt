@@ -39,6 +39,7 @@ import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
@@ -77,7 +78,8 @@ fun Modifier.drawBackdrop(
     // processes far fewer pixels. Pixel-sized effect parameters (blur radius, lens
     // refraction) must be pre-multiplied by the same factor by the caller; the blur
     // hides the upscaling. 1f keeps the original full resolution behavior.
-    backdropScale: Float = 1f
+    backdropScale: Float = 1f,
+    drawEnabled: (() -> Boolean)? = null
 ): Modifier {
     val shapeProvider = ShapeProvider(shape)
     return this
@@ -92,7 +94,8 @@ fun Modifier.drawBackdrop(
             if (innerShadow != null) {
                 InnerShadowElement(
                     shapeProvider = shapeProvider,
-                    shadow = innerShadow
+                    shadow = innerShadow,
+                    drawEnabled = drawEnabled
                 )
             } else {
                 Modifier
@@ -102,7 +105,8 @@ fun Modifier.drawBackdrop(
             if (shadow != null) {
                 ShadowElement(
                     shapeProvider = shapeProvider,
-                    shadow = shadow
+                    shadow = shadow,
+                    drawEnabled = drawEnabled
                 )
             } else {
                 Modifier
@@ -112,7 +116,8 @@ fun Modifier.drawBackdrop(
             if (highlight != null) {
                 HighlightElement(
                     shapeProvider = shapeProvider,
-                    highlight = highlight
+                    highlight = highlight,
+                    drawEnabled = drawEnabled
                 )
             } else {
                 Modifier
@@ -129,7 +134,8 @@ fun Modifier.drawBackdrop(
                 onDrawBackdrop = onDrawBackdrop,
                 onDrawSurface = onDrawSurface,
                 onDrawFront = onDrawFront,
-                backdropScale = backdropScale.coerceIn(0.05f, 1f)
+                backdropScale = backdropScale.coerceIn(0.05f, 1f),
+                drawEnabled = drawEnabled
             )
         )
 }
@@ -144,7 +150,8 @@ private class DrawBackdropElement(
     val onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit,
     val onDrawSurface: (DrawScope.() -> Unit)?,
     val onDrawFront: (DrawScope.() -> Unit)?,
-    val backdropScale: Float
+    val backdropScale: Float,
+    val drawEnabled: (() -> Boolean)?
 ) : ModifierNodeElement<DrawBackdropNode>() {
 
     override fun create(): DrawBackdropNode {
@@ -158,27 +165,36 @@ private class DrawBackdropElement(
             onDrawBackdrop = onDrawBackdrop,
             onDrawSurface = onDrawSurface,
             onDrawFront = onDrawFront,
-            backdropScale = backdropScale
+            backdropScale = backdropScale,
+            drawEnabled = drawEnabled
         )
     }
 
     override fun update(node: DrawBackdropNode) {
         val effectChanged = node.effects !== effects || node.shapeProvider.innerShape != shapeProvider.innerShape ||
             node.backdropScale != backdropScale
+        val exportChanged = node.exportedBackdrop != exportedBackdrop
+        val enabledChanged = node.drawEnabled != drawEnabled
         node.backdrop = backdrop
         node.shapeProvider = shapeProvider
         node.effects = effects
         node.layerBlock = layerBlock
-        if (node.exportedBackdrop != exportedBackdrop) {
+        if (exportChanged) {
             node.exportedBackdrop?.layerCoordinates = null
             node.exportedBackdrop = exportedBackdrop
+            if (exportedBackdrop != null) {
+                exportedBackdrop.layerCoordinates = node.lastCoordinates
+            }
         }
         node.onDrawBehind = onDrawBehind
         node.onDrawBackdrop = onDrawBackdrop
         node.onDrawSurface = onDrawSurface
         node.onDrawFront = onDrawFront
         node.backdropScale = backdropScale
+        node.drawEnabled = drawEnabled
         if (effectChanged) node.invalidateDrawCache()
+        if (exportChanged && exportedBackdrop != null) node.invalidateDraw()
+        if (enabledChanged) node.invalidateDraw()
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -192,6 +208,7 @@ private class DrawBackdropElement(
         properties["onDrawBackdrop"] = onDrawBackdrop
         properties["onDrawSurface"] = onDrawSurface
         properties["onDrawFront"] = onDrawFront
+        properties["drawEnabled"] = drawEnabled
     }
 
     override fun equals(other: Any?): Boolean {
@@ -208,6 +225,7 @@ private class DrawBackdropElement(
         if (onDrawSurface != other.onDrawSurface) return false
         if (onDrawFront != other.onDrawFront) return false
         if (backdropScale != other.backdropScale) return false
+        if (drawEnabled != other.drawEnabled) return false
 
         return true
     }
@@ -223,6 +241,7 @@ private class DrawBackdropElement(
         result = 31 * result + (onDrawSurface?.hashCode() ?: 0)
         result = 31 * result + (onDrawFront?.hashCode() ?: 0)
         result = 31 * result + backdropScale.hashCode()
+        result = 31 * result + (drawEnabled?.hashCode() ?: 0)
         return result
     }
 }
@@ -237,7 +256,8 @@ private class DrawBackdropNode(
     var onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit,
     var onDrawSurface: (DrawScope.() -> Unit)?,
     var onDrawFront: (DrawScope.() -> Unit)?,
-    var backdropScale: Float
+    var backdropScale: Float,
+    var drawEnabled: (() -> Boolean)?
 ) : LayoutModifierNode, DrawModifierNode, GlobalPositionAwareModifierNode, ObserverModifierNode, Modifier.Node() {
 
     private val effectScope =
@@ -256,6 +276,8 @@ private class DrawBackdropNode(
     }
 
     private var layoutCoordinates: LayoutCoordinates? by mutableStateOf(null, neverEqualPolicy())
+    var lastCoordinates: LayoutCoordinates? = null
+        private set
     private val geometry = BackdropGeometry()
 
     private var padding by mutableFloatStateOf(0f)
@@ -344,6 +366,10 @@ private class DrawBackdropNode(
     }
 
     override fun ContentDrawScope.draw() {
+        if (drawEnabled != null && !drawEnabled!!.invoke()) {
+            drawContent()
+            return
+        }
         if (effectScope.update(this, backdropScale)) {
             updateEffects()
         }
@@ -373,6 +399,7 @@ private class DrawBackdropNode(
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (coordinates.isAttached) {
+            lastCoordinates = coordinates
             val position = coordinates.localToWindow(Offset.Zero)
             val axisX = coordinates.localToWindow(Offset(1f, 0f))
             val axisY = coordinates.localToWindow(Offset(0f, 1f))
@@ -427,6 +454,7 @@ private class DrawBackdropNode(
         effectScope.reset()
         geometry.reset()
         layoutCoordinates = null
+        lastCoordinates = null
         exportedBackdrop?.layerCoordinates = null
     }
 }
