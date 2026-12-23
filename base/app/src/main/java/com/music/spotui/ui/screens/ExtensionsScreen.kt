@@ -492,6 +492,7 @@ private fun InstalledRow(e: InstalledExtension, error: String?, status: app.mysp
                 Text(e.name, color = if (e.enabled) AppText else AppMuted, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 Spacer(Modifier.width(6.dp))
                 VersionPill(e.version)
+                if (com.music.spotui.extensions.BuiltinExtensions.contains(e.id)) Text(stringResource(R.string.extension_builtin), fontSize = 11.sp)
                 if (update) { Spacer(Modifier.width(4.dp)); ExtPill(stringResource(R.string.extensions_update_badge), AppAccent, AppAccent.copy(alpha = 0.18f)) }
             }
             when {
@@ -502,7 +503,7 @@ private fun InstalledRow(e: InstalledExtension, error: String?, status: app.mysp
             m?.let { ActionIcons(it.asks().filter { a -> a.key in e.granted }) }
             extra()
         }
-        IconButton(onClick = { askUninstall = true }) {
+        if (!com.music.spotui.extensions.BuiltinExtensions.contains(e.id)) IconButton(onClick = { askUninstall = true }) {
             Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.extension_uninstall), tint = AppMuted)
         }
         Switch(checked = e.enabled, onCheckedChange = { enable(e.id, it) })

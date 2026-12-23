@@ -1,0 +1,23 @@
+{
+  "id": "app.revera.builtin.lyrics.lrcred",
+  "name": "lrc.red",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "author": "Revera",
+  "description": "Built-in lrc.red lyrics provider. Based on Myspoti (GPL-3.0).",
+  "homepage": "https://revera.caruno.wtf/carunodev/Revera",
+  "actions": [
+    {
+      "name": "lyrics.provide",
+      "why": "Provide lyrics from lrc.red"
+    },
+    {
+      "name": "network",
+      "hosts": [
+        "lrc.red"
+      ],
+      "why": "Fetch lyrics from lrc.red"
+    }
+  ],
+  "category": "lyrics"
+}

@@ -247,4 +247,5 @@
     <string name="extensions_guide">Как установить расширения</string>
     <string name="playback_no_audio_sources">Нет включённых источников аудио. Добавьте аудиорасширение в настройках или выберите аккаунт Spotify.</string>
     <string name="playback_audio_sources_unavailable">Включённые источники аудио сейчас недоступны. Проверьте их состояние в настройках расширений.</string>
+    <string name="extension_builtin">Встроенное</string>
 </resources>

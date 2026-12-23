@@ -60,6 +60,10 @@ interface Host {
      */
     suspend fun spotify(extensionId: String, call: SpotifyCall): String = throw UnsupportedOperationException("this app has no Spotify account for extensions")
 
+    /** Pure, bounded lyrics format conversion. No network or account access. */
+    val supportsLyricsCodecs: Boolean get() = false
+    fun lyricsCodec(operation: String, input: String): String = throw UnsupportedOperationException("lyrics codecs unavailable")
+
     /** Whether the raw GraphQL operation [name] changes something. Unknown to the host: it does. */
     fun spotifyMutation(name: String): Boolean = true
 

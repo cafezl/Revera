@@ -120,6 +120,7 @@
      * page services, Spotify URLs). Each needs a spotify.* permission; removing things asks the user.
      */
     spotify: Object.freeze(spotify),
+    lyrics: Object.freeze({ codec: function (operation, input) { return parse(host.lyricsCodec(String(operation), JSON.stringify(input))); } }),
 
     notify: function (text) { host.notify(String(text)); },
 
@@ -130,7 +131,7 @@
     sources: Object.freeze({ race: function (hook, query, lanes) {
       return parse(host.sourceRace(String(hook),JSON.stringify(query),JSON.stringify(lanes)));
     } }),
-    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'raw.base64', 'results', 'download.transform', 'audio.transform', 'sources.race', 'settings.section', 'util.sleep', 'lyrics.romanize', 'artwork'].concat(parse(host.info()).mirror ? ['player.localMute'] : [], parse(host.info()).attest ? ['attest'] : [])),
+    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'raw.base64', 'results', 'download.transform', 'audio.transform', 'sources.race', 'settings.section', 'util.sleep', 'lyrics.romanize', 'artwork'].concat(parse(host.info()).mirror ? ['player.localMute'] : [], parse(host.info()).attest ? ['attest'] : [], parse(host.info()).lyricsCodecs ? ['lyrics.codecs'] : [])),
 
     /**
      * A sign-in page (webview.auth): open({ url, callback, hidden }) shows url in a web view of its

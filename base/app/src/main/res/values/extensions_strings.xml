@@ -250,4 +250,5 @@
     <string name="extensions_guide">How to install extensions</string>
     <string name="playback_no_audio_sources">No audio sources are enabled. Add an audio extension in Settings or select a Spotify account.</string>
     <string name="playback_audio_sources_unavailable">The enabled audio sources are currently unavailable. Check their status in extension settings.</string>
+    <string name="extension_builtin">Built-in</string>
 </resources>

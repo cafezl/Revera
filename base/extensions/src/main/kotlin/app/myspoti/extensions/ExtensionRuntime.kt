@@ -342,7 +342,7 @@ class ExtensionRuntime(
             ScriptableObject.putProperty(o, name, LambdaFunction(s, name, length) { _, _, _, args -> fn(args) ?: Undefined.instance })
         fun str(args: Array<Any?>, i: Int): String = args.getOrNull(i)?.takeUnless { it is Undefined }?.let { Context.toString(it) }.orEmpty()
 
-        def("info", 0) { ExtJson.encodeToString(Info.serializer(), Info(manifest.id, manifest.name, manifest.version, has(Action.PLAYBACK_MIRROR), has(Action.ATTEST))) }
+        def("info", 0) { ExtJson.encodeToString(Info.serializer(), Info(manifest.id, manifest.name, manifest.version, has(Action.PLAYBACK_MIRROR), has(Action.ATTEST), host.supportsLyricsCodecs)) }
         // No action needed; a host that fails or answers nothing gives the JVM's, never "".
         def("locale", 0) { runCatching { host.locale() }.getOrNull()?.takeIf { it.isNotBlank() } ?: java.util.Locale.getDefault().toLanguageTag() }
         def("mayProvide", 1) { a ->
@@ -427,6 +427,12 @@ class ExtensionRuntime(
         def("attestReset", 0) { attest().reset(id); null }
         def("whenOnline", 0) { need(Action.NETWORK); host.whenOnline(id); null }
         def("log", 1) { a -> host.log(id, str(a, 0).take(2_000)); null }
+        def("lyricsCodec", 2) { a ->
+            need(Action.LYRICS_PROVIDE)
+            val input = str(a, 1)
+            if (input.length > 2 * 1024 * 1024) throw error("lyrics codec input too large")
+            host.lyricsCodec(str(a, 0), input)
+        }
         def("util", 2) { a -> util(str(a, 0), str(a, 1)) }
         def("spotifyMethods", 0) { ExtJson.encodeToString(METHOD_NAMES, SpotifyMethods.names()) }
         def("spotify", 3) { a -> spotify(str(a, 0), str(a, 1), str(a, 2)) }
@@ -717,7 +723,7 @@ class ExtensionRuntime(
     }
 
     @kotlinx.serialization.Serializable
-    private data class Info(val id: String, val name: String, val version: String, val mirror: Boolean = false, val attest: Boolean = false)
+    private data class Info(val id: String, val name: String, val version: String, val mirror: Boolean = false, val attest: Boolean = false, val lyricsCodecs: Boolean = false)
 
     /** Thrown inside the script's thread when its time is up; not catchable by the script. */
     private class TimeLimit : Error("time limit")

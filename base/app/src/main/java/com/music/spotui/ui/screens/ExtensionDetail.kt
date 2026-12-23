@@ -292,14 +292,14 @@ fun ExtensionScreen(navController: NavController, id: String) {
         ExtDivider()
         ExtSection(R.string.extension_details)
         Detail(R.string.extension_detail_id, e.id, mono = true)
-        Detail(R.string.extension_detail_source, e.source)
+        Detail(R.string.extension_detail_source, if (com.music.spotui.extensions.BuiltinExtensions.contains(id)) stringResource(R.string.extension_builtin) else e.source)
         e.origin?.let { o ->
             Detail(R.string.extension_detail_github, o.repo, mono = true)
             Detail(R.string.extension_detail_ref, o.label(), mono = true)
         }
         Detail(R.string.extension_detail_sha, e.sha256.take(16) + "…", mono = true)
         Row(Modifier.padding(horizontal = 12.dp)) {
-            if (e.origin != null) TextButton(enabled = id !in checking, onClick = {
+            if (e.origin != null || com.music.spotui.extensions.BuiltinExtensions.contains(e.id)) TextButton(enabled = id !in checking, onClick = {
                 scope.launch {
                     val r = ExtensionUpdates.check(id, manual = true)
                     android.widget.Toast.makeText(ctx, ctx.getString(checkResult(r)), android.widget.Toast.LENGTH_SHORT).show()
@@ -321,7 +321,7 @@ fun ExtensionScreen(navController: NavController, id: String) {
             if (listed != null) TextButton(onClick = { navController.navigate(storeRoute(id)) }) { Text(stringResource(R.string.extension_see_in_store), color = AppAccent) }
             TextButton(onClick = pickFile) { Text(stringResource(R.string.extension_update_file), color = AppAccent) }
         }
-        OutlinedButton(onClick = { uninstall = true }, border = BorderStroke(1.dp, Warning.copy(alpha = 0.6f)), modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+        if (!com.music.spotui.extensions.BuiltinExtensions.contains(id)) OutlinedButton(onClick = { uninstall = true }, border = BorderStroke(1.dp, Warning.copy(alpha = 0.6f)), modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
             Text(stringResource(R.string.extension_uninstall), color = Warning)
         }
         ExtDivider()

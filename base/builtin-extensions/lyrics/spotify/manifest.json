@@ -1,0 +1,20 @@
+{
+  "id": "app.revera.builtin.lyrics.spotify",
+  "name": "Spotify",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "author": "Revera",
+  "description": "Built-in Spotify lyrics provider. Based on Myspoti (GPL-3.0).",
+  "homepage": "https://revera.caruno.wtf/carunodev/Revera",
+  "actions": [
+    {
+      "name": "lyrics.provide",
+      "why": "Provide lyrics from Spotify"
+    },
+    {
+      "name": "spotify.catalog",
+      "why": "Read Spotify lyrics using the signed-in account"
+    }
+  ],
+  "category": "lyrics"
+}

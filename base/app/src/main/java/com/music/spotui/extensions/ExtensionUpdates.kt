@@ -202,7 +202,7 @@ object ExtensionUpdates {
     /** Every extension from GitHub not checked for a day ([force]: all of them). */
     suspend fun checkAll(force: Boolean) {
         val now = System.currentTimeMillis()
-        Extensions.registry.value.extensions.filter { it.origin != null && (force || now - it.lastCheck > DAY_MS) }.forEach { check(it.id, manual = force) }
+        Extensions.registry.value.extensions.filter { (it.origin != null || BuiltinExtensions.contains(it.id)) && (force || now - it.lastCheck > DAY_MS) }.forEach { check(it.id, manual = force) }
     }
 
     /**
@@ -213,6 +213,16 @@ object ExtensionUpdates {
      */
     suspend fun check(id: String, manual: Boolean): Result = withContext(Dispatchers.IO) {
         val e = Extensions.registry.value.find(id) ?: return@withContext Result.FAILED
+        if (BuiltinExtensions.contains(id)) {
+            checking.value = checking.value + id
+            try {
+                val result = try { BuiltinExtensions.check(id, manual) }
+                catch (c: kotlinx.coroutines.CancellationException) { throw c }
+                catch (ex: Exception) { Extensions.log(id, "built-in update failed: ${ex.message}"); Result.FAILED }
+                if (result != Result.FAILED) Extensions.update { r -> r.find(id)?.let { r.put(it.copy(lastCheck = System.currentTimeMillis())) } ?: r }
+                return@withContext result
+            } finally { checking.value = checking.value - id }
+        }
         val origin = e.origin ?: return@withContext Result.NOT_FROM_GITHUB
         val repo = origin.gitHub() ?: return@withContext Result.NOT_FROM_GITHUB
         checking.value = checking.value + id
@@ -389,6 +399,8 @@ object ExtensionUpdates {
         val folder = File(Extensions.dir, id)
         val bytes = runCatching { File(folder, "previous.zip").readBytes() }.getOrElse { throw ExtensionException("the previous version is missing") }
         val p = ExtensionPackage.read(bytes)
+        if (p.manifest.id != id) throw ExtensionException("the previous package belongs to another extension")
+        BuiltinExtensions.verify(p)
         if (p.sha256 != prev.sha256) throw ExtensionException("the previous version changed on the phone")
         blocked(id, p.sha256)?.let { throw ExtensionException("blocked by Revera: ${it.reason.ifBlank { "no reason given" }}") }
         val refused = Extensions.manifest(id)?.let { Grants.refused(e, it) }.orEmpty()

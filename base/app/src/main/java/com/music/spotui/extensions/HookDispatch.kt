@@ -173,17 +173,23 @@ object LyricsMerge {
     }
 
     /** An extension's checked answer as the app's lyrics. */
-    fun toLyrics(r: LyricsResult): Lyrics = Lyrics(
+    fun toLyrics(r: LyricsResult): Lyrics = toLyrics(r, false)
+
+    fun toLyrics(r: LyricsResult, trustedColors: Boolean): Lyrics = Lyrics(
         lines = r.lines.map { l ->
             LyricLine(
                 timeMs = if (r.synced) l.startMs else 0,
                 text = l.text,
                 words = if (r.synced) l.words?.map { w -> LyricWord(w.startMs, w.endMs ?: 0, w.text) } else null,
                 translation = l.translation, romanization = l.romanization, voice = l.voice, background = l.background,
+                backgroundWords = if (r.synced) l.backgroundWords?.map { w -> LyricWord(w.startMs, w.endMs ?: 0, w.text) } else null,
             )
         },
         synced = r.synced,
         provider = r.provider,
         translationLanguage = r.translationLanguage,
+        language = r.language,
+        colors = r.colors?.takeIf { trustedColors }?.let { com.music.spotui.data.entity.LyricsColors(it[0], it[1], it[2]) },
+        uncapped = r.uncapped,
     )
 }

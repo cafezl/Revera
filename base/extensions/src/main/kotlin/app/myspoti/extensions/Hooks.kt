@@ -35,10 +35,10 @@ data class TrackInfo(
  * ([Line.voice]) and backing vocals ([Line.background]); a wrong type for one of them is ignored,
  * never an error.
  */
-data class LyricsResult(val provider: String, val synced: Boolean, val lines: List<Line>, val translationLanguage: String? = null) {
+data class LyricsResult(val provider: String, val synced: Boolean, val lines: List<Line>, val translationLanguage: String? = null, val language: String? = null, val colors: List<Int>? = null, val uncapped: Boolean = true) {
     data class Line(
         val startMs: Long, val endMs: Long?, val text: String, val words: List<Word>?,
-        val translation: String? = null, val romanization: String? = null, val voice: Int? = null, val background: String? = null,
+        val translation: String? = null, val romanization: String? = null, val voice: Int? = null, val background: String? = null, val backgroundWords: List<Word>? = null,
     )
     data class Word(val startMs: Long, val endMs: Long?, val text: String)
 
@@ -72,11 +72,18 @@ data class LyricsResult(val provider: String, val synced: Boolean, val lines: Li
                     ms(l["time"]) ?: 0, ms(l["end"]), text(l["text"]), words?.takeIf { it.isNotEmpty() },
                     translation = optText(l["translation"]), romanization = optText(l["romanization"]),
                     voice = voice(l["voice"]), background = optText(l["background"]),
+                    backgroundWords = (l["backgroundWords"] as? JsonArray)?.take(200)?.mapNotNull { w ->
+                        val wo = w as? JsonObject ?: return@mapNotNull null
+                        val time = ms(wo["time"]) ?: return@mapNotNull null
+                        Word(time, ms(wo["end"]), text(wo["text"]))
+                    }?.takeIf { it.isNotEmpty() },
                 )
             }
             val synced = (o["synced"] as? JsonPrimitive)?.booleanOrNull ?: raw.any { (it as JsonObject)["time"] != null }
             val language = (o["translationLanguage"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { LANGUAGE.matches(it) }
-            return LyricsResult(provider, synced, lines, language).takeIf { lines.any { it.text.isNotBlank() } }
+            val colors = (o["colors"] as? JsonArray)?.takeIf { it.size == 3 }?.mapNotNull { (it as? JsonPrimitive)?.longOrNull?.takeIf { n -> n in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt() }?.takeIf { it.size == 3 }
+            val sourceLanguage = (o["language"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { LANGUAGE.matches(it) }
+            return LyricsResult(provider, synced, lines, language, sourceLanguage, colors, (o["uncapped"] as? JsonPrimitive)?.booleanOrNull ?: true).takeIf { lines.any { it.text.isNotBlank() } }
         }
 
         private val LANGUAGE = Regex("[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8}){0,2}")

@@ -1,0 +1,24 @@
+{
+  "id": "app.revera.builtin.lyrics.genius",
+  "name": "Genius",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "author": "Revera",
+  "description": "Built-in Genius lyrics provider. Based on Myspoti (GPL-3.0).",
+  "homepage": "https://revera.caruno.wtf/carunodev/Revera",
+  "actions": [
+    {
+      "name": "lyrics.provide",
+      "why": "Provide lyrics from Genius"
+    },
+    {
+      "name": "network",
+      "hosts": [
+        "genius.com",
+        "*.genius.com"
+      ],
+      "why": "Fetch lyrics from Genius"
+    }
+  ],
+  "category": "lyrics"
+}

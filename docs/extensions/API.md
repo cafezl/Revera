@@ -1759,3 +1759,57 @@ artwork is hidden on protected surfaces and removed when its provider is disable
 Call `myspoti.ui.refresh('artwork')` after changing the mapping. Downloaded images
 are cached by URL for seven days in a separate cache capped at 32 MiB; change the
 URL to publish a new image immediately.
+
+
+### Revera built-in lyrics providers
+
+Revera bundles nine sandboxed extensions: Spotify, AMLL, BetterLyrics, LyricsPlus,
+lrc.red, Kugou, LRCLIB, NetEase and Genius. Their sources and GPL-3.0 notices live
+in `base/builtin-extensions/lyrics/<source>/`; signed packages are shipped in
+`base/app/src/main/assets/builtin-extensions/`. Built-ins appear in Installed and
+can be switched off individually. Their baseline cannot be uninstalled. An app
+upgrade preserves newer independently installed versions, settings and disabled
+state. Existing Genius preferences are retained.
+
+The app still schedules the lyrics tiers, checks recording matches, aligns word
+timings, merges backing vocals and caches results. Scripts own the service URLs,
+queries and response selection. The additive `lyrics.codecs` feature provides
+`myspoti.lyrics.codec(operation, input)` for pure, bounded format conversion:
+`ttml`, `lrclib`, `lyricsplus`, `netease`, `krc`, `genius`, plus matching and URL
+helpers. Codecs require `lyrics.provide`; they cannot make network requests or
+access an account. Spotify's script uses the existing `spotify.extras.lyrics`
+API and declares `spotify.catalog`. Every network request, including redirects,
+still checks the extension's granted hosts and local-address settings.
+
+Lyrics results additionally accept `language` and `backgroundWords` (the same
+word schema as `words`). `colors: [background, text, highlight]` uses signed ARGB
+integers and is only trusted for the authenticated Spotify built-in. Ordinary
+extensions cannot acquire Spotify's resolver preference by supplying colors.
+
+Built-in IDs under `app.revera.builtin.` are reserved. Each package is an outer
+ZIP containing exactly `payload.zip` and `publisher.sig`. The payload is a normal
+extension ZIP. The DER ECDSA P-256/SHA-256 signature covers its exact bytes,
+including the manifest ID, version, permissions, script and license. The pinned
+public key lives in the APK's `publisher.key`; a package cannot choose a new key.
+Verification runs on import, installation, startup and rollback. Imports require
+a higher version code; explicit rollback only uses the verified kept version.
+New permissions and network hosts require consent even with a valid signature.
+Updates preserve the user's enabled state and settings.
+
+To prepare a new version, increment its manifest `versionCode` and `version`,
+then sign with the publisher's private key, kept **outside** this repository:
+
+```sh
+python3 base/extensions-cli/tools/sign_builtin.py \
+  base/builtin-extensions/lyrics/lrclib /path/to/lrclib.zip /path/to/publisher.pem
+```
+
+The ZIP can be imported with “Update from file” immediately, without updating
+Revera. For the built-in update button and daily checks, publish it as
+`<source>.zip` in the Forgejo release tagged `builtin-lyrics` in
+`carunodev/Revera`. A missing release/package means there is no remote update;
+network or signature failures keep the installed version. Refresh the APK's
+matching signed asset when changing bundled source files. Tests compare bundled
+scripts and manifests with their sources to prevent shipping stale packages.
+Keep the publisher private key backed up: APK signing keys are separate and do
+not authorize built-in extension updates.

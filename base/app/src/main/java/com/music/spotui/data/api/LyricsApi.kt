@@ -10,13 +10,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 /**
@@ -35,8 +31,6 @@ import java.util.concurrent.TimeUnit
  * LRCLIB asks clients to send a descriptive User-Agent; we oblige.
  */
 object LyricsApi {
-    private const val LRCLIB = "https://lrclib.net/api"
-    private const val UA = "Revera (https://github.com/caruno-git/Revera)"
 
     /** What the resolver needs to know about a track. */
     data class Track(
@@ -234,12 +228,13 @@ object LyricsApi {
         if (track.trackId.isNotBlank()) add(Source("spotify", "Spotify", words = true))
         if (track.trackId.isNotBlank()) add(Source("amll", "AMLL TTML DB", true, allSetAside("amll")))
         add(Source("betterlyrics", "BetterLyrics", true, allSetAside("betterlyrics")))
-        add(Source("lyricsplus", "LyricsPlus", true, allSetAside(*LYRICS_PLUS.toTypedArray())))
+        add(Source("lyricsplus", "LyricsPlus", true, allSetAside("lyricsplus")))
         add(Source("lrcred", "lrc.red", true, allSetAside("lrcred")))
         add(Source("kugou", "Kugou", true, allSetAside("kugou")))
         add(Source("lrclib", "LRCLIB", false, allSetAside("lrclib")))
         add(Source("netease", "NetEase", true, allSetAside("netease")))
         if (geniusOn) add(Source("genius", "Genius", false, allSetAside("genius")))
+        removeAll { !com.music.spotui.extensions.BuiltinExtensions.enabled(it.id) }
         runCatching { com.music.spotui.extensions.Extensions.lyricsSources() }.getOrDefault(emptyList())
             .forEach { (id, name) -> add(Source("ext:$id", name)) }
     }
@@ -287,8 +282,8 @@ object LyricsApi {
                 sourceId == "kugou" -> byHand { fromKugou(title, artist, durationMs) }
                 sourceId == "lrclib" -> byHand {
                     lrclibGet(title, artist, track.album, durationSec)
-                        ?: lrclibSearch("$LRCLIB/search?track_name=${enc(title)}&artist_name=${enc(artist)}", title, artist, durationSec)
-                        ?: lrclibSearch("$LRCLIB/search?track_name=${enc(title)}", title, artist, durationSec)
+                        ?: lrclibSearch(true, title, artist, durationSec)
+                        ?: lrclibSearch(false, title, artist, durationSec)
                 }
                 sourceId == "netease" -> byHand { fromNetEaseWords(title, artist, durationMs) ?: fromNetEase(title, artist, durationSec) }
                 sourceId == "genius" -> byHand { fromGenius(title, artist) }
@@ -648,9 +643,9 @@ object LyricsApi {
             val genius = if (extraSources && geniusOn) async { asking("genius", track) { fromGenius(title, artist) } } else null
             val lrclib = asking("lrclib", track) {
                 val exact = async { lrclibGet(title, artist, track.album, durationSec) }
-                val fuzzy = async { lrclibSearch("$LRCLIB/search?track_name=${enc(title)}&artist_name=${enc(artist)}", title, artist, durationSec) }
+                val fuzzy = async { lrclibSearch(true, title, artist, durationSec) }
                 exact.await() ?: fuzzy.await()
-                    ?: lrclibSearch("$LRCLIB/search?track_name=${enc(title)}", title, artist, durationSec)
+                    ?: lrclibSearch(false, title, artist, durationSec)
             }
             val ne = netease?.await()
             // Synced beats plain; NetEase's translation and romanization follow the lines of LRCLIB when it wins.
@@ -662,83 +657,34 @@ object LyricsApi {
     }
 
     // ── 1. Spotify color-lyrics ──
-    private suspend fun fromSpotify(track: Track): Lyrics? {
-        if (track.trackId.isBlank()) return null
-        val sp = runCatching { app.myspoti.host.android.MyspotiRuntime.api.extras.lyrics("spotify:track:${track.trackId}") }
-            .onFailure { Log.d("LyricsApi", "spotify lyrics miss for ${track.trackId}: ${it.message}") }
-            .getOrNull() ?: return null
-        if (sp.lines.isEmpty()) return null
-        val bg = sp.background
-        val text = sp.text
-        val hi = sp.highlight
-        return Lyrics(
-            lines = sp.lines.map { l -> LyricLine(l.startMs, l.text, l.words?.map { w -> LyricWord(w.startMs, w.startMs, w.text) }) },
-            synced = sp.synced,
-            language = sp.language,
-            provider = sp.provider ?: "Spotify",
-            colors = if (bg != null && text != null && hi != null) LyricsColors(bg, text, hi) else null,
-        )
+    private suspend fun fromSpotify(track: Track): Lyrics? = builtin("spotify", track)
+
+    private fun builtin(source: String, track: Track, mode: String = "default"): Lyrics? {
+        if (bypass.get() != true && health.reason(source) != null) return null
+        return com.music.spotui.extensions.Extensions.builtinLyrics(source, track, mode)
+    }
+
+    internal fun builtinOutcome(source: String, outcome: app.myspoti.extensions.Outcome) {
+        when (outcome) {
+            app.myspoti.extensions.Outcome.Found, app.myspoti.extensions.Outcome.NotFound -> health.answered(source)
+            is app.myspoti.extensions.Outcome.Skipped, is app.myspoti.extensions.Outcome.SignIn -> health.skipped()
+            else -> health.failed(source, network = outcome is app.myspoti.extensions.Outcome.Network)
+        }
     }
 
     // ── 4. NetEase Cloud Music (line-synced LRC) ──
-    private fun fromNetEase(title: String, artist: String, durationSec: Int): Lyrics? {
-        val search = httpGet("https://music.163.com/api/search/get?s=${enc("$title $artist")}&type=1&limit=6", timeoutMs = 6000, provider = "netease")
-            ?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-        val songs = search.optJSONObject("result")?.optJSONArray("songs") ?: return null
-        for (i in 0 until songs.length()) {
-            val song = songs.optJSONObject(i) ?: continue
-            val songArtist = song.optJSONArray("artists")?.optJSONObject(0)?.optString("name").orEmpty()
-            if (!isPlausibleMatch(song.optString("name"), songArtist, (song.optLong("duration") / 1000).toInt(), title, artist, durationSec)) continue
-            // tlyric: a translation (in Chinese), romalrc: the romanization, both timed like the lyrics (rv=-1 asks for the latter).
-            val o = httpGet("https://music.163.com/api/song/lyric?id=${song.optLong("id")}&lv=1&kv=1&tv=-1&rv=-1", timeoutMs = 6000, provider = "netease")
-                ?.let { runCatching { JSONObject(it) }.getOrNull() } ?: continue
-            val lrc = o.optJSONObject("lrc")?.optString("lyric").orEmpty()
-            // Credit lines ("作词 : …") come first in NetEase LRC.
-            val plain = parseLrc(lrc).filter { it.text.isNotBlank() && !it.text.contains(" : ") }
-            if (plain.isEmpty()) continue
-            val lines = LyricsExtras.attach(plain,
-                parseLrc(o.optJSONObject("tlyric")?.optString("lyric").orEmpty()),
-                parseLrc(o.optJSONObject("romalrc")?.optString("lyric").orEmpty()))
-            return Lyrics(lines = lines, synced = lines.any { it.timeMs > 0 }, provider = "NetEase Cloud Music",
-                translationLanguage = if (lines.any { it.translation != null }) "zh" else null)
-        }
-        return null
-    }
+    private fun fromNetEase(title: String, artist: String, durationSec: Int): Lyrics? =
+        builtin("netease", Track("", title, artist, "", durationSec * 1000L), "line")
 
     // ── Word by word: AMLL TTML DB (community-made syllable timings, CC0, on GitHub) ──
-    private const val AMLL = "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main"
 
     /** The song's TTML in the AMLL database, by its Spotify id ([folder] "spotify-lyrics") or its NetEase id ("ncm-lyrics"). */
-    private fun fromAmll(id: String, folder: String = "spotify-lyrics"): Lyrics? {
-        if (id.isBlank() || !id.all { it.isLetterOrDigit() }) return null
-        val ttml = httpGet("$AMLL/$folder/$id.ttml", timeoutMs = 5000, provider = "amll") ?: return null
-        return parseTtml(ttml)?.copy(provider = "AMLL TTML DB")
-    }
+    private fun fromAmll(id: String, folder: String = "spotify-lyrics"): Lyrics? =
+        builtin("amll", Track(id, "", "", "", 0), folder)
 
     // ── Word by word: NetEase Cloud Music (its YRC, else the AMLL file of the same NetEase song) ──
-    private fun fromNetEaseWords(title: String, artist: String, durationMs: Long): Lyrics? {
-        val search = httpGet("https://music.163.com/api/search/get?s=${enc("$title $artist")}&type=1&limit=6", timeoutMs = 6000, provider = "netease")
-            ?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-        val songs = search.optJSONObject("result")?.optJSONArray("songs") ?: return null
-        for (i in 0 until songs.length()) {
-            val song = songs.optJSONObject(i) ?: continue
-            val songArtist = song.optJSONArray("artists")?.optJSONObject(0)?.optString("name").orEmpty()
-            if (!isPlausibleMatch(song.optString("name"), songArtist, (song.optLong("duration") / 1000).toInt(), title, artist, (durationMs / 1000).toInt())) continue
-            val id = song.optLong("id")
-            val o = httpGet("https://music.163.com/api/song/lyric/v1?id=$id&lv=-1&yv=-1&tv=-1&rv=-1", timeoutMs = 6000, provider = "netease")
-                ?.let { runCatching { JSONObject(it) }.getOrNull() }
-            val lines = o?.optJSONObject("yrc")?.optString("lyric")?.let(::parseYrc).orEmpty()
-            if (lines.isNotEmpty()) {
-                val all = LyricsExtras.attach(lines,
-                    parseLrc(o?.optJSONObject("tlyric")?.optString("lyric").orEmpty()),
-                    parseLrc(o?.optJSONObject("romalrc")?.optString("lyric").orEmpty()))
-                return Lyrics(lines = all, synced = true, provider = "NetEase Cloud Music",
-                    translationLanguage = if (all.any { it.translation != null }) "zh" else null)
-            }
-            return fromAmll(id.toString(), "ncm-lyrics")
-        }
-        return null
-    }
+    private fun fromNetEaseWords(title: String, artist: String, durationMs: Long): Lyrics? =
+        builtin("netease", Track("", title, artist, "", durationMs), "word")
 
     /**
      * NetEase's word-timed lyrics (YRC): a line per row, `[start,length]` in ms then each word as
@@ -760,28 +706,8 @@ object LyricsApi {
     private val yrcWord = Regex("""\((\d+),(\d+),\d+\)([^(]*)""")
 
     // ── 5. Genius (plain text from the song page) ──
-    private fun fromGenius(title: String, artist: String): Lyrics? {
-        // Turned off in the settings (also asked by hand, from an older menu): no request at all.
-        if (!geniusOn) return null
-        // Translation and romanization pages take some of the first hits.
-        val search = httpGet("https://genius.com/api/search/song?per_page=10&q=${enc("$title $artist")}", timeoutMs = 6000, provider = "genius")
-            ?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-        val hits = search.optJSONObject("response")?.optJSONArray("sections")?.optJSONObject(0)?.optJSONArray("hits") ?: return null
-        for (i in 0 until hits.length()) {
-            val r = hits.optJSONObject(i)?.optJSONObject("result") ?: continue
-            val primary = r.optJSONObject("primary_artist")?.optString("name").orEmpty()
-            if (!geniusMatch(r.optString("title"), r.optString("artist_names"), primary, title, artist)) continue
-            val pageUrl = r.optString("url")
-            val parsedUrl = pageUrl.toHttpUrlOrNull() ?: continue
-            if (parsedUrl.scheme != "https" || (parsedUrl.host != "genius.com" && !parsedUrl.host.endsWith(".genius.com"))) continue
-            val html = httpGet(pageUrl, timeoutMs = 8000, provider = "genius", allowedHostSuffix = "genius.com") ?: continue
-            val text = geniusText(html) ?: continue
-            val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() && !(it.startsWith("[") && it.endsWith("]")) }
-            if (lines.isEmpty()) continue
-            return Lyrics(lines = lines.map { LyricLine(0, it) }, synced = false, provider = "Genius")
-        }
-        return null
-    }
+    private fun fromGenius(title: String, artist: String): Lyrics? =
+        if (geniusOn) builtin("genius", Track("", title, artist, "", 0)) else null
 
     /**
      * A Genius hit is the song: one of its artists is ours and its title is ours, either without
@@ -805,7 +731,6 @@ object LyricsApi {
     private val geniusHeader = Regex("<div[^>]*data-exclude-from-selection=\"true\"[^>]*>", RegexOption.IGNORE_CASE)
     // Built once: tidy() runs on every line of a parsed song and every word of a word-synced one.
     private val spaces = Regex("\\s+")
-    private val htmlBreak = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
 
     /** Where the div whose content starts at [from] closes (nested divs balanced), or -1. */
     private fun divEnd(html: String, from: Int): Int {
@@ -840,42 +765,19 @@ object LyricsApi {
         }.toList()
         if (parts.isEmpty()) return null
         return parts.joinToString("\n") { part ->
-            androidx.core.text.HtmlCompat.fromHtml(withoutGeniusHeader(part).replace(htmlBreak, "\n"), androidx.core.text.HtmlCompat.FROM_HTML_MODE_LEGACY)
+            androidx.core.text.HtmlCompat.fromHtml(withoutGeniusHeader(part), androidx.core.text.HtmlCompat.FROM_HTML_MODE_LEGACY)
                 .toString()
         }.trim().takeIf { it.isNotEmpty() }
     }
 
     // ── 2. LRCLIB ──
-    private fun lrclibGet(title: String, artist: String, album: String, durationSec: Int): Lyrics? {
-        val url = buildString {
-            append("$LRCLIB/get?track_name=").append(enc(title))
-            append("&artist_name=").append(enc(artist))
-            if (album.isNotBlank()) append("&album_name=").append(enc(album))
-            if (durationSec > 0) append("&duration=").append(durationSec)
-        }
-        val o = httpGet(url, provider = "lrclib")?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-        if (!isPlausibleMatch(o.optString("trackName"), o.optString("artistName"), o.optInt("duration"), title, artist, durationSec)) return null
-        return parseLrclib(o)
-    }
+    private fun lrclibGet(title: String, artist: String, album: String, durationSec: Int): Lyrics? =
+        builtin("lrclib", Track("", title, artist, album, durationSec * 1000L), "exact")
 
-    private fun lrclibSearch(url: String, title: String, artist: String, durationSec: Int): Lyrics? {
-        val arr = httpGet(url, provider = "lrclib")?.let { runCatching { JSONArray(it) }.getOrNull() } ?: return null
-        // Of the plausible candidates, prefer synced lyrics, then the closest duration.
-        var best: JSONObject? = null
-        var bestScore = Long.MAX_VALUE
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val dur = o.optInt("duration", 0)
-            if (!isPlausibleMatch(o.optString("trackName"), o.optString("artistName"), dur, title, artist, durationSec)) continue
-            val hasSynced = o.optString("syncedLyrics").isNotBlank() && !o.isNull("syncedLyrics")
-            val diff = if (durationSec > 0 && dur > 0) kotlin.math.abs(dur - durationSec).toLong() else 0L
-            val score = diff + (if (hasSynced) 0 else 100_000)
-            if (score < bestScore) { bestScore = score; best = o }
-        }
-        return best?.let { parseLrclib(it) }
-    }
+    private fun lrclibSearch(withArtist: Boolean, title: String, artist: String, durationSec: Int): Lyrics? =
+        builtin("lrclib", Track("", title, artist, "", durationSec * 1000L), if (withArtist) "search" else "title")
 
-    private fun parseLrclib(o: JSONObject): Lyrics? {
+    internal fun parseLrclib(o: JSONObject): Lyrics? {
         val synced = o.optString("syncedLyrics").takeIf { it.isNotBlank() && !o.isNull("syncedLyrics") }
         if (synced != null) {
             val lines = parseLrc(synced)
@@ -886,21 +788,9 @@ object LyricsApi {
     }
 
     // ── Word by word: LyricsPlus (Apple Music's timing, by title / artist / length) ──
-    private const val LYRICS_PLUS_ORDER = "apple,lyricsplus,musixmatch-word,qq,deezer,musixmatch"
-    private val LYRICS_PLUS = listOf("https://lyricsplus.binimum.org", "https://lyricsplus.prjktla.my.id")
 
-    private fun fromLyricsPlus(asked: String, title: String, artist: String, durationMs: Long): Lyrics? {
-        // Apple Music first (the source wanted most), then the index's own and the others, word-timed before line-timed.
-        val q = "title=${enc(asked)}&artist=${enc(artist)}&source=$LYRICS_PLUS_ORDER" + if (durationMs > 0) "&duration=${durationMs / 1000}" else ""
-        for (base in LYRICS_PLUS) {
-            val body = httpGet("$base/v2/lyrics/get?$q", timeoutMs = 5000, provider = base) ?: continue
-            val o = runCatching { JSONObject(body) }.getOrNull() ?: continue
-            val meta = o.optJSONObject("metadata")
-            if (meta != null && !sameSong(meta.optString("title"), meta.optString("artist"), parseClock(meta.optString("totalDuration")), title, artist, durationMs)) return null
-            return lyricsPlusLines(o) ?: continue
-        }
-        return null
-    }
+    private fun fromLyricsPlus(asked: String, title: String, artist: String, durationMs: Long): Lyrics? =
+        builtin("lyricsplus", Track("", asked, artist, "", durationMs))
 
     /**
      * LyricsPlus's answer as lyrics. A line's backing vocals (`isBackground` syllables) are kept
@@ -957,28 +847,12 @@ object LyricsApi {
         return parseTtml(ttml, newParser)?.copy(provider = "BetterLyrics")
     }
 
-    private fun fromBetterLyrics(asked: String, artist: String, durationMs: Long): Lyrics? {
-        val dur = (durationMs / 1000).toInt()
-        val url = buildString {
-            append("https://lyrics-api.boidu.dev/getLyrics?s=").append(enc(asked))
-            if (artist.isNotBlank()) append("&a=").append(enc(artist))
-            if (dur > 0) append("&d=").append(dur)
-        }
-        val body = httpGet(url, timeoutMs = 5000, provider = "betterlyrics") ?: return null
-        return parseBetterLyricsJson(body)
-    }
+    private fun fromBetterLyrics(asked: String, artist: String, durationMs: Long): Lyrics? =
+        builtin("betterlyrics", Track("", asked, artist, "", durationMs))
 
     // ── Word by word: lrc.red (Apple Music TTML, found by ISRC) ──
-    private fun fromLrcRed(asked: String, title: String, artist: String, durationMs: Long): Lyrics? {
-        val search = httpGet("https://lrc.red/search.json?q=${enc("$asked $artist")}", timeoutMs = 5000, provider = "lrcred") ?: return null
-        val hits = runCatching { JSONObject(search).optJSONArray("hits") }.getOrNull() ?: return null
-        val hit = (0 until hits.length()).mapNotNull { hits.optJSONObject(it) }.firstOrNull {
-            sameSong(it.optString("title"), it.optString("artist"), (it.optDouble("duration", 0.0) * 1000).toLong(), title, artist, durationMs)
-        } ?: return null
-        val isrc = hit.optString("isrc").takeIf { it.isNotBlank() } ?: return null
-        val ttml = httpGet("https://lrc.red/s/${enc(isrc)}.ttml", timeoutMs = 6000, provider = "lrcred") ?: return null
-        return parseTtml(ttml)?.copy(provider = "Apple Music · lrc.red")
-    }
+    private fun fromLrcRed(asked: String, title: String, artist: String, durationMs: Long): Lyrics? =
+        builtin("lrcred", Track("", asked, artist, "", durationMs))
 
     /**
      * Apple Music's TTML: a <p> per line (its `ttm:agent` says who sings), a timed <span> per word,
@@ -1118,15 +992,21 @@ object LyricsApi {
     private val krcLine = Regex("""^\[(\d+),(\d+)](.*)$""")
     private val krcWord = Regex("""<(\d+),(\d+),\d+>([^<]*)""")
 
-    private fun fromKugou(title: String, artist: String, durationMs: Long): Lyrics? {
-        val search = httpGet("https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${enc("$artist - $title")}" +
-            (if (durationMs > 0) "&duration=$durationMs" else ""), timeoutMs = 5000, provider = "kugou") ?: return null
-        val cands = runCatching { JSONObject(search).optJSONArray("candidates") }.getOrNull() ?: return null
-        val c = (0 until cands.length()).mapNotNull { cands.optJSONObject(it) }.firstOrNull {
-            sameSong(it.optString("song"), it.optString("singer"), it.optLong("duration"), title, artist, durationMs)
-        } ?: return null
-        val dl = httpGet("https://lyrics.kugou.com/download?ver=1&client=pc&id=${c.optString("id")}&accesskey=${c.optString("accesskey")}&fmt=krc&charset=utf8", timeoutMs = 5000, provider = "kugou") ?: return null
-        val content = runCatching { JSONObject(dl).optString("content") }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+    private fun fromKugou(title: String, artist: String, durationMs: Long): Lyrics? =
+        builtin("kugou", Track("", title, artist, "", durationMs))
+
+    /**
+     * The same song for the word-timed sources: one of its artists is ours, the title is ours
+     * (asides left out, either may be longer), and the length is within 4 s when both are known.
+     */
+    internal fun sameSong(candTitle: String, candArtist: String, candDurationMs: Long, title: String, artist: String, durationMs: Long): Boolean {
+        if (matchKey(artist).isEmpty() || (candArtist.split(',', '&', '、', '/') + candArtist).none { LyricsMatch.sameArtist(it, artist) }) return false
+        val t = matchKey(title); val ct = matchKey(cleanTitle(candTitle))
+        if (t.isEmpty() || !(ct == t || ct.startsWith(t) || t.startsWith(ct))) return false
+        return durationMs <= 0 || candDurationMs <= 0 || kotlin.math.abs(candDurationMs - durationMs) <= 4_000
+    }
+
+    internal fun parseKugou(content: String): Lyrics? {
         val krc = runCatching {
             val raw = android.util.Base64.decode(content, android.util.Base64.DEFAULT)
             if (raw.size <= 4) return null
@@ -1147,23 +1027,12 @@ object LyricsApi {
         return Lyrics(lines, synced = true, provider = "Kugou")
     }
 
-    /**
-     * The same song for the word-timed sources: one of its artists is ours, the title is ours
-     * (asides left out, either may be longer), and the length is within 4 s when both are known.
-     */
-    internal fun sameSong(candTitle: String, candArtist: String, candDurationMs: Long, title: String, artist: String, durationMs: Long): Boolean {
-        if (matchKey(artist).isEmpty() || (candArtist.split(',', '&', '、', '/') + candArtist).none { LyricsMatch.sameArtist(it, artist) }) return false
-        val t = matchKey(title); val ct = matchKey(cleanTitle(candTitle))
-        if (t.isEmpty() || !(ct == t || ct.startsWith(t) || t.startsWith(ct))) return false
-        return durationMs <= 0 || candDurationMs <= 0 || kotlin.math.abs(candDurationMs - durationMs) <= 4_000
-    }
-
     // ── Matching ──
     // Strip the noise Spotify puts in titles that other catalogues don't have:
     // "Song - 2011 Remaster", "Song (feat. X)", "Song [Bonus Track]".
     private val featTag = Regex("""\s*[(\[][^)\]]*(feat\.?|ft\.?|with )[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
     private val bracketTag = Regex("""\s*[(\[][^)\]]*(remaster|remastered|live|version|edit|mono|stereo|deluxe|bonus)[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
-    private fun cleanTitle(title: String) =
+    internal fun cleanTitle(title: String) =
         title.substringBefore(" - ").replace(featTag, "").replace(bracketTag, "").trim()
 
     // Letters and digits only, accents and case folded away ("Rosalía" is "rosalia").
@@ -1187,7 +1056,8 @@ object LyricsApi {
 
     // LRC: each line is "[mm:ss.xx] text" (a line may carry multiple timestamps).
     private val lrcTag = Regex("""\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?]""")
-    private fun parseLrc(lrc: String): List<LyricLine> {
+    @JvmName("parseLrc")
+    internal fun parseLrc(lrc: String): List<LyricLine> {
         val out = ArrayList<LyricLine>()
         for (raw in lrc.split("\n")) {
             val tags = lrcTag.findAll(raw).toList()
@@ -1209,11 +1079,8 @@ object LyricsApi {
         return sorted.filterIndexed { i, l -> !(l.text == "♪" && i > 0 && sorted[i - 1].text == "♪") }
     }
 
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
-    private const val MAX_BODY_BYTES = 2 * 1024 * 1024
     private const val MAX_KRC_BYTES = 1024 * 1024
-    private const val MAX_REDIRECTS = 5
 
     internal val http: OkHttpClient by lazy {
         // Built-in lyrics honor the same user-granted VPN/local access as extension sources.
@@ -1240,81 +1107,6 @@ object LyricsApi {
             out.write(buf, 0, n)
         }
         return out.toByteArray()
-    }
-
-    private fun isAllowedUrl(url: HttpUrl, allowedHostSuffix: String?): Boolean {
-        if (url.scheme != "https") return false
-        val host = url.host.lowercase()
-        if (host == "localhost" || host.endsWith(".localhost") || host == "127.0.0.1" || host == "::1") return false
-        if (allowedHostSuffix != null) {
-            val suffix = allowedHostSuffix.lowercase()
-            if (host != suffix && !host.endsWith(".$suffix")) return false
-        }
-        return true
-    }
-
-    /**
-     * A GET, its body on a 200, else null. [provider] (the health id, see [LyricsHealth]): a 5xx, a
-     * 429 or an exception counts against it, any other answer (a 404 too) is an answer; a provider
-     * set aside is not asked at all, unless asked for by hand ([fetchFrom]).
-     */
-    private fun httpGet(spec: String, timeoutMs: Int = 5000, provider: String? = null, allowedHostSuffix: String? = null): String? {
-        if (provider != null && bypass.get() != true) health.reason(provider)?.let {
-            Log.d("LyricsApi", "$provider set aside ($it)")
-            health.skipped()
-            return null
-        }
-        return try {
-            com.music.spotui.data.DataSaver.check()
-            // A VPN Fake-IP tunnel may need more than the ordinary five seconds just for TLS.
-            val requestTimeoutMs = if (app.myspoti.extensions.SafeNet.localAccessAllowed())
-                maxOf(timeoutMs, 15_000) else timeoutMs
-            val client = if (requestTimeoutMs == 5000) http else http.newBuilder()
-                .connectTimeout(requestTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                .readTimeout(requestTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
-                .callTimeout((requestTimeoutMs + 2000L), TimeUnit.MILLISECONDS)
-                .build()
-            var current = spec.toHttpUrlOrNull() ?: return null
-            if (!isAllowedUrl(current, allowedHostSuffix)) return null
-            var redirects = 0
-            while (true) {
-                val req = Request.Builder()
-                    .url(current)
-                    .header("User-Agent", UA)
-                    .header("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    val code = resp.code
-                    if (code in 301..308 && code != 304) {
-                        if (++redirects > MAX_REDIRECTS) return null
-                        val loc = resp.header("Location") ?: return null
-                        val next = current.resolve(loc) ?: return null
-                        if (!isAllowedUrl(next, allowedHostSuffix)) return null
-                        current = next
-                        return@use
-                    }
-                    if (code != 200) {
-                        Log.d("LyricsApi", "HTTP $code for $spec")
-                        if (provider == null) health.skipped()
-                        else if (code >= 500 || code == 429 || code == 408) health.failed(provider)
-                        else health.answered(provider)
-                        return null
-                    }
-                    val contentLen = resp.body.contentLength()
-                    if (contentLen > MAX_BODY_BYTES) throw IOException("Response too large: $contentLen")
-                    val body = resp.body.byteStream().use { readBounded(it, MAX_BODY_BYTES) }.decodeToString()
-                    provider?.let(health::answered)
-                    return body
-                }
-            }
-            @Suppress("UNREACHABLE_CODE")
-            null
-        } catch (t: Throwable) {
-            Log.d("LyricsApi", "request failed: ${t.message}")
-            if (provider == null || t is com.music.spotui.data.DataSaver.Blocked) health.skipped()
-            else health.failed(provider, network = true)
-            null
-        }
     }
 
     /**

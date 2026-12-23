@@ -147,7 +147,7 @@ fun ImmersiveExtensionEntryScreen(navController: NavController, id: String) {
         val action = Store.action(e, installed?.versionCode, appVersion)
         val m = e.preview()
         item(key = "ext:header") {
-            ExtHeader(e.id, e.name, e.author, e.repo, e.version, e.category(), iconOf(repo, e), installed?.let { Extensions.pkg(id)?.icon })
+            ExtHeader(e.id, (if (com.music.spotui.extensions.BuiltinExtensions.contains(e.id)) stringResource(R.string.extension_builtin) + " · " else "") + e.name, e.author, e.repo, e.version, e.category(), iconOf(repo, e), installed?.let { Extensions.pkg(id)?.icon })
         }
         if (e.repo != null) item(key = "ext:rating") {
             LaunchedEffect(e.repo) { ExtensionStore.loadDownloads(e.repo!!) }
@@ -234,7 +234,7 @@ fun ImmersiveExtensionScreen(navController: NavController, id: String) {
             immersiveBlock("none") { Text(stringResource(R.string.extensions_none), style = Immersive.Subhead) }
             return@ImmersivePage
         }
-        item(key = "ext:header") { ExtHeader(e.id, e.name, e.author, e.origin?.repo, e.version, m.category(), null, pkg.icon) }
+        item(key = "ext:header") { ExtHeader(e.id, (if (com.music.spotui.extensions.BuiltinExtensions.contains(e.id)) stringResource(R.string.extension_builtin) + " · " else "") + e.name, e.author, e.origin?.repo, e.version, m.category(), null, pkg.icon) }
         if (e.updateBlocked != null || ExtensionStore.identityChanged(e)) item(key = "ext:repo-changed") { Box(CardInset) { RepoChangedWarning() } }
         if (e.sourceGone) item(key = "ext:source-gone") {
             TintedCard(Warning) { Text(stringResource(R.string.extension_source_gone), style = Immersive.Caption.copy(color = Warning)) }
@@ -314,7 +314,7 @@ fun ImmersiveExtensionScreen(navController: NavController, id: String) {
 
         immersiveGroup("details", headerRes = R.string.extension_details) {
             row { DetailRow(R.string.extension_detail_id, e.id, mono = true) }
-            row { DetailRow(R.string.extension_detail_source, e.source) }
+            row { DetailRow(R.string.extension_detail_source, if (com.music.spotui.extensions.BuiltinExtensions.contains(id)) stringResource(R.string.extension_builtin) else e.source) }
             e.origin?.let { o ->
                 row { DetailRow(R.string.extension_detail_github, o.repo, mono = true) }
                 row { DetailRow(R.string.extension_detail_ref, o.label(), mono = true) }
@@ -322,7 +322,7 @@ fun ImmersiveExtensionScreen(navController: NavController, id: String) {
             row { DetailRow(R.string.extension_detail_sha, e.sha256.take(16) + "…", mono = true) }
         }
         immersiveGroup("manage") {
-            if (e.origin != null) row {
+            if (e.origin != null || com.music.spotui.extensions.BuiltinExtensions.contains(e.id)) row {
                 ImmersiveGroupRow(stringResource(R.string.extension_check_updates), enabled = id !in checking, chevron = true, onClick = {
                     scope.launch {
                         val r = ExtensionUpdates.check(id, manual = true)
@@ -353,7 +353,7 @@ fun ImmersiveExtensionScreen(navController: NavController, id: String) {
                     openLink(ctx, app.myspoti.extensions.GitHub.reportUrl(e.id, e.version, e.origin?.repo, e.sha256))
                 })
             }
-            row { ImmersiveGroupRow(stringResource(R.string.extension_uninstall), destructive = true, onClick = { uninstall = true }) }
+            if (!com.music.spotui.extensions.BuiltinExtensions.contains(id)) row { ImmersiveGroupRow(stringResource(R.string.extension_uninstall), destructive = true, onClick = { uninstall = true }) }
         }
 
         immersiveGroup("log", headerRes = R.string.extension_log) {

@@ -41,6 +41,8 @@ object GeniusPref {
     fun set(c: Context, value: Boolean) {
         on = value
         prefs(c).edit().putBoolean(KEY, value).apply()
+        if (com.music.spotui.extensions.Extensions.isReady && com.music.spotui.extensions.BuiltinExtensions.enabled("genius") != value)
+            com.music.spotui.extensions.Extensions.setEnabled(com.music.spotui.extensions.BuiltinExtensions.id("genius"), value)
         if (!value) com.music.spotui.data.api.GeniusMeaning.forget()
         // Lyrics read from Genius before are not kept: the song is read again from the others.
         com.music.spotui.data.api.LyricsApi.forgetAll()

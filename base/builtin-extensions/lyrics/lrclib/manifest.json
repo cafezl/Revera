@@ -1,0 +1,23 @@
+{
+  "id": "app.revera.builtin.lyrics.lrclib",
+  "name": "LRCLIB",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "author": "Revera",
+  "description": "Built-in LRCLIB lyrics provider. Based on Myspoti (GPL-3.0).",
+  "homepage": "https://revera.caruno.wtf/carunodev/Revera",
+  "actions": [
+    {
+      "name": "lyrics.provide",
+      "why": "Provide lyrics from LRCLIB"
+    },
+    {
+      "name": "network",
+      "hosts": [
+        "lrclib.net"
+      ],
+      "why": "Fetch lyrics from LRCLIB"
+    }
+  ],
+  "category": "lyrics"
+}

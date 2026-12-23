@@ -169,6 +169,7 @@ object Extensions {
         if (isReady) return
         com.music.spotui.data.preferences.ExtensionNetworkPref.init(application)
         ctx = application
+        BuiltinExtensions.initialize(application)
         dir = File(application.filesDir, "extensions")
         _registry.value = Registry.read(File(dir, "registry.json")).let { r ->
             // Always-allow grants without an operation on a multiplexed endpoint (GraphQL) covered every
@@ -181,6 +182,7 @@ object Extensions {
         scope.launch {
             // Nothing is ever installed without the prompt: a folder the old debug inbox left is dropped.
             File(dir, "inbox").takeIf { it.exists() }?.deleteRecursively()
+            BuiltinExtensions.installBundled()
             ExtensionUpdates.readCachedBlocks()
             // One after the other, their sources asked only once all are loaded: a cold start is busy enough.
             // The audio sources first, then downloads and lyrics, then the rest: a song asked at launch
@@ -196,7 +198,10 @@ object Extensions {
             val (audio, rest) = on.partition { Action.AUDIO_SOURCE.key in it.granted }
             audio.forEach { start(it, probe = false) }
             audioStarted.complete(Unit)
-            rest.forEach { start(it, probe = false) }
+            val (builtins, addOns) = rest.partition { BuiltinExtensions.contains(it.id) }
+            builtins.forEach { start(it, probe = false) }
+            builtinsStarted.complete(Unit)
+            addOns.forEach { start(it, probe = false) }
             started.complete(Unit)
             refreshProvided()
             probeAll()
@@ -353,16 +358,22 @@ object Extensions {
      * The version it replaces is kept as `previous.zip`.
      */
     suspend fun install(
-        zip: ByteArray, p: ExtensionPackage, granted: Set<String>, source: String,
+        zip: ByteArray, supplied: ExtensionPackage, granted: Set<String>, source: String,
         clashes: List<Clash> = emptyList(), keepNew: (Clash) -> Boolean = { true }, noticeAccepted: Boolean = true,
         origin: app.myspoti.extensions.Origin? = null, accepted: Boolean = true,
     ) = withContext(Dispatchers.IO) {
+        // Re-read the exact bytes that will be stored; callers cannot substitute a parsed manifest.
+        val p = ExtensionPackage.read(zip)
+        if (p.sha256 != supplied.sha256 || p.manifest.id != supplied.manifest.id) throw ExtensionException("package changed before installation")
+        BuiltinExtensions.verify(p)
         val id = p.manifest.id
         ExtensionUpdates.blocked(id, p.sha256)?.let { throw ExtensionException("blocked by Revera: ${it.reason.ifBlank { "no reason given" }}") }
         // Under the extension's start lock: a start racing this update never sees the new package
         // beside the old entry (it read as "changed on the phone" and turned the extension off).
         val (e, before) = synchronized(startLocks.getOrPut(id) { Any() }) {
             val before = _registry.value.find(id)
+            if (BuiltinExtensions.contains(id) && before != null && p.sha256 != before.sha256 && p.manifest.versionCode <= before.versionCode)
+                throw ExtensionException("built-in updates need a higher version code")
             val beforeManifest = before?.let { manifest(id) }
             stop(id)
             val folder = File(dir, id).apply { mkdirs() }
@@ -380,7 +391,7 @@ object Extensions {
             clashes.filter { keepNew(it) && it.kind != Clash.Kind.EXCLUSIVE }.forEach { stop(it.otherId); log(it.otherId, "turned off: replaced by $id") }
             val e = InstalledExtension(
                 id = id, name = p.manifest.name, version = p.manifest.version, versionCode = p.manifest.versionCode,
-                author = p.manifest.author, sha256 = p.sha256, granted = granted, enabled = !startOff,
+                author = p.manifest.author, sha256 = p.sha256, granted = granted, enabled = !startOff && (before?.enabled ?: true),
                 disabledReason = if (startOff) "kept the extension it conflicts with" else null,
                 installedAt = before?.installedAt ?: System.currentTimeMillis(), source = source,
                 origin = origin ?: before?.origin,
@@ -405,6 +416,7 @@ object Extensions {
     }
 
     suspend fun uninstall(id: String) = withContext(Dispatchers.IO) {
+        if (BuiltinExtensions.contains(id)) { setEnabled(id, false).join(); return@withContext }
         stop(id)
         update { it.remove(id) }
         packages.remove(id); stores.remove(id); settings.keys.removeAll { it.endsWith("\u0000$id") }; logs.remove(id)
@@ -436,6 +448,8 @@ object Extensions {
             update { it.put(e.copy(enabled = false)) }
             log(id, "turned off")
         }
+        if (id == BuiltinExtensions.id("genius") && com.music.spotui.data.preferences.GeniusPref.on != on)
+            com.music.spotui.data.preferences.GeniusPref.set(ctx, on)
     }
 
     /**
@@ -785,7 +799,7 @@ object Extensions {
     /** The extensions that have a page (webview.page granted). */
     fun hasPage(id: String): Boolean = runtimes[id]?.provides(Hook.PAGE) == true
 
-    fun hasLyrics(): Boolean { providedState.value; return isReady && providing(Hook.LYRICS).isNotEmpty() }
+    fun hasLyrics(): Boolean { providedState.value; return isReady && providing(Hook.LYRICS).any { !BuiltinExtensions.contains(it.first) } }
 
     fun hasRomanizer(): Boolean { providedState.value; return isReady && providing(Hook.LYRICS_ROMANIZE).isNotEmpty() }
 
@@ -978,7 +992,7 @@ object Extensions {
     suspend fun lyrics(track: TrackInfo): Lyrics? {
         if (!isReady) return null
         val input = track.toJson()
-        return HookDispatch.bestInOrder(available(Hook.LYRICS), LyricsMerge::rank) { (id, rt) ->
+        return HookDispatch.bestInOrder(available(Hook.LYRICS).filterNot { BuiltinExtensions.contains(it.first) }, LyricsMerge::rank) { (id, rt) ->
             ask(id, rt, Hook.LYRICS, input, LYRICS_MS) { LyricsResult.parse(it, rt.manifest.name) }.value?.let(LyricsMerge::toLyrics)
         }?.let { (c, l) -> log(c.first, "lyrics for ${track.title}: ${l.lines.size} lines"); did(Area.LYRICS, c.first, "Lyrics of ${track.title} from ${c.second.manifest.name}"); l }
     }
@@ -1682,6 +1696,7 @@ object Extensions {
     private val started = kotlinx.coroutines.CompletableDeferred<Unit>()
     /** The audio-source extensions on at launch have been started (they start first). */
     private val audioStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+    private val builtinsStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
 
     /**
      * Starts [e] unless that very package already runs. One start of an extension at a time: an
@@ -1696,6 +1711,7 @@ object Extensions {
         if (!e.enabled) return
         if (runtimes.containsKey(e.id)) { if (runningSha[e.id] == e.sha256) return else stop(e.id) }
         val p = pkg(e.id) ?: return disable(e.id, "its package is missing")
+        try { BuiltinExtensions.verify(p) } catch (ex: ExtensionException) { return disable(e.id, ex.message ?: "publisher verification failed") }
         if (p.sha256 != e.sha256) return disable(e.id, "its package changed on the phone")
         ExtensionUpdates.blocked(e.id, e.sha256)?.let { return disable(e.id, "blocked by Revera: ${it.reason.ifBlank { "no reason given" }}") }
         // Unticked back when the prompt allowed it: it waits for the user's OK on its page.
@@ -1842,8 +1858,17 @@ object Extensions {
 
         override fun http(extensionId: String, request: HttpRequest): HttpResponse {
             if (com.music.spotui.data.DataSaver.active) throw IllegalStateException("the data saver is on")
+            if (BuiltinExtensions.contains(extensionId)) {
+                val timeout = if (app.myspoti.extensions.SafeNet.localAccessAllowed()) maxOf(request.timeout, 15_000) else request.timeout
+                val response = BasicHttp.send(request.copy(timeout = timeout), "Revera (https://revera.caruno.wtf/carunodev/Revera)", com.music.spotui.data.api.LyricsApi.http)
+                if (response.body.toByteArray().size > 2 * 1024 * 1024) throw java.io.IOException("lyrics response exceeds 2 MiB")
+                return response
+            }
             return BasicHttp.send(request, userAgent(extensionId))
         }
+
+        override val supportsLyricsCodecs: Boolean = true
+        override fun lyricsCodec(operation: String, input: String): String = com.music.spotui.data.api.LyricsCodec.call(operation, input)
 
         override fun log(extensionId: String, message: String) = Extensions.log(extensionId, message)
 
@@ -1970,9 +1995,26 @@ object Extensions {
     ): Map<Int, String> =
         if (!hasRomanizer()) emptyMap() else romanize(trackInfo(trackId, title, artist, album, durationMs, cover), language, lines)
 
+    /** Built-in providers are scheduled by LyricsApi, using the same sandbox and grants as add-ons. */
+    fun builtinLyrics(source: String, track: com.music.spotui.data.api.LyricsApi.Track, mode: String): Lyrics? {
+        if (!isReady) return null
+        kotlinx.coroutines.runBlocking { builtinsStarted.await() }
+        val id = BuiltinExtensions.id(source)
+        val e = _registry.value.find(id)?.takeIf { it.enabled && Action.LYRICS_PROVIDE.key in it.granted } ?: return null
+        val rt = runtimes[id]?.takeIf { it.provides(Hook.LYRICS) } ?: return null
+        val input = org.json.JSONObject(trackInfo(track.trackId, track.title, track.artist, track.album, track.durationMs, track.coverUrl).toJson()).put("mode", mode).toString()
+        // Multi-request providers and VPN TLS retain the built-in resolver's budgets.
+        val budget = if (app.myspoti.extensions.SafeNet.localAccessAllowed()) 60_000L else 30_000L
+        val at = System.currentTimeMillis()
+        val (result, outcome) = callNow(e.id, rt, Hook.LYRICS, input, budget) { LyricsResult.parse(it, rt.manifest.name) }
+        noted(e.id, Hook.LYRICS, outcome, System.currentTimeMillis() - at)
+        com.music.spotui.data.api.LyricsApi.builtinOutcome(source, outcome)
+        return result?.let { LyricsMerge.toLyrics(it, trustedColors = source == "spotify") }
+    }
+
     /** The running extensions giving lyrics, in their order: (id, name). For the "Try another source" list. */
     fun lyricsSources(): List<Pair<String, String>> =
-        if (!isReady) emptyList() else providing(Hook.LYRICS).map { (id, rt) -> id to rt.manifest.name }
+        if (!isReady) emptyList() else providing(Hook.LYRICS).filterNot { BuiltinExtensions.contains(it.first) }.map { (id, rt) -> id to rt.manifest.name }
 
     /** The lyrics of extension [id] alone (asked even when set aside: the user chose it), or null. */
     suspend fun lyricsFromExtension(id: String, trackId: String, title: String, artist: String, album: String, durationMs: Long, cover: String?): Lyrics? {

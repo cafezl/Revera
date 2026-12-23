@@ -1,0 +1,23 @@
+{
+  "id": "app.revera.builtin.lyrics.betterlyrics",
+  "name": "BetterLyrics",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "author": "Revera",
+  "description": "Built-in BetterLyrics lyrics provider. Based on Myspoti (GPL-3.0).",
+  "homepage": "https://revera.caruno.wtf/carunodev/Revera",
+  "actions": [
+    {
+      "name": "lyrics.provide",
+      "why": "Provide lyrics from BetterLyrics"
+    },
+    {
+      "name": "network",
+      "hosts": [
+        "lyrics-api.boidu.dev"
+      ],
+      "why": "Fetch lyrics from BetterLyrics"
+    }
+  ],
+  "category": "lyrics"
+}

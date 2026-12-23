@@ -37,7 +37,9 @@ class LyricsKeptTest {
         val track = LyricsApi.Track("", "Song", "Artist", "Album", 1000, offlineKey = "ytm-vidAAAAAAA1")
         org.junit.Assert.assertEquals("", track.trackId)
         org.junit.Assert.assertEquals("ytm-vidAAAAAAA1", track.offlineKey)
-        org.junit.Assert.assertTrue(track.key.startsWith("metadata:"))
+        org.junit.Assert.assertEquals("ytmusic:track:vidAAAAAAA1", track.key)
+        org.junit.Assert.assertFalse(track.key.startsWith("spotify:"))
+        org.junit.Assert.assertTrue(track.copy(offlineKey = "unknown").key.startsWith("metadata:"))
     }
 
     @Test fun syncedAndPlainLyricsAreKeptWithADownload() {

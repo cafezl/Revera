@@ -450,7 +450,7 @@ private fun InstalledRow(
             }
         },
         trailing = {
-            ImmersiveRowIcon(Icons.Rounded.DeleteOutline, stringResource(R.string.extension_uninstall), onClick = { askUninstall = true })
+            if (!com.music.spotui.extensions.BuiltinExtensions.contains(e.id)) ImmersiveRowIcon(Icons.Rounded.DeleteOutline, stringResource(R.string.extension_uninstall), onClick = { askUninstall = true })
             ImmersiveSwitch(e.enabled) { enable(e.id, it) }
         },
     ) {
@@ -459,6 +459,7 @@ private fun InstalledRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             Spacer(Modifier.width(6.dp))
             VersionPill(e.version)
+            if (com.music.spotui.extensions.BuiltinExtensions.contains(e.id)) Text(stringResource(R.string.extension_builtin), fontSize = 11.sp)
             if (update) {
                 Spacer(Modifier.width(4.dp))
                 ExtPill(stringResource(R.string.extensions_update_badge), Immersive.Accent, Immersive.Accent.copy(alpha = 0.18f))
