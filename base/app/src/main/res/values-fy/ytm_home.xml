@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ytm_pinned">Fêstset</string>
+    <string name="ytm_pin_speed_dial">Oan fluchkeuze fêstsette</string>
+    <string name="ytm_unpin_speed_dial">Fan fluchkeuze losmeitsje</string>
+    <string name="ytm_save_library">Yn bibleteek bewarje</string>
+    <string name="ytm_remove_library">Ut bibleteek fuortsmite</string>
+    <string name="ytm_unlike">Ut moaie muzyk fuortsmite</string>
+    <string name="ytm_open">Iepenje</string>
+    <string name="ytm_not_interested">Net ynteressearre</string>
+    <string name="ytm_load_more_error">Koe net mear oanbefellings lade</string>
+    <string name="ytm_browse_error">Koe dizze seleksje net lade</string>
+    <string name="ytm_playback_failed">YouTube Music koe it ôfspyljen net starte.</string>
+    <string name="ytm_stream_rejected">YouTube wegere de audiostream (SABR).</string>
+    <string name="ytm_start_timeout">Tiidlimyt foar ôfspyljen fan YouTube Music ferstrûpt.</string>
+    <string name="ytm_stream_failed">Ofspyljen op YouTube Music mislearre (%1$s).</string>
+    <string name="ytm_like">Moai fine</string>
+    <string name="ytm_dislike">Net moai fine</string>
+    <string name="ytm_undislike">Net moai fine fuortsmite</string>
+    <string name="ytm_rename_playlist">Ofspyllist omneame</string>
+    <string name="ytm_delete_playlist">Ofspyllist wiskje</string>
+    <string name="ytm_save">Bewarje</string>
+    <string name="ytm_queue_filters_loading">YTM-oanbefellings lade…</string>
+    <string name="ytm_queue_filters_error">Koe YTM-oanbefellings net lade</string>
+    <string name="ytm_queue_filters_empty">YTM hat gjin wachtrigefilters foar dit nûmer</string>
+    <string name="ytm_queue_filter_applied">Oanbefellings: %1$s</string>
+    <string name="ytm_radio_queue_loading">Radio-oanbefellings lade…</string>
+    <string name="ytm_continue_after_playlist_title">Trochgean nei ôfspyllist</string>
+    <string name="ytm_continue_after_playlist_detail">Spylje ferlykbere nûmers op YouTube Music nei it lêste nûmer fan de ôfspyllist. Fereasket Automatysk ôfspylje en in ynternetferbining.</string>
+</resources>

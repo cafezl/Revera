@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_automix_session">DJ-sesje</string>
+    <string name="settings_automix_session_detail">Lit oergongen begjinne op in muzikaal diel foar de ein. Skeakelje út om mear fan elk nûmer te hâlden.</string>
+    <string name="settings_automix_segue">Plan-basearre oergongen</string>
+    <string name="settings_automix_segue_detail">In nije manier om oergongen te kiezen en ôf te spyljen, mei strangere grinzen: in pear kin ûnmikst bliuwe. Skeakelje út om werom te gean nei de foarige.</string>
+</resources>

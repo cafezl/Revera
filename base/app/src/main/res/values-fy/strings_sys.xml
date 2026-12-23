@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sys_update_open_page">Utjefteside iepenje</string>
+    <string name="sys_update_conflict">Android wegere dizze ferzje oer de ynstallearre app hinne: hy is ûndertekene mei in oare kaai. Laad him yn fan de utjefteside, en ferwiderje dizze app earst as Android dêrom freget.</string>
+</resources>

@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wallpaper_title">Eftergrûn</string>
+    <string name="wallpaper_detail">In ôfbylding of fideo efter eltse side</string>
+    <string name="wallpaper_value_off">Ut</string>
+    <string name="wallpaper_value_picture">Ofbylding</string>
+    <string name="wallpaper_value_video">Fideo</string>
+    <string name="wallpaper_section_source">Kieze</string>
+    <string name="wallpaper_phone">Fan dyn tillefoan</string>
+    <string name="wallpaper_phone_detail">In ôfbylding of fideo; it wurdt yn de app kopiearre, dat it spilet ek sûnder ferbining</string>
+    <string name="wallpaper_link_title">Fan in keppeling</string>
+    <string name="wallpaper_link_detail">In https-adres fan in ôfbylding of fideo</string>
+    <string name="wallpaper_link_hint">https://…</string>
+    <string name="wallpaper_link_picture">Brûk as ôfbylding</string>
+    <string name="wallpaper_link_video">Brûk as fideo</string>
+    <string name="wallpaper_link_bad">Dat is gjin https-adres op in iepenbiere side.</string>
+    <string name="wallpaper_section_packs">Fan dyn útwreidingen</string>
+    <string name="wallpaper_packs_none">Utwreidingen dy\'t eftergrûnen oanbiede toane se hjir.</string>
+    <string name="wallpaper_video_badge">Fideo</string>
+    <string name="wallpaper_picture_badge">Ofbylding</string>
+    <string name="wallpaper_section_dim">Dimpje</string>
+    <string name="wallpaper_dim">Dimpje</string>
+    <string name="wallpaper_dim_value">%1$d%%</string>
+    <string name="wallpaper_dim_detail">De sidekleur dekt de eftergrûn ôf, sadat de tekst goed lêsber bliuwt.</string>
+    <string name="wallpaper_remove">Eftergrûn fuortsmite</string>
+    <string name="wallpaper_note">Fideo\'s spylje sûnder lûd, en stopje as de app net op it skerm is of de enerzjybesparring oan stiet. Spilers en folslein-skerm hoezen hâlde harren eigen uterlik.</string>
+    <string name="wallpaper_hidden_black">Ferburgen wylst de swarte eftergrûn oan stiet.</string>
+    <string name="wallpaper_hidden_extension">Ferburgen: de útwreiding dêr\'t dizze eftergrûn wei komt stiet út.</string>
+    <string name="wallpaper_too_big">Dat bestân is te grut (25 MB foar in ôfbylding, 250 MB foar in fideo).</string>
+    <string name="wallpaper_unsupported">Dat bestân is gjin ôfbylding of fideo dy\'t de tillefoan toane kin.</string>
+    <string name="wallpaper_failed">It bestân koe net lêzen wurde.</string>
+</resources>

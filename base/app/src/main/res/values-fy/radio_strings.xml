@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_radio_title">Live Radio</string>
+    <string name="live_radio_subtitle">Ynternetradiostasjons, út it fergeze oersjoch fan radio-browser.info</string>
+    <string name="live_radio_search_hint">Sykje stasjons</string>
+    <string name="live_radio_popular">Populêre stasjons</string>
+    <string name="live_radio_search_results">Sykresultaten</string>
+    <string name="live_radio_favorites">Favoriten</string>
+    <string name="live_radio_favorite">Oan favoriten tafoegje</string>
+    <string name="live_radio_unfavorite">Ut favoriten fuortsmite</string>
+    <string name="live_radio_no_results">Gjin stasjons fûn</string>
+    <string name="live_radio_error">It radio-oersjoch koe net berikt wurde. Kontrolearje dyn ferbining en besykje it opnij.</string>
+    <string name="live_radio_settings_title">Live Radio</string>
+    <string name="live_radio_settings_detail">Foeget in map Live Radio ta oan Dyn bibleteek, ûnder Lokale bestannen. Sykopdrachten geane nei radio-browser.info; it logo en de stream fan elk stasjon komme fan de eigen server fan dat stasjon.</string>
+    <string name="live_radio_reorder_hint">Sleep in stasjon oan it hânfet om it te ferpleatsen</string>
+    <string name="live_radio_shuffle">In willekeurich stasjon ôfspylje</string>
+    <string name="live_radio_shuffle_none">Gjin wurkjend stasjon fûn. Besykje it opnij.</string>
+</resources>

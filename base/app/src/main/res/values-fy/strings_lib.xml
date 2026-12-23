@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="lib_radio_unplayable">
+        <item quantity="one">%d ekstra stasjon komt oerien, mar it streamt ûnfersifere (http) of yn HLS, wat de app noch net ôfspylje kin.</item>
+        <item quantity="other">%d ekstra stasjons komme oerien, mar se streame ûnfersifere (http) of yn HLS, wat de app noch net ôfspylje kin.</item>
+    </plurals>
+</resources>

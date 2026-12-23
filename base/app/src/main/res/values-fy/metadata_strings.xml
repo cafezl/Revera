@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="metadata_title">Metadata</string>
+    <string name="metadata_footer">Sykopdrachten, albums en artysten komme fan dizze tsjinsten, fan boppen nei ûnderen frege. Itselde nûmer dat twa kear fûn wurdt, ferskynt ien kear. In útskeakele tsjinst wurdt nea frege.</string>
+    <string name="metadata_spotify_detail">Dyn akkount, wylstst oanmeld bist</string>
+    <string name="metadata_signed_out">Net frege: gjin akkount oanmeld</string>
+    <string name="metadata_asked">Frege</string>
+    <string name="metadata_off">Ut: nea frege</string>
+    <string name="metadata_reset">Tebek nei standertfolchoarder</string>
+    <string name="metadata_not_on_spotify">Net fûn op Spotify: dit nûmer kin noch net spylje</string>
+    <string name="metadata_spotify_no_answer">Spotify antwurde net: tik opnij op it nûmer</string>
+    <string name="metadata_switch">%1$s freegje</string>
+</resources>

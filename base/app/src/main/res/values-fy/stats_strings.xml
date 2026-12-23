@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="stats_tab_spotify">Op Spotify</string>
+    <string name="stats_tab_phone">Op dizze tillefoan</string>
+    <string name="stats_range_short">Lêste 4 wiken</string>
+    <string name="stats_range_medium">Lêste 6 moannen</string>
+    <string name="stats_range_long">Lêste jier</string>
+    <string name="stats_artists_ranked">%1$d artysten yn dyn harkgedrach</string>
+    <string name="stats_empty">Spotify hat noch gjin topartysten of nûmers foar dizze perioade. Bliuw harkjen en kom letter werom.</string>
+    <string name="stats_failed">Spotify hat dyn statistiken net ferstjoerd.</string>
+    <string name="stats_spotify_note">Rangskikt troch Spotify op basis fan alles wat dit akkount spile hat, op elk apparaat. Spotify dielt gjin ôfspyloantallen of harke minuten: de minuten ûnder \"Op dizze tillefoan\" binne Revera\'s eigen telling.</string>
+    <string name="stats_weekly_minutes">Minuten yn \'e wike</string>
+    <string name="stats_this_week">Dizze wike: %1$d min</string>
+    <string name="stats_listening_stats">Harkstatistiken</string>
+    <string name="friends_title">Freone-aktiviteit</string>
+    <string name="friends_now">No</string>
+    <string name="friends_empty">Noch gjin freone-aktiviteit. Freonen dy\'tst folgest en dy\'t harren harkaktiviteit op Spotify diele, ferskine hjir.</string>
+    <string name="friends_failed">Spotify hat de freone-aktiviteit net ferstjoerd.</string>
+    <string name="friends_refresh">Ferfarskje</string>
+    <string name="artist_top_short">Dyn #%1$d artyst fan de lêste 4 wiken</string>
+    <string name="artist_top_medium">Dyn #%1$d artyst fan de lêste 6 moannen</string>
+    <string name="artist_top_long">Dyn #%1$d artyst fan it lêste jier</string>
+</resources>

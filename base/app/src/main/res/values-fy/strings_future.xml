@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_native_audio_title">Eigen spiler (eksperiminteel)</string>
+    <string name="settings_native_audio_detail">De nûmers fan it akkount wurde ôfspile troch de eigen spiler fan de app yn plak fan de ferburgen webside. Yn proef: sortearre listen spylje yn harren eigen folchoarder, en guon knoppen kinne fertraging hawwe.</string>
+    <string name="welcome_rotate_sources">út de boarnen dy\'tst kiest.</string>
+    <string name="welcome_rotate_mix">mikst as in DJ-set.</string>
+    <string name="album_label">Label: %1$s</string>
+    <string name="settings_automix_options">Opsjes</string>
+    <string name="settings_automix_analysis">Analyze</string>
+    <string name="settings_automix_display">Werjefte</string>
+    <string name="settings_automix_duration_auto">Automatysk</string>
+    <string name="settings_automix_duration_none">Gjin limyt</string>
+    <string name="settings_automix_seconds">%1$d s</string>
+    <string name="settings_local_files_shown">Lokale bestannen toane</string>
+    <string name="settings_local_files_shown_detail">De rige Lokale bestannen yn dyn Bibleteek. Ut: ferburgen; gjin bestân wurdt oanrekke.</string>
+    <string name="pass_section">Oare apparaten</string>
+    <string name="pass_send">Stjoere nei in oar apparaat</string>
+    <string name="pass_send_detail">Scan de koade op dyn TV, kompjûter of oare tillefoan: dy krijt dyn ynstellings, útwreidingen en oanmelding.</string>
+    <string name="pass_receive">Untfange fan in oar apparaat</string>
+    <string name="pass_receive_detail">Toan in koade dy\'t dyn tillefoan scanne kin.</string>
+    <string name="pass_receive_title">Scan dizze koade mei dyn tillefoan</string>
+    <string name="pass_receive_hint">Rjochtsje de kamera fan dyn tillefoan derop, of op de tillefoan: Ynstellings › Oare apparaten › Stjoere nei in oar apparaat. Beide moatte op itselde Wi-Fi-netwurk sitte.</string>
+    <string name="pass_no_network">Gjin Wi-Fi-netwurk: ferbyn dit apparaat mei itselde Wi-Fi-netwurk as dyn tillefoan.</string>
+    <string name="pass_received">Untfongen fan %1$s. De app start opnij.</string>
+    <string name="pass_confirm_title">Stjoere nei %1$s?</string>
+    <string name="pass_confirm_text">Dyn ynstellings, útwreidingen en Spotify-oanmelding wurde streekrjocht en fersifere oer dyn Wi-Fi nei dit apparaat kopiearre. Stjoer se allinnich nei dyn eigen apparaten.</string>
+    <string name="pass_send_action">Stjoere</string>
+    <string name="pass_sent">Ferstjoerd nei %1$s</string>
+    <string name="pass_failed">Net ferstjoerd: %1$s</string>
+    <string name="pass_not_invite">Dit is gjin koade fan dizze app.</string>
+    <string name="pass_scan_unavailable">Gjin koadescanner op dizze tillefoan (Google Play-tsjinsten).</string>
+    <string name="pass_sign_in_with_device">Oanmelde mei dyn tillefoan</string>
+    <string name="pass_link_warning">Iepene fia in keppeling. Stjoer allinnich ast dizze koade krekt op it skerm fan dyn eigen apparaat scand hast.</string>
+    <string name="pass_need_sign_in">Meld dy earst oan op dizze tillefoan en scan de koade dan opnij.</string>
+    <string name="settings_genius_title">Genius</string>
+    <string name="settings_genius_detail">Wat nûmers betsjutte en de annotaasjes by harren rigels, plus Genius-lietteksten as gjin oare boarne se hat. Ut: neat wurdt oan Genius frege.</string>
+    <string name="welcome_start">Begjinne</string>
+    <string name="setup_account_spotify_next">Hjirnei meldst dy oan op de eigen side fan Spotify. Revera sjocht dyn wachtwurd nea.</string>
+</resources>

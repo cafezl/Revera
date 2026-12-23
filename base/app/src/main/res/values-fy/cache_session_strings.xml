@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_storage_clear_on_start">Tydlike media by folgjende sesje wiskje</string>
+    <string name="settings_storage_clear_on_start_detail">Standert út. Nei it sluten fan it proses wurdt streamde media wiske as de cache de folgjende kear iepenet. Downloads, hoezen en akkountgegevens bliuwe bewarre.</string>
+</resources>

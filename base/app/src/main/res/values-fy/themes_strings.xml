@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="themes_title">Tema\'s</string>
+    <string name="themes_detail">Kleurtema\'s, lykas Spicetify: ynstallearje ien, kies syn kleurskema</string>
+    <string name="themes_default">App-standert</string>
+    <string name="themes_default_detail">De eigen kleuren fan de app (en dyn aksintkleur)</string>
+    <string name="themes_match">Oanpasse oan eftergrûn</string>
+    <string name="themes_match_detail">De aksint-, side-, kaart- en tekstkleuren folgje dyn eftergrûn, eltse kear as dy feroaret. Se geane oer it keazen tema hinne; it uterlik fan in útwreiding giet der noch oerhinne.</string>
+    <string name="themes_match_none">Stel in eftergrûn yn (Ynstellings, Eftergrûn) en de kleuren folgje dy.</string>
+    <string name="themes_section_pick">Tema</string>
+    <string name="themes_section_scheme">Kleurskema</string>
+    <string name="themes_section_add">Tema tafoegje</string>
+    <string name="themes_schemes_count">%1$d kleurskema\'s</string>
+    <string name="themes_file">Ut in bestân</string>
+    <string name="themes_file_detail">In theme.json fan dyn tillefoan</string>
+    <string name="themes_link">Fan in keppeling</string>
+    <string name="themes_link_detail">In https-adres fan in temabestân</string>
+    <string name="themes_link_add">Ynstallearje fan dizze keppeling</string>
+    <string name="themes_install_failed">Tema net ynstallearre: %1$s</string>
+    <string name="themes_remove">Dit tema fuortsmite</string>
+    <string name="themes_note">In tema bepaalt de aksint-, side-, kaart- en tekstkleuren, en kin de tekstgrutte ynstelle en dielen fan de app ferbergje. It uterlik fan in útwreiding wurdt deroerhinne tapast. Siden bliuwe tsjuster; de ynstelling foar swarte eftergrûn wint noch altyd, en in eftergrûn skimeret der noch trochhinne. Ynstallearre tema\'s binne gewoane bestannen: neat deryn wurdt útfierd.</string>
+</resources>

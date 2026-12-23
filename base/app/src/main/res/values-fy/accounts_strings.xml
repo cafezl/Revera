@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accounts_title">Akkounts</string>
+    <string name="accounts_switch_row">Akkount wikselje</string>
+    <string name="accounts_switch_row_detail">Dyn Spotify-akkounts op dizze tillefoan</string>
+    <string name="accounts_add">Akkount tafoegje</string>
+    <string name="accounts_add_detail">Iepenet Spotify-oanmelding; de akkounts hjir bliuwe oanmeld</string>
+    <string name="accounts_add_single_detail">Meldt dit akkount ôf en iepenet Spotify-oanmelding</string>
+    <string name="accounts_not_signed_in">Net oanmeld</string>
+    <string name="accounts_in_use">Yn gebrûk</string>
+    <string name="accounts_plan_premium">Premium</string>
+    <string name="accounts_plan_free">Fergees</string>
+    <string name="accounts_switch_title">Wikselje nei %1$s?</string>
+    <string name="accounts_switch_text">It ôfspyljen stoppet. Downloads en de lústerskiednis folgje harren eigen akkount; útwreidingen bliuwe draaien.</string>
+    <string name="accounts_switch_confirm">Wikselje</string>
+    <string name="accounts_remove">Fuortsmite</string>
+    <string name="accounts_remove_title">%1$s fuortsmite?</string>
+    <string name="accounts_remove_text">De oanmelding en webgegevens wurde fan dizze tillefoan wiske, mei de lústerskiednis. Downloads wurde apart bewarre en komme werom ast it akkount opnij tafoegest.</string>
+    <string name="accounts_footer">Elk akkount bliuwt oanmeld op dizze tillefoan. Wikseljen stoppet it ôfspyljen; downloads en de lústerskiednis folgje harren akkount; útwreidingen bliuwe draaien.</string>
+    <string name="accounts_single_footer">De WebView fan dizze tillefoan hâldt mar ien akkount tagelyk oan: wikseljen of tafoegjen meldt dit akkount ôf en iepenet Spotify-oanmelding. Troch Android System WebView by te wurkjen kinne mear akkounts oanmeld bliuwe.</string>
+    <string name="accounts_back_to">Tebek nei %1$s</string>
+</resources>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="volume_pause_zero_title">Pauzearje by nul folume</string>
+    <string name="volume_pause_zero_detail">Pauzearje it ôfspyljen as it mediafolume nul berikt.</string>
+    <string name="volume_resume_positive_title">Ferfetsje as folume omheech giet</string>
+    <string name="volume_resume_positive_detail">Ferfetsje it ôfspyljen dat troch nul folume pauzearre is as it mediafolume omheech giet.</string>
+</resources>

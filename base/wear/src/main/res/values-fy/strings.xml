@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Revera</string>
+    <string name="wear_no_phone">Iepenje Revera op dyn tillefoan, oanmeld, mei it horloazje ferbûn.</string>
+    <string name="wear_loading">Lade…</string>
+    <string name="wear_nothing_playing">Der spilet neat</string>
+    <string name="wear_library">Dyn muzyk</string>
+    <string name="wear_retry">Opnij besykje</string>
+    <string name="wear_failed">Dat is net slagge: %1$s</string>
+    <string name="wear_playing_channel">Ofspylje</string>
+    <string name="wear_extensions_sync">Tillefoanútwreidingen</string>
+    <string name="wear_extensions_count">%1$d op it horloazje</string>
+    <string name="wear_extensions_synced">%1$d kopiearre nei it horloazje</string>
+    <string name="wear_previous">Foarige</string>
+    <string name="wear_play">Ofspylje</string>
+    <string name="wear_pause">Pauzearje</string>
+    <string name="wear_next">Folgjende</string>
+</resources>

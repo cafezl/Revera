@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="update_code_title">De koade fan %1$s is feroare (%2$d rigels, +%3$d/−%4$d)</string>
+    <string name="update_code_body">Dizze útwreiding hat sterke rjochten (krityske aksjes of brede netwurktagong), dat nije koade wurdt nea útfierd sûnder dyn tastimming.</string>
+    <string name="update_code_files">Feroare bestannen: %1$s</string>
+    <string name="update_code_update">Bywurkje</string>
+    <string name="update_code_later">No net</string>
+    <string name="update_check_waiting">Fernijing fûn: dizze wurdt oer 24 oere automatysk tapast</string>
+    <string name="update_check_repo_changed">Fernijing wegere: de repository is fan eigner wiksele</string>
+    <string name="update_repo_changed_title">Repository wiksele fan eigner</string>
+    <string name="update_repo_changed_body">Dizze repository is opnij registrearre of oerdroegen ûnder deselde namme, dus fernijings binne blokkearre. Ferwiderje him, of ynstallearje him allinnich opnij ast de nije eigner betroust.</string>
+    <string name="update_author_owner">fan %1$s · repository fan %2$s</string>
+    <string name="update_author_unverified">fan %1$s · net ferifiearre</string>
+</resources>

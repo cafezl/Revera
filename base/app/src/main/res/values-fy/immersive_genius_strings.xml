@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="immersive_genius_none">Genius hat neat oer dit nûmer.</string>
+    <string name="immersive_genius_error">Genius is op dit stuit net berikber.</string>
+    <string name="immersive_genius_read">Lês op Genius</string>
+    <string name="immersive_genius_note_open">Wat Genius oer dizze rigel seit</string>
+    <string name="immersive_genius_source">Genius-annotaasje</string>
+    <plurals name="immersive_genius_upvotes">
+        <item quantity="one">%1$d stim omheech</item>
+        <item quantity="other">%1$d stimmen omheech</item>
+    </plurals>
+</resources>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="immersive_detail_pause">Pauzearje</string>
+    <string name="immersive_detail_save">Yn bibleteek bewarje</string>
+    <string name="immersive_detail_unsave">Ut bibleteek fuortsmite</string>
+    <string name="immersive_detail_find">Sykje yn list</string>
+    <string name="immersive_detail_smart_shuffle_on">Tûk miksje oan: oanbefellings komme by de mikste list.</string>
+    <string name="immersive_detail_more">Mear</string>
+    <string name="immersive_detail_less">Minder</string>
+    <string name="immersive_detail_featured_on">Te hearren op</string>
+    <string name="immersive_detail_remove_local">Ut dizze ôfspyllist fuortsmite</string>
+    <string name="immersive_detail_follow">Folgje</string>
+    <string name="immersive_detail_unfollow">Untfolgje</string>
+</resources>

@@ -13,7 +13,7 @@ object AppLanguage {
     /** Languages the app has strings for, as BCP 47 tags, after "automatic". */
     val AVAILABLE: List<String> = listOf(SYSTEM) + listOf(
         "af", "am", "ar", "az", "bg", "bn", "bs", "ca", "cs", "da", "de", "el", "en", "en-GB", "es", "es-AR", "es-MX",
-        "et", "eu", "fa", "fi", "fr", "fr-CA", "gl", "gu", "hi", "hr", "hu", "id", "is", "it", "he", "ja", "kn", "ko",
+        "et", "eu", "fa", "fi", "fr", "fr-CA", "fy", "gl", "gu", "hi", "hr", "hu", "id", "is", "it", "he", "ja", "kn", "ko",
         "lt", "lv", "mk", "ml", "mr", "ms", "nb", "ne", "nl", "or", "pa", "pl", "pt", "pt-BR", "pt-PT", "ro", "ru", "sk", "sl",
         "sr", "sv", "sw", "ta", "te", "th", "tl", "tr", "uk", "ur", "vi", "zh", "zh-HK", "zh-TW", "zu",
     ).sortedBy { nativeName(it).lowercase() }

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chrome_handle">Sleephânfet fan spiler toane</string>
+    <string name="chrome_handle_detail">Hâld it feichgebeart sels as it hânfet ferburgen is</string>
+    <string name="chrome_stats">Statistiken-fluchkeppeling</string>
+    <string name="chrome_stats_detail">Toan Statistiken foar nerds yn \'e rjochterûnderhoeke fan \'e spiler</string>
+    <string name="chrome_canvas">Frije Canvas</string>
+    <string name="chrome_canvas_detail">Ferbergje ôfspylknoppen wylst Canvas spilet; tik op \'e fideo om se te toanen</string>
+    <string name="player_cover_fullscreen">Folslein skerm hoesôfbylding</string>
+    <string name="player_cover_fullscreen_detail">Folje de spiler mei de hoes; skeakelje út om de grutteskower te brûken</string>
+    <string name="player_cover_size">Grutte fan hoesôfbylding</string>
+    <string name="player_cover_size_detail">Pas de hoesgrutte ûnder folslein skerm oan</string>
+</resources>

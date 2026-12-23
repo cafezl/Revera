@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="immersive_shell_back">Tebek</string>
+    <string name="immersive_shell_more">Mear opsjes</string>
+    <string name="immersive_shell_search_hint">Sykje</string>
+    <string name="immersive_shell_search_clear">Sykopdracht wiskje</string>
+    <string name="immersive_shell_play">Ofspylje</string>
+    <string name="immersive_shell_shuffle">Miksje</string>
+    <string name="immersive_shell_see_all">Alles besjen</string>
+    <string name="immersive_shell_now_playing">Spilet no</string>
+</resources>

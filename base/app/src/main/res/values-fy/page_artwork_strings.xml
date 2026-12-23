@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="action_artwork_provide">Artyst- en albumhoezen leverje</string>
+    <string name="header_font_artist">Lettertype artystekop</string>
+    <string name="header_font_album">Lettertype albumkop</string>
+    <string name="header_font_default">App-standert</string>
+    <string name="header_font_serif">Skreef</string>
+    <string name="header_font_sans">Skreefleas</string>
+    <string name="header_font_mono">Fêste breedte</string>
+    <string name="header_font_custom">Ymportearre lettertype</string>
+    <string name="header_font_import">TTF / OTF ymportearje…</string>
+    <string name="header_font_importing">Ymportearje…</string>
+    <string name="header_font_invalid">Koe dit lettertype net ymportearje. Kies in jildich TTF- of OTF-bestân oant 8 MB.</string>
+</resources>

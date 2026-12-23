@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="action_playback_mirror">Hâldt Spotify hjir stil spyljen; telt harkbeurten op dyn akkount</string>
+    <string name="action_attest">Bewize dat dit Revera is</string>
+    <string name="action_ui_style">It uterlik feroarje</string>
+    <string name="mirror_indicator">Spotify spegele troch %1$s</string>
+</resources>

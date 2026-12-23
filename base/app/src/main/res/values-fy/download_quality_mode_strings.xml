@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_quality_mode">Kwaliteitskar</string>
+    <string name="download_quality_mode_detail">Jildt foar bestannen fan eltse downloadboarne. Besteande downloads bliuwe sa\'t se binne.</string>
+    <string name="download_quality_require">Keazen kwaliteit fereaskje</string>
+    <string name="download_quality_require_detail">FLAC CD: teminsten 16-bit / 44,1 kHz. Hi-Res: teminsten 24-bit / 44,1 kHz. Lit de download mislearje as net beskikber.</string>
+    <string name="download_quality_prefer">Foarkar foar keazen kwaliteit</string>
+    <string name="download_quality_prefer_detail">In bestân mei legere kwaliteit tastean as de foarkar net beskikber is. De downloadlist toant it werklike formaat en eventuele ferleging.</string>
+    <string name="download_quality_unavailable">Gjin boarne levere %1$s. Feroarje de kwaliteit of seleksjemodus om opnij te besykjen.</string>
+    <string name="download_quality_fallback">Under keazen kwaliteit: %1$s</string>
+    <string name="download_quality_fallback_count">Under keazen kwaliteit: %1$d</string>
+</resources>

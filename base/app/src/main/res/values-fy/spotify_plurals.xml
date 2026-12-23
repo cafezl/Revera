@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="liked_songs_header_metadata_text">
+        <item quantity="one">%d nûmer</item>
+        <item quantity="other">%d nûmers</item>
+    </plurals>
+    <plurals name="profile_list_item_saves_count">
+        <item quantity="one">%1$,d kear bewarre</item>
+        <item quantity="other">%1$,d kear bewarre</item>
+    </plurals>
+    <plurals name="add_to_playlist_folder_subtitle_playlists_count">
+        <item quantity="one">%1$s ôfspyllist</item>
+        <item quantity="other">%1$s ôfspyllisten</item>
+    </plurals>
+    <plurals name="add_to_playlist_subtitle_songs_count">
+        <item quantity="one">%1$s nûmer</item>
+        <item quantity="other">%1$s nûmers</item>
+    </plurals>
+</resources>

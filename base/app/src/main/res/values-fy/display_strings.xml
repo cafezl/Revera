@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="smooth_display_title">Floeiend skerm</string>
+    <string name="smooth_display_summary">Freegje it skerm om de heechste ferfarskingsfrekwinsje (120 Hz) wylst de app iepen is</string>
+    <string name="thermal_guard_title">Ofkuolje by waarmte</string>
+    <string name="thermal_guard_summary">As de tillefoan meldt dat er waarm is, giet de app werom nei 60 Hz en stoppet eftergrûnfideo\'s en animearre hoezen oant er ôfkuolle is</string>
+    <string name="thermal_guard_active">De tillefoan is waarm: foarearst 60 Hz en lichtere animaasjes</string>
+</resources>

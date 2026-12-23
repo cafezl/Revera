@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="immersive_lyrics_collapse">Folslein skerm liettekst slute</string>
+    <string name="immersive_lyrics_instrumental">Ynstrumintaal</string>
+    <string name="immersive_lyrics_none">Gjin liettekst foar dit nûmer</string>
+    <string name="immersive_queue_title">Wachtrige</string>
+    <string name="immersive_queue_now_playing">Spilet no</string>
+    <string name="immersive_queue_empty">Neat yn \'e wachtrige</string>
+    <string name="immersive_queue_remove">Ut wachtrige fuortsmite</string>
+    <string name="immersive_queue_reorder">Yn wachtrige ferpleatse</string>
+    <string name="immersive_queue_shuffle">Miksje</string>
+    <string name="immersive_queue_repeat">Werhelje</string>
+</resources>

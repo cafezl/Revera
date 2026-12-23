@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="msp_previous">Foarige</string>
+    <string name="msp_play">Ofspylje</string>
+    <string name="msp_pause">Pauzearje</string>
+    <string name="msp_next">Folgjende</string>
+    <string name="msp_like">Moai fine</string>
+    <string name="msp_unlike">Net mear moai fine</string>
+    <string name="msp_shuffle_on">Miksje oan</string>
+    <string name="msp_shuffle_off">Miksje út</string>
+    <string name="msp_channel_playback">Ofspylje</string>
+    <string name="msp_back_15">15 sekonden tebek</string>
+    <string name="msp_forward_15">15 sekonden foarút</string>
+    <string name="msp_start_radio">Nûmerradio starte</string>
+    <string name="msp_repeat_off">Werhelje út</string>
+    <string name="msp_repeat_all">Ofspyllist werhelje</string>
+    <string name="msp_repeat_one">Nûmer werhelje</string>
+</resources>

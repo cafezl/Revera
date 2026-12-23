@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ytm_audio_source_title">YouTube Music-audioboarne</string>
+    <string name="ytm_audio_source_detail">Spylje oerienkommende nûmers ôf fia dyn YouTube Music-sesje sûnder dyn haadmuzykakkount te feroarjen. Meld dy hjir oan en set dizze boarne boppe Spotify om him te brûken.</string>
+    <string name="spotify_audio_source_title">Spotify-audioboarne</string>
+    <string name="spotify_audio_source_detail">Brûk dyn Spotify-sesje foar audio, ynklusyf oerienkommende nûmers fan YouTube Music. Dit feroaret dyn bibleteekakkount net.</string>
+    <string name="spotify_audio_source_sign_in">Oanmelde by Spotify</string>
+    <string name="source_pick_ytm_disabled">Utskeakele · tik om yn te skeakeljen</string>
+</resources>
