@@ -12,21 +12,48 @@ object BuiltinExtensions {
     val sources = listOf("spotify", "amll", "betterlyrics", "lyricsplus", "lrcred", "kugou", "lrclib", "netease", "genius")
     private const val PREFIX = "app.revera.builtin.lyrics."
     private const val CHANNEL = "https://revera.caruno.wtf/carunodev/Revera/releases/download/builtin-lyrics"
-    private var publicKey = ""
+    @Volatile private var publicKey = ""
+    @Volatile private var appRef: Application? = null
+    @Volatile private var bundledLoaded = false
+    private val bundledLock = Any()
     private val bundled = linkedMapOf<String, Pair<ByteArray, ExtensionPackage>>()
 
     fun id(source: String) = PREFIX + source
     fun contains(id: String) = id.startsWith(PREFIX) && id.removePrefix(PREFIX) in sources
     fun enabled(source: String): Boolean = Extensions.registry.value.find(id(source))?.enabled == true
 
+    /**
+     * Reads only the pinned publisher key on startup so `Application.onCreate` never blocks the
+     * first frame unzipping and verifying all bundled lyrics archives; the archives load on IO in
+     * [installBundled].
+     */
     fun initialize(application: Application) {
-        publicKey = application.assets.open("builtin-extensions/publisher.key").bufferedReader().use { it.readText().trim() }
-        sources.forEach { source ->
-            val zip = application.assets.open("builtin-extensions/$source.zip").use { it.readBytes() }
+        appRef = application
+        if (publicKey.isBlank()) {
+            publicKey = application.assets.open("builtin-extensions/publisher.key").bufferedReader().use { it.readText().trim() }
+        }
+    }
+
+    private suspend fun ensureBundledLoaded() {
+        if (bundledLoaded) return
+        val app = appRef ?: return
+        val loaded = java.util.concurrent.ConcurrentHashMap<String, Pair<ByteArray, ExtensionPackage>>()
+        ExtensionStartup.runBounded(sources) { source ->
+            val zip = app.assets.open("builtin-extensions/$source.zip").use { it.readBytes() }
             val pkg = ExtensionPackage.read(zip)
             check(pkg.manifest.id == id(source))
             PublisherSignature.verify(pkg, publicKey)
-            bundled[pkg.manifest.id] = zip to pkg
+            loaded[pkg.manifest.id] = zip to pkg
+        }
+        synchronized(bundledLock) {
+            if (!bundledLoaded) {
+                bundled.clear()
+                sources.forEach { source ->
+                    val extId = id(source)
+                    loaded[extId]?.let { bundled[extId] = it }
+                }
+                bundledLoaded = true
+            }
         }
     }
 
@@ -39,6 +66,8 @@ object BuiltinExtensions {
 
     /** Seed once; app upgrades never replace a newer external version or re-enable a disabled one. */
     suspend fun installBundled() {
+        ensureBundledLoaded()
+        val seeded = mutableListOf<InstalledExtension>()
         bundled.forEach { (id, pair) ->
             val (zip, pkg) = pair
             val before = Extensions.registry.value.find(id)
@@ -54,13 +83,15 @@ object BuiltinExtensions {
             val folder = File(Extensions.dir, id).apply { mkdirs() }
             Extensions.writeBytesAtomically(File(folder, "package.zip"), zip)
             Extensions.packages[id] = pkg
-            val e = InstalledExtension(
+            seeded += InstalledExtension(
                 id, pkg.manifest.name, pkg.manifest.version, pkg.manifest.versionCode, pkg.manifest.author,
                 pkg.sha256, pkg.manifest.asks().map { it.key }.toSet(), enabled = before?.enabled ?: (id != id("genius") || com.music.spotui.data.preferences.GeniusPref.on),
                 installedAt = before?.installedAt ?: System.currentTimeMillis(), source = "builtin",
                 accepted = Snapshot.of(pkg.manifest, null, pkg.script),
             )
-            Extensions.update { it.put(e) }
+        }
+        if (seeded.isNotEmpty()) {
+            Extensions.update { r -> seeded.fold(r) { acc, e -> acc.put(e) } }
         }
     }
 
