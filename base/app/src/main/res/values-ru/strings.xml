@@ -128,4 +128,24 @@
     <string name="ext_local_access_detail">Разрешает расширениям и встроенным источникам текстов доступ к локальным адресам и VPN Fake-IP, в том числе к устройствам домашней сети. Разрешения расширений на домены сохраняются.</string>
     <string name="ext_local_access_vpn_title">Только при включённом VPN</string>
     <string name="ext_local_access_vpn_detail">Разрешать эти адреса, только когда текущая сеть использует VPN. VPN может сохранять доступ к локальной сети.</string>
+    <string name="pitch_title">Высота тона</string>
+    <string name="pitch_label">Тон</string>
+    <string name="pitch_link_speed">Связать тон со скоростью</string>
+    <string name="pitch_link_speed_detail">Меняет высоту тона вместе со скоростью для плавного замедления как на виниле или ленте, без артефактов растяжения. Для подкастов сохраняется естественный голос.</string>
+    <string name="pitch_reset">Сбросить тон на 1×</string>
+    <string name="pitch_detail">Работает только в локальном плеере (расширения, загрузки и локальные файлы), как эквалайзер и скорость.</string>
+    <string name="reverb_title">Реверберация</string>
+    <string name="reverb_enable">Стерео-реверберация</string>
+    <string name="reverb_detail">Встроенный стерео Freeverb с мягким лимитером. Работает только в локальном плеере (расширения, загрузки и локальные файлы); при выключении или миксе 0% звук без потерь проходит нетронутым.</string>
+    <string name="reverb_preset_off">Выкл</string>
+    <string name="reverb_preset_room">Комната</string>
+    <string name="reverb_preset_hall">Зал</string>
+    <string name="reverb_preset_slowed">Slowed</string>
+    <string name="reverb_preset_custom">Свой</string>
+    <string name="reverb_mix">Микс</string>
+    <string name="reverb_room_size">Размер</string>
+    <string name="reverb_damping">Затухание</string>
+    <string name="nerd_pitch">Тон %1$s×</string>
+    <string name="nerd_pitch_linked">Тон %1$s× (связан)</string>
+    <string name="nerd_reverb">Реверберация: %1$s (%2$s)</string>
 </resources>
