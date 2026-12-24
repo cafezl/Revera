@@ -985,6 +985,7 @@ private fun DownloadsPage(navController: NavController, open: (SettingsPage) -> 
                     onChecked = { com.music.spotui.data.preferences.LyricsOfflinePref.set(ctx, it) }, detail = stringResource(R.string.settings_download_lyrics_detail))
             }
         }
+        immersiveDownloadFolderGroup()
         // Songs as plain files in the phone's Download folder, visible in the file manager.
         immersiveGroup("visible") {
             row {

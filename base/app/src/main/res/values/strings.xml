@@ -160,4 +160,20 @@
     <string name="nerd_pitch" tools:ignore="MissingTranslation">Pitch %1$s×</string>
     <string name="nerd_pitch_linked" tools:ignore="MissingTranslation">Pitch %1$s× (linked)</string>
     <string name="nerd_reverb" tools:ignore="MissingTranslation">Reverb: %1$s (%2$s)</string>
+    <string name="settings_download_folder_title">Download folder</string>
+    <string name="settings_download_folder_footer">Choose any folder on internal storage or an SD card. New downloads are saved there as plain tagged files without needing All files access.</string>
+    <string name="settings_download_folder_default_private">Default (App private storage)</string>
+    <string name="settings_download_folder_default_public">Default (Download/Revera)</string>
+    <string name="settings_download_folder_custom_ready">%1$s · Access granted</string>
+    <string name="settings_download_folder_custom_lost">%1$s · Access lost (pick folder again or reset)</string>
+    <string name="settings_download_folder_badge_default">Default</string>
+    <string name="settings_download_folder_badge_ready">Ready</string>
+    <string name="settings_download_folder_badge_lost">No access</string>
+    <string name="settings_download_folder_reset_title">Reset to default folder</string>
+    <string name="settings_download_folder_reset_detail">Save new downloads in the default location. Existing files remain playable.</string>
+    <string name="settings_download_folder_reset_from">Stop saving to %1$s and return to the default location.</string>
+    <string name="settings_download_folder_selected">Download folder set to %1$s</string>
+    <string name="settings_download_folder_reset_done">Download folder reset to default</string>
+    <string name="settings_download_folder_permission_failed">Could not persist folder access. Try another folder.</string>
+    <string name="settings_download_folder_picker_unavailable">No system folder picker is available on this device.</string>
 </resources>

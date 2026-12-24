@@ -149,7 +149,7 @@ object ExtensionAudio {
      * the stream's answer is not known yet.
      */
     fun sourceLabel(t: LocalTrack, downloaded: String): String {
-        OfflineStore.byLocalId(t.id)?.takeIf { t.uri.scheme == "file" }?.let { o ->
+        OfflineStore.byLocalId(t.id)?.takeIf { t.uri.scheme == "file" || t.uri.scheme == "content" }?.let { o ->
             return listOfNotNull(downloaded, o.file.substringAfterLast('.', "").uppercase().ifBlank { null }, o.source.ifBlank { null }, extensionName(o.providerId)).distinct().joinToString(" · ")
         }
         if (t.uri.scheme != SCHEME) return ""
