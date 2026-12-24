@@ -199,6 +199,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
 
     /** Audio licences Spotify refused (403) in a row, see [onLicence]. */
     private val licenceRefusals = LicenceRefusals(LICENCE_REFUSALS, LICENCE_REFUSALS_MS)
+    /** Audio licence server errors (5xx) in a row during direct playback, see [onLicence]. */
+    private val licenceServerErrors = LicenceRefusals(LICENCE_SERVER_ERRORS, LICENCE_SERVER_ERRORS_MS)
     /**
      * Spotify refuses this account its audio licences (see [LicenceRefusals]): playback was paused
      * once and the user told, and nothing is repaired (no reload, no replay, no seek: each asks for
@@ -208,6 +210,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
     /** The song whose own licence was refused (a 403 before it played [PRELOAD_AFTER_MS]), and when. */
     @Volatile private var licenceRefusedUri: Uri? = null
     @Volatile private var licenceRefusedAt = 0L
+    @Volatile private var licenceServerErrorAt = 0L
     /** When the current page said "ready", and how many licence answers it has had, for the log. */
     @Volatile private var pageReadyAt = 0L
     @Volatile private var pageLicences = 0
@@ -236,22 +239,29 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             bridge.logger?.invoke("page licence #$pageLicences: $status ${url.substringAfter("widevine-license", url).take(60)} on ${s?.item?.uri ?: "nothing"}, ${if (pageReadyAt > 0) "${now - pageReadyAt} ms after ready" else "page not ready"}")
         // The page's token is stale: not a refusal of the account's licences (see PageAuth).
         if (status == 401) app.myspoti.spotify.bridge.PageAuth.unauthorized("page licence", licence = true, now = clock())
-        if (status != 403 || !LicenceRefusals.isAudio(url)) return
+        if (!LicenceRefusals.isAudio(url)) return
+        if (status in 200..299) { licenceServerErrors.reset(); return }
         // The page only mirrors a song of an extension, heard from the phone's own player: its
         // licences are not what the user hears. Nor are another device's.
         if (mirroring || remoteActive) return
-        licenceRefusedAt = now
-        // Before the song played the moment after which the next one is preloaded: its own licence.
-        licenceRefusedUri = s?.takeIf { it.positionAt(now) < PRELOAD_AFTER_MS }?.item?.uri
-        if (licenceRefusals.record(now)) refusedLicences("403 x$LICENCE_REFUSALS in ${LICENCE_REFUSALS_MS / 1000} s")
+        if (status == 403) {
+            licenceRefusedAt = now
+            // Before the song played the moment after which the next one is preloaded: its own licence.
+            licenceRefusedUri = s?.takeIf { it.positionAt(now) < PRELOAD_AFTER_MS }?.item?.uri
+            if (licenceRefusals.record(now)) refusedLicences("403 x$LICENCE_REFUSALS in ${LICENCE_REFUSALS_MS / 1000} s")
+        } else if (LicenceRefusals.isServerErrorStatus(status)) {
+            licenceServerErrorAt = now
+            if (licenceServerErrors.record(now)) refusedLicences("$status x$LICENCE_SERVER_ERRORS in ${LICENCE_SERVER_ERRORS_MS / 1000} s", serverError = true)
+        }
     }
 
     /** Pauses once, tells the user and holds every repair until they play ([licenceRefusedHold]). */
-    private fun refusedLicences(why: String) {
+    private fun refusedLicences(why: String, serverError: Boolean = false) {
         if (licenceRefusedHold) return
-        licenceRefusedHold = true
-        bridge.logger?.invoke("Spotify refuses this account's audio licences ($why): paused, no reload nor replay until the next play")
-        _licencesRefused.tryEmit(Unit)
+        licenceRefusedHold = true; skipChain.reset(); heldPausedUri = _state.value?.item?.uri; heldPauseTook = false
+        val lead = if (serverError) "Spotify audio licence server errors" else "Spotify refuses this account's audio licences"
+        bridge.logger?.invoke("$lead ($why): paused, no reload nor replay until the next play")
+        if (serverError) _skipChained.tryEmit(Unit) else _licencesRefused.tryEmit(Unit)
         scope.launch { runCatching { pause() } }
     }
 
@@ -321,8 +331,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         resetPause?.cancel()
         resetPause = null
         watchWake.trySend(Unit)
+        licenceServerErrors.reset()
         if (!licenceRefusedHold) return
-        licenceRefusedHold = false
+        licenceRefusedHold = false; heldPausedUri = null; heldPauseTook = false
         bridge.logger?.invoke("played after the licences were refused: repairs back on")
     }
 
@@ -1051,7 +1062,8 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
             since = now
             attempts++
             silentSince = 0L
-            val refusedAgo = licenceRefusedAt.takeIf { it > 0 }?.let { "; last licence 403 ${(now - it) / 1000} s ago" }.orEmpty()
+            val refusedAgo = licenceRefusedAt.takeIf { it > 0 }?.let { "; last licence 403 ${(now - it) / 1000} s ago" }.orEmpty() +
+                licenceServerErrorAt.takeIf { it > 0 }?.let { "; last licence 5xx ${(now - it) / 1000} s ago" }.orEmpty()
             bridge.logger?.invoke("player stalled ($reason) on ${s.item?.name}, attempt $attempts; media element: ${media?.describe() ?: "none"}$refusedAgo")
             // B4 (log seen, 2.0.2-beta.5): the song's licence refused, its first seconds play and
             // then the sound stops while the clock goes on. A seek or a reload only asks for a
@@ -1442,7 +1454,7 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         bridge.logger?.invoke("track change: ${from.name} -> ${to.name} (${cause.text}, left at ${TrackChanges.clock(played)} of ${TrackChanges.clock(from.durationMs)}, $list${if (playbackHeld()) ", playback held" else ""}${if (mirrored) ", mirroring" else ""})")
         // The page only mirrors a song of an extension (heard from the phone's own player): pausing
         // it would not stop what the user hears, and the mirror sends its song again.
-        if (playbackHeld() || mirrored) { skipChain.reset(); return }
+        if (playbackHeld() || licenceRefusedHold || mirrored) { skipChain.reset(); return }
         if (skipChain.record(cause, played, now)) {
             bridge.logger?.invoke("skip chain: the page moved on by itself three times in a row after a few seconds each (now on ${to.name}): paused")
             _skipChained.tryEmit(Unit)
@@ -1589,11 +1601,12 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         // never took (the page kept playing for minutes): a song it settles on while held is
         // paused, once. Only until the hold's pause took (reported: "a pause before each song"
         // through the hold, every song the user played on paused again).
-        if (!playbackHeld()) { heldPausedUri = null; heldPauseTook = false }
+        val held = playbackHeld() || (licenceRefusedHold && !mirroring && !remoteActive)
+        if (!held) { heldPausedUri = null; heldPauseTook = false }
         else if (s?.item != null && s.isPaused) heldPauseTook = true
         else if (!heldPauseTook && s?.item != null && !s.isPaused && !s.isBuffering && s.item?.uri != heldPausedUri) {
             heldPausedUri = s.item?.uri
-            bridge.logger?.invoke("playback held (Spotify limiting): ${s.item?.name} paused")
+            bridge.logger?.invoke("playback held (${if (playbackHeld()) "Spotify limiting" else "audio licence errors"}): ${s.item?.name} paused")
             scope.launch { runCatching { pause() } }
         }
         val i = liveIntent() ?: run { intent = null; return }
@@ -2737,6 +2750,9 @@ class SpotifyPlayer(private val bridge: Bridge, private val scope: CoroutineScop
         /** Licences refused within [LICENCE_REFUSALS_MS] that stop playback (see [LicenceRefusals]). */
         const val LICENCE_REFUSALS = 3
         const val LICENCE_REFUSALS_MS = 10_000L
+        /** Repeated 5xx audio licence errors within [LICENCE_SERVER_ERRORS_MS] that pause direct playback. */
+        const val LICENCE_SERVER_ERRORS = 3
+        const val LICENCE_SERVER_ERRORS_MS = 45_000L
         /**
          * Volume steps of the fade before a skip, [FADE_OUT_STEP_MS] apart: about 220 ms down to
          * -40 dB in even decibel steps, which the ear hears as one smooth bow-out. The 36 ms
