@@ -4,5 +4,10 @@
     <string name="settings_liquid_glass_detail">Bars bend and reflect the page behind them, like glass</string>
     <string name="settings_liquid_glass_unsupported">Needs Android 12 or later</string>
     <string name="settings_liquid_glass_reduced">Frosted instead while the phone reduces blur or animations</string>
+    <string name="settings_liquid_glass_lite">Paused while Lite Glass is active</string>
+    <string name="settings_lite_glass_title">Lite Glass (Reduced GPU effects)</string>
+    <string name="settings_lite_glass_detail">Use lightweight translucent panels without live blur or glass shaders</string>
+    <string name="settings_lite_glass_low_ram">Active automatically on low-memory devices; turn off to try full effects</string>
+    <string name="settings_lite_glass_render_fallback">Active automatically after repeated GPU shader errors; turn off to retry</string>
     <string name="immersive_expand_tab_bar">Show all tabs</string>
 </resources>

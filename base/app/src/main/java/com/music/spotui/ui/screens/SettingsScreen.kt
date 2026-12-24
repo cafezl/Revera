@@ -594,6 +594,7 @@ fun SettingsScreen(navController: NavController) {
             )
             com.music.spotui.ui.components.HeaderFontControls(AppText, AppMuted)
             LookRow()
+            com.music.spotui.ui.components.ClassicLiteGlassSetting()
             WallpaperLink(onOpen = { sub = SUB_WALLPAPER })
             ThemesLink(onOpen = { sub = SUB_THEMES })
             OrientationRow()

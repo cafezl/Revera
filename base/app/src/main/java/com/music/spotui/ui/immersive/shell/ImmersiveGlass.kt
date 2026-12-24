@@ -31,12 +31,18 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.positionOnScreen
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.music.spotui.data.preferences.LiquidGlassPref
+import com.music.spotui.data.preferences.LiteGlassPref
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.motion.ImmersiveMotion
 import com.music.spotui.ui.immersive.shell.backdrop.Backdrop
+import com.music.spotui.ui.immersive.shell.backdrop.BackdropSafeMode
+import com.music.spotui.ui.immersive.shell.backdrop.LiteGlassReason
+import com.music.spotui.ui.immersive.shell.backdrop.LiteGlassStatus
+import com.music.spotui.ui.immersive.shell.backdrop.evaluateLiteGlass
 import com.music.spotui.ui.immersive.shell.backdrop.backdrops.LayerBackdrop
 import com.music.spotui.ui.immersive.shell.backdrop.backdrops.rememberLayerBackdrop
 import com.music.spotui.ui.immersive.shell.backdrop.drawBackdrop
@@ -70,6 +76,42 @@ enum class GlassPath {
 
     /** Haze frost: below Android 12, "Remove animations" on, or the switch off. */
     FROST,
+
+    /** Lightweight translucent surfaces without multi-pass RuntimeShader or RenderEffect blur. */
+    LITE,
+}
+
+/** True while Lite Glass (reduced GPU effects) is active for the current Immersive composition. */
+val LocalLiteGlass = compositionLocalOf { false }
+
+/** Evaluates [LiteGlassStatus] against user preference, low-RAM status, and runtime failure breaker. */
+@Composable
+fun rememberLiteGlassStatus(): LiteGlassStatus {
+    val context = LocalContext.current
+    val lowRam = remember(context) { BackdropSafeMode.isLowRamDevice(context) }
+    val mode = LiteGlassPref.mode
+    val tripped = BackdropSafeMode.tripped
+    return remember(mode, lowRam, tripped) {
+        evaluateLiteGlass(mode = mode, isLowRamDevice = lowRam, renderFailureTripped = tripped)
+    }
+}
+
+/** True when the Immersive shell should bypass heavy backdrop shaders and live blurs. */
+@Composable
+fun rememberLiteGlassActive(): Boolean {
+    val status = rememberLiteGlassStatus()
+    LaunchedEffect(status) {
+        if (status.active) {
+            val why = when (status.reason) {
+                LiteGlassReason.MANUAL -> "user enabled Lite Glass"
+                LiteGlassReason.LOW_RAM -> "low-RAM device auto-detection"
+                LiteGlassReason.RENDER_FAILURE -> "repeated GPU shader/layer failures (${BackdropSafeMode.failureCount})"
+                LiteGlassReason.NONE -> "inactive"
+            }
+            AppLog.d("glass: LITE ($why)")
+        }
+    }
+    return status.active
 }
 
 /**
@@ -85,7 +127,13 @@ fun liquidGlassAvailability(): LiquidGlassAvailability {
 }
 
 /** The path for these inputs; [rememberLiquidGlassActive] logs it. */
-internal fun glassPathOf(switchOn: Boolean, availability: LiquidGlassAvailability, sdk: Int = Build.VERSION.SDK_INT): GlassPath = when {
+internal fun glassPathOf(
+    switchOn: Boolean,
+    availability: LiquidGlassAvailability,
+    sdk: Int = Build.VERSION.SDK_INT,
+    liteGlass: Boolean = false,
+): GlassPath = when {
+    liteGlass -> GlassPath.LITE
     !switchOn || availability != LiquidGlassAvailability.AVAILABLE -> GlassPath.FROST
     sdk >= Build.VERSION_CODES.TIRAMISU -> GlassPath.LENS
     else -> GlassPath.LIVE_BLUR
@@ -93,13 +141,14 @@ internal fun glassPathOf(switchOn: Boolean, availability: LiquidGlassAvailabilit
 
 /** True when the Immersive surfaces should be Liquid Glass: the switch is on and [liquidGlassAvailability] allows it. */
 @Composable
-fun rememberLiquidGlassActive(): Boolean {
+fun rememberLiquidGlassActive(liteGlass: Boolean = rememberLiteGlassActive()): Boolean {
     val availability = liquidGlassAvailability()
     val on = LiquidGlassPref.on
-    val path = glassPathOf(on, availability)
+    val path = glassPathOf(on, availability, liteGlass = liteGlass)
     // One line per change, so a diagnostic report says which glass runs and why.
-    LaunchedEffect(path, availability, on) {
+    LaunchedEffect(path, availability, on, liteGlass) {
         val why = when {
+            liteGlass -> "Lite Glass (reduced GPU effects) is active"
             !on -> "the Liquid Glass switch is off"
             availability == LiquidGlassAvailability.UNSUPPORTED -> "Android ${Build.VERSION.SDK_INT} is below 12, no RenderEffect"
             availability == LiquidGlassAvailability.REDUCED -> "Remove animations is on"
@@ -108,7 +157,7 @@ fun rememberLiquidGlassActive(): Boolean {
         }
         AppLog.d("glass: $path ($why)")
     }
-    return path != GlassPath.FROST
+    return path == GlassPath.LENS || path == GlassPath.LIVE_BLUR
 }
 
 /**

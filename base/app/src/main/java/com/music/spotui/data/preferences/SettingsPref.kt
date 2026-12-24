@@ -381,6 +381,25 @@ object LiquidGlassPref {
 }
 
 /**
+ * Lite Glass (reduced GPU effects) preference for the Immersive shell: AUTO by default, so
+ * low-RAM hardware and devices hitting shader allocation failures drop heavy multi-pass effects.
+ */
+object LiteGlassPref {
+    private const val KEY = "immersive_lite_glass_mode"
+    var mode by androidx.compose.runtime.mutableStateOf(
+        com.music.spotui.ui.immersive.shell.backdrop.LiteGlassMode.fromWire(
+            prefs(com.music.spotui.di.Graph.app).getString(KEY, null),
+        ),
+    )
+        private set
+
+    fun set(c: Context, value: com.music.spotui.ui.immersive.shell.backdrop.LiteGlassMode) {
+        mode = value
+        prefs(c).edit().putString(KEY, value.wire).apply()
+    }
+}
+
+/**
  * "Lyrics preview in the player" (Settings > Display, Classic look): the lyrics card under the
  * player. On by default; off, the lyrics still open with a flick up on the cover.
  */
