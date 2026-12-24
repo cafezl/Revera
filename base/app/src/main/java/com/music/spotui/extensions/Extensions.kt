@@ -854,6 +854,9 @@ object Extensions {
             (runtimes[id]?.provides(Hook.AUDIO_SOURCE) == true && _registry.value.find(id)?.enabled == true && !health.inactive(id))
     }
 
+    /** At least one eligible audio source for [trackKey] is active and not on cooldown. */
+    fun hasAvailableAudioSource(trackKey: String? = null): Boolean = BuiltinAudioSources.beforeAccount(audioOrderFor(trackKey)).any { id -> canUseAudioAnswer(id, trackKey) && (id == BuiltinAudioSources.YTM || cooldown.reason(id) == null) }
+
     /** The audio-source extensions on at launch are still being started. */
     fun starting(): Boolean = !audioStarted.isCompleted
 

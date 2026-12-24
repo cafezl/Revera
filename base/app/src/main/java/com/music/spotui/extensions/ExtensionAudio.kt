@@ -276,6 +276,7 @@ object ExtensionAudio {
      */
     suspend fun warm(songs: List<SongsModel>) {
         if (!Extensions.hasAudioSource() || com.music.spotui.data.DataSaver.active || !OfflineStore.isOnline(com.music.spotui.di.Graph.app)) return
+        if (!com.music.spotui.data.preferences.PrefetchPref.allows(com.music.spotui.data.DataSaver.metered)) return
         if (com.music.spotui.di.SongPlayer.activeDevice.value != null) return
         val count = if (com.music.spotui.data.DataSaver.metered) 1 else 3
         songs.asSequence()
