@@ -25,6 +25,12 @@
 -keep class com.google.protos.** { *; }
 -keep class ** extends com.google.protobuf.GeneratedMessageLite { *; }
 -keep class ** extends com.google.protobuf.GeneratedMessage { *; }
+-keepclassmembers class ** extends com.google.protobuf.GeneratedMessageLite {
+    <fields>;
+}
+-keepclassmembers class ** extends com.google.protobuf.GeneratedMessage {
+    <fields>;
+}
 
 # NewPipe / Rhino: java.beans.* and javax.script.* are absent on Android.
 -dontwarn java.beans.**
@@ -80,11 +86,7 @@
 # the first analysis aborted the process (native crash, dev 3135, the first minified build with it).
 -keep class ai.onnxruntime.** { *; }
 
-# Strip verbose logs and Kotlin parameter null-check string constants in release builds.
+# Strip verbose logs in release builds.
 -assumenosideeffects class android.util.Log {
     public static int v(...);
-}
--assumenosideeffects class kotlin.jvm.internal.Intrinsics {
-    public static void checkNotNullParameter(java.lang.Object, java.lang.String);
-    public static void checkParameterIsNotNull(java.lang.Object, java.lang.String);
 }
