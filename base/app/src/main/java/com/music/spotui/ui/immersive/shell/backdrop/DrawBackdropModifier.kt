@@ -439,13 +439,14 @@ private class DrawBackdropNode(
 
     private fun updateEffects() {
         if (!isRenderEffectSupported()) return
-        if (effectScope.size.width <= 0f || effectScope.size.height <= 0f) return
+        if (!hasValidBackdropSize(effectScope.size)) return
 
-        val result = runCatching { effectScope.apply(effects) }
-        if (result.isSuccess) {
+        val result = runCatching {
+            effectScope.apply(effects)
             graphicsLayer?.renderEffect = effectScope.renderEffect
             padding = effectScope.padding
-        } else {
+        }
+        if (result.isFailure) {
             result.exceptionOrNull()?.let { BackdropSafeMode.recordRenderFailure("backdropEffects", it) }
             graphicsLayer?.renderEffect = null
             padding = 0f
