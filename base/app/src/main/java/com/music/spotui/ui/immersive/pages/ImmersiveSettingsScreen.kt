@@ -81,7 +81,7 @@ import com.music.spotui.ui.screens.shareDiagnosticReport
 import kotlinx.coroutines.launch
 
 /** Where the Immersive Settings are: the list of categories, one category, or a choice inside it. */
-internal enum class SettingsPage { Root, Playback, Sources, Lyrics, StreamingWifi, StreamingCell, Crossfade, NormalizeVolume, Downloads, DownloadQuality, Storage, Data, Display, Look, Rotation, Language, LyricsLanguage, App, Accounts, Library, Wallpaper, Themes, LibraryBackup }
+internal enum class SettingsPage { Root, Playback, Prefetch, Sources, Lyrics, StreamingWifi, StreamingCell, Crossfade, NormalizeVolume, Downloads, DownloadQuality, Storage, Data, Display, Look, Rotation, Language, LyricsLanguage, App, Accounts, Library, Wallpaper, Themes, LibraryBackup }
 
 private val StreamingChoices = listOf(
     Triple(StreamingQuality.AUTO, R.string.quality_streaming_auto, R.string.quality_streaming_auto_detail),
@@ -143,6 +143,7 @@ fun ImmersiveSettingsScreen(navController: NavController) {
         when (p) {
             SettingsPage.Root -> SettingsRoot(navController, open, back)
             SettingsPage.Playback -> PlaybackPage(navController, open, back, normalizationLevel)
+            SettingsPage.Prefetch -> ImmersivePrefetchPage(back)
             SettingsPage.Sources -> SourcesPage(navController, back)
             SettingsPage.Lyrics -> LyricsPage(open, back)
             SettingsPage.StreamingWifi -> StreamingPage(cellular = false, back)
@@ -447,6 +448,12 @@ private fun PlaybackPage(navController: NavController, open: (SettingsPage) -> U
                     checked = com.music.spotui.data.preferences.LosslessWifiPref.on,
                     onChecked = { com.music.spotui.data.preferences.LosslessWifiPref.set(ctx, it) },
                     detail = stringResource(R.string.lossless_wifi_only_detail),
+                )
+            }
+            row {
+                ImmersiveGroupRow(
+                    stringResource(R.string.settings_prefetch_title), detail = stringResource(R.string.settings_prefetch_detail),
+                    value = com.music.spotui.ui.components.prefetchSummary(), chevron = true, onClick = { open(SettingsPage.Prefetch) },
                 )
             }
         }

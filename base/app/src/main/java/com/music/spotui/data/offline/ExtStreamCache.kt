@@ -125,20 +125,38 @@ object ExtStreamCache {
 
     private fun key(trackId: String) = "ext:$trackId"
 
+    /** True when the media cache already holds at least [minBytes] starting from byte 0 of [uri]. */
+    fun isCachedPrefix(context: Context, uri: Uri, minBytes: Long): Boolean {
+        if (uri.scheme != ExtensionAudio.SCHEME || minBytes <= 0L) return false
+        return runCatching {
+            SongPlayer.mediaCache(context.applicationContext).getCachedBytes(key(uri), 0L, minBytes) >= minBytes
+        }.getOrDefault(false)
+    }
+
     /**
-     * Reads the song at [uri] into the cache, up to half the media cache (a long FLAC is kept in
-     * part: its start, which is what a drop or a skip needs first). Blocking; [keepGoing] false
-     * stops it. Off a metered network only (the caller checks).
+     * Reads the song at [uri] into the cache, up to [maxBytes] (defaulting to half the media
+     * cache so a long FLAC keeps its start for instant transitions and network drops). Blocking;
+     * [keepGoing] false stops it. Returns newly written bytes.
      */
-    fun cacheAhead(context: Context, uri: Uri, keepGoing: () -> Boolean) {
-        if (uri.scheme != ExtensionAudio.SCHEME) return
-        val cap = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2
+    fun cacheAhead(
+        context: Context,
+        uri: Uri,
+        maxBytes: Long = com.music.spotui.data.AppStorage.mediaCacheLimit() / 2,
+        keepGoing: () -> Boolean,
+    ): Long {
+        if (uri.scheme != ExtensionAudio.SCHEME || maxBytes <= 0L) return 0L
+        val cap = minOf(maxBytes, com.music.spotui.data.AppStorage.mediaCacheLimit() / 2)
+        if (cap <= 0L) return 0L
         val spec = DataSpec.Builder().setUri(uri).setLength(cap).build()
-        val writer = CacheWriter(cached(context).createDataSource(), spec, null) { _, _, _ -> }
+        var newlyCached = 0L
+        val writer = CacheWriter(cached(context).createDataSource(), spec, null) { _, _, newBytesCached ->
+            if (newBytesCached > 0L) newlyCached += newBytesCached
+        }
         val watch = Thread {
             while (keepGoing()) runCatching { Thread.sleep(250) }.onFailure { return@Thread }
             writer.cancel()
         }.apply { isDaemon = true; name = "ext-cache-watch"; start() }
         try { writer.cache() } finally { watch.interrupt() }
+        return newlyCached
     }
 }

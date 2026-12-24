@@ -220,6 +220,7 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.data.preferences.LosslessWifiPref.on,
                 onChecked = { com.music.spotui.data.preferences.LosslessWifiPref.set(ctx, it) },
             )
+            com.music.spotui.ui.components.ClassicPrefetchSettings()
             OptionRow(
                 label = stringResource(R.string.wait_extensions_title),
                 detail = stringResource(R.string.wait_extensions_detail),

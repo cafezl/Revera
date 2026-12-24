@@ -128,4 +128,16 @@
     <string name="ext_local_access_detail">Lets extensions and built-in lyrics sources connect to local addresses and VPN Fake-IP addresses, including devices on your home network. Extension domain permissions still apply.</string>
     <string name="ext_local_access_vpn_title">Only while VPN is active</string>
     <string name="ext_local_access_vpn_detail">Allow these addresses only when the current network uses a VPN. A VPN can still reach your local network.</string>
+    <string name="settings_prefetch_title">Preload upcoming tracks</string>
+    <string name="settings_prefetch_detail">Resolve and buffer upcoming queue tracks ahead of playback for gapless transitions on extension sources.</string>
+    <string name="settings_prefetch_mode_off">Off</string>
+    <string name="settings_prefetch_mode_off_detail">Load tracks only when they start playing.</string>
+    <string name="settings_prefetch_mode_wifi">Wi-Fi only</string>
+    <string name="settings_prefetch_mode_wifi_detail">Preload upcoming tracks on unmetered Wi-Fi networks only.</string>
+    <string name="settings_prefetch_mode_always">Always</string>
+    <string name="settings_prefetch_mode_always_detail">Preload on Wi-Fi and mobile data within a cellular bandwidth budget. Still pauses when Data Saver is on.</string>
+    <string name="settings_prefetch_depth_title">Queue lookahead</string>
+    <string name="settings_prefetch_depth_detail">How many upcoming tracks to resolve and warm ahead of the current song.</string>
+    <string name="settings_prefetch_depth_one">1 track</string>
+    <string name="settings_prefetch_depth_many">%1$d tracks</string>
 </resources>
