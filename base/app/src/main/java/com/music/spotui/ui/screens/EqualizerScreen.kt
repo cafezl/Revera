@@ -130,6 +130,7 @@ fun EqualizerScreen(navController: NavController) {
 
                 }
             }
+            item { ClassicReverbSection(ctx) }
             item {
                 Column {
                     Section(R.string.equalizer_section_playback)
@@ -138,6 +139,7 @@ fun EqualizerScreen(navController: NavController) {
                         Text(stringResource(R.string.equalizer_speed_detail), color = AppMuted, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
                     }
                     Chips(EqualizerPref.SPEEDS, { it == pref.speed }, { speedText(it) }) { pref.setSpeed(ctx, it) }
+                    ClassicPitchSection(ctx)
                     OptionRow(
                         label = stringResource(R.string.equalizer_skip_silence),
                         detail = stringResource(R.string.equalizer_skip_silence_detail),
@@ -152,7 +154,7 @@ fun EqualizerScreen(navController: NavController) {
 
 /** A row of choices as the crossfade's, scrolling sideways when they do not fit. */
 @Composable
-private fun <T> Chips(items: List<T>, selected: (T) -> Boolean, label: @Composable (T) -> String, enabled: Boolean = true, onPick: (T) -> Unit) {
+internal fun <T> Chips(items: List<T>, selected: (T) -> Boolean, label: @Composable (T) -> String, enabled: Boolean = true, onPick: (T) -> Unit) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp),

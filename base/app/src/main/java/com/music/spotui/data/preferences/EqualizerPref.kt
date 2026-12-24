@@ -7,8 +7,12 @@ import androidx.compose.runtime.setValue
 import com.music.spotui.di.EqBands
 import com.music.spotui.di.EqTuning
 import com.music.spotui.di.Equalizer
-import com.music.spotui.di.Spatial
 import com.music.spotui.di.LocalOffload
+import com.music.spotui.di.PlaybackPitch
+import com.music.spotui.di.Reverb
+import com.music.spotui.di.ReverbTuning
+import com.music.spotui.di.Spatial
+import kotlin.math.abs
 
 private const val EQUALIZER_PREFS = "equalizer_prefs"
 
@@ -35,6 +39,16 @@ enum class EqPreset(val gains: FloatArray, val preamp: Float) {
     SPOKEN_WORD(floatArrayOf(-4f, -3f, 0f, 1f, 3f, 4f, 4f, 3f, 1f, -2f), -3f),
     /** The user's own curve (a band or the preamp moved by hand). */
     CUSTOM(FloatArray(10), 0f),
+}
+
+/** Ready-made stereo reverb tunings for [com.music.spotui.di.ReverbProcessor]. */
+enum class ReverbPreset(val mix: Float, val roomSize: Float, val damping: Float) {
+    OFF(mix = 0f, roomSize = 0.40f, damping = 0.50f),
+    ROOM(mix = 0.22f, roomSize = 0.42f, damping = 0.45f),
+    HALL(mix = 0.38f, roomSize = 0.72f, damping = 0.35f),
+    SLOWED(mix = 0.48f, roomSize = 0.86f, damping = 0.62f),
+    /** User-edited mix, room size, and damping values. */
+    CUSTOM(mix = 0.30f, roomSize = 0.60f, damping = 0.50f),
 }
 
 /**
@@ -70,16 +84,33 @@ object EqualizerPref {
     private var fixedBands = p.getBoolean("autoeq_fixed_bands", false)
     var speed by mutableStateOf(p.getFloat("speed", 1f).coerceIn(0.5f, 2f))
         private set
+    var pitch by mutableStateOf(p.getFloat("pitch", PlaybackPitch.DEFAULT_PITCH).coerceIn(PlaybackPitch.MIN_PITCH, PlaybackPitch.MAX_PITCH))
+        private set
+    var linkPitchToSpeed by mutableStateOf(p.getBoolean("link_pitch_to_speed", false))
+        private set
     var skipSilence by mutableStateOf(p.getBoolean("skip_silence", false))
         private set
     var spatial by mutableStateOf(p.getBoolean("spatial", false))
         private set
     var spatialWidth by mutableStateOf(p.getFloat("spatial_width", Spatial.DEFAULT_WIDTH).coerceIn(Spatial.MIN_WIDTH, Spatial.MAX_WIDTH))
         private set
+    var reverbEnabled by mutableStateOf(p.getBoolean("reverb_enabled", false))
+        private set
+    var reverbPreset by mutableStateOf(runCatching { ReverbPreset.valueOf(p.getString("reverb_preset", null) ?: "OFF") }.getOrDefault(ReverbPreset.OFF))
+        private set
+    private var customReverbMix by mutableStateOf(p.getFloat("reverb_mix", ReverbPreset.CUSTOM.mix).coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM))
+    private var customReverbRoomSize by mutableStateOf(p.getFloat("reverb_room_size", ReverbPreset.CUSTOM.roomSize).coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM))
+    private var customReverbDamping by mutableStateOf(p.getFloat("reverb_damping", ReverbPreset.CUSTOM.damping).coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM))
 
     /** The gains shown and heard: the preset's, or the user's own. */
     val gains: FloatArray get() = if (autoEqEnabled) autoEqGains else if (preset == EqPreset.CUSTOM) customGains else preset.gains
     val preamp: Float get() = if (autoEqEnabled) autoEqPreamp else if (preset == EqPreset.CUSTOM) customPreamp else preset.preamp
+
+    /** The reverb parameters shown and heard: the active preset's, or the user's custom sliders. */
+    val reverbMix: Float get() = if (reverbPreset == ReverbPreset.CUSTOM) customReverbMix else reverbPreset.mix
+    val reverbRoomSize: Float get() = if (reverbPreset == ReverbPreset.CUSTOM) customReverbRoomSize else reverbPreset.roomSize
+    val reverbDamping: Float get() = if (reverbPreset == ReverbPreset.CUSTOM) customReverbDamping else reverbPreset.damping
+    val reverbActive: Boolean get() = reverbEnabled && reverbMix > ReverbTuning.SETTLED_MIX
 
     init { push() }
 
@@ -156,11 +187,25 @@ object EqualizerPref {
     }
 
     fun setSpeed(c: Context, value: Float) {
-        speed = value.coerceIn(0.5f, 2f)
+        val clamped = value.coerceIn(0.5f, 2f)
+        speed = if (abs(clamped - 1f) < 0.001f) 1f else clamped
         prefs(c).edit().putFloat("speed", speed).apply()
         com.music.spotui.di.LocalPlayer.applyPlayback()
         // Spotify's page plays at 1× only: the listen sync stops off 1×, and starts again at 1×.
         com.music.spotui.di.AccountSync.listen.refresh()
+    }
+
+    fun setPitch(c: Context, value: Float, save: Boolean = true) {
+        val clamped = value.coerceIn(PlaybackPitch.MIN_PITCH, PlaybackPitch.MAX_PITCH)
+        pitch = if (abs(clamped - 1f) < 0.001f) 1f else clamped
+        if (save) prefs(c).edit().putFloat("pitch", pitch).apply()
+        com.music.spotui.di.LocalPlayer.applyPlayback()
+    }
+
+    fun setLinkPitchToSpeed(c: Context, on: Boolean) {
+        linkPitchToSpeed = on
+        prefs(c).edit().putBoolean("link_pitch_to_speed", on).apply()
+        com.music.spotui.di.LocalPlayer.applyPlayback()
     }
 
     fun setSkipSilence(c: Context, on: Boolean) {
@@ -182,12 +227,66 @@ object EqualizerPref {
         if (save) prefs(c).edit().putFloat("spatial_width", spatialWidth).apply()
     }
 
-    /** Hands the curve and the width to the players' audio stages (read on their audio threads). */
+    fun setReverbEnabled(c: Context, on: Boolean) {
+        reverbEnabled = on
+        if (on && reverbPreset == ReverbPreset.OFF) {
+            reverbPreset = ReverbPreset.ROOM
+        }
+        prefs(c).edit()
+            .putBoolean("reverb_enabled", reverbEnabled)
+            .putString("reverb_preset", reverbPreset.name)
+            .apply()
+        push()
+    }
+
+    fun setReverbPreset(c: Context, value: ReverbPreset) {
+        reverbPreset = value
+        reverbEnabled = value != ReverbPreset.OFF
+        prefs(c).edit()
+            .putBoolean("reverb_enabled", reverbEnabled)
+            .putString("reverb_preset", reverbPreset.name)
+            .apply()
+        push()
+    }
+
+    fun setReverbMix(c: Context, value: Float, save: Boolean = true) {
+        updateCustomReverb(c, mix = value, roomSize = reverbRoomSize, damping = reverbDamping, save = save)
+    }
+
+    fun setReverbRoomSize(c: Context, value: Float, save: Boolean = true) {
+        updateCustomReverb(c, mix = reverbMix, roomSize = value, damping = reverbDamping, save = save)
+    }
+
+    fun setReverbDamping(c: Context, value: Float, save: Boolean = true) {
+        updateCustomReverb(c, mix = reverbMix, roomSize = reverbRoomSize, damping = value, save = save)
+    }
+
+    fun saveReverb(c: Context) {
+        prefs(c).edit()
+            .putBoolean("reverb_enabled", reverbEnabled)
+            .putString("reverb_preset", reverbPreset.name)
+            .putFloat("reverb_mix", customReverbMix)
+            .putFloat("reverb_room_size", customReverbRoomSize)
+            .putFloat("reverb_damping", customReverbDamping)
+            .apply()
+    }
+
+    private fun updateCustomReverb(c: Context, mix: Float, roomSize: Float, damping: Float, save: Boolean) {
+        customReverbMix = mix.coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM)
+        customReverbRoomSize = roomSize.coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM)
+        customReverbDamping = damping.coerceIn(Reverb.MIN_PARAM, Reverb.MAX_PARAM)
+        reverbPreset = ReverbPreset.CUSTOM
+        push()
+        if (save) saveReverb(c)
+    }
+
+    /** Hands the EQ curve, spatial width, and reverb tuning to the players' audio stages. */
     private fun push() {
-        val previouslyFlat = LocalOffload.flatEffects(Equalizer.current, Spatial.current)
+        val previouslyFlat = LocalOffload.flatEffects(Equalizer.current, Spatial.current, Reverb.current)
         Equalizer.current = if (enabled) EqTuning(gains, preamp, autoEqEnabled && fixedBands) else null
         Spatial.current = if (spatial) spatialWidth else null
-        if (previouslyFlat != LocalOffload.flatEffects(Equalizer.current, Spatial.current)) {
+        Reverb.current = if (reverbActive) ReverbTuning(reverbMix, reverbRoomSize, reverbDamping) else null
+        if (previouslyFlat != LocalOffload.flatEffects(Equalizer.current, Spatial.current, Reverb.current)) {
             com.music.spotui.di.LocalPlayer.applyOffload()
         }
     }

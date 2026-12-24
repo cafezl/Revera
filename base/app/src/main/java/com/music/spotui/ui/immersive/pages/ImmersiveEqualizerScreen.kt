@@ -106,6 +106,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
                 }
             }
         }
+        immersiveReverbSection(ctx)
         immersiveGroup("speed", headerRes = R.string.equalizer_speed, footerRes = R.string.equalizer_speed_detail) {
             row {
                 ImmersiveSegmentedControl(
@@ -116,6 +117,7 @@ fun ImmersiveEqualizerScreen(navController: NavController) {
                 )
             }
         }
+        immersivePitchSection(ctx)
         immersiveGroup("silences") {
             row {
                 ImmersiveSwitchRow(stringResource(R.string.equalizer_skip_silence), checked = pref.skipSilence,

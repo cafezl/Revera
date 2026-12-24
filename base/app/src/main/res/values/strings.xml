@@ -140,4 +140,24 @@
     <string name="settings_prefetch_depth_detail">How many upcoming tracks to resolve and warm ahead of the current song.</string>
     <string name="settings_prefetch_depth_one">1 track</string>
     <string name="settings_prefetch_depth_many">%1$d tracks</string>
+    <string name="pitch_title" tools:ignore="MissingTranslation">Pitch</string>
+    <string name="pitch_label" tools:ignore="MissingTranslation">Pitch</string>
+    <string name="pitch_link_speed" tools:ignore="MissingTranslation">Link pitch to speed</string>
+    <string name="pitch_link_speed_detail" tools:ignore="MissingTranslation">Matches pitch to playback speed for smooth tape or vinyl slowdown without time-stretch artifacts. Podcasts keep natural voice pitch.</string>
+    <string name="pitch_reset" tools:ignore="MissingTranslation">Reset pitch to 1×</string>
+    <string name="pitch_detail" tools:ignore="MissingTranslation">Applies to the local player only (extensions, downloads, and local files), same as Equalizer and Speed.</string>
+    <string name="reverb_title" tools:ignore="MissingTranslation">Reverb</string>
+    <string name="reverb_enable" tools:ignore="MissingTranslation">Use stereo reverb</string>
+    <string name="reverb_detail" tools:ignore="MissingTranslation">Built-in stereo Freeverb with soft peak limiting. Applies to the local player only (extensions, downloads, and local files); off or at 0% mix, lossless audio passes untouched.</string>
+    <string name="reverb_preset_off" tools:ignore="MissingTranslation">Off</string>
+    <string name="reverb_preset_room" tools:ignore="MissingTranslation">Room</string>
+    <string name="reverb_preset_hall" tools:ignore="MissingTranslation">Hall</string>
+    <string name="reverb_preset_slowed" tools:ignore="MissingTranslation">Slowed</string>
+    <string name="reverb_preset_custom" tools:ignore="MissingTranslation">Custom</string>
+    <string name="reverb_mix" tools:ignore="MissingTranslation">Mix</string>
+    <string name="reverb_room_size" tools:ignore="MissingTranslation">Room</string>
+    <string name="reverb_damping" tools:ignore="MissingTranslation">Damping</string>
+    <string name="nerd_pitch" tools:ignore="MissingTranslation">Pitch %1$s×</string>
+    <string name="nerd_pitch_linked" tools:ignore="MissingTranslation">Pitch %1$s× (linked)</string>
+    <string name="nerd_reverb" tools:ignore="MissingTranslation">Reverb: %1$s (%2$s)</string>
 </resources>

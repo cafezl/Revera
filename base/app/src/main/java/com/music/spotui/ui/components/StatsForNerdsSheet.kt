@@ -134,14 +134,32 @@ internal object NerdStats {
         rows += outputRows(c, f)
         // AutoMix: the mix ahead or playing, else why the next song will not be mixed. It replaces the crossfade.
         if (AutoMix.on) row(R.string.nerd_automix, autoMixState(c))
+        val eqPref = com.music.spotui.data.preferences.EqualizerPref
+        val activeRate = LocalPlayer.rate()
+        val activePitch = LocalPlayer.pitch(activeRate)
         row(R.string.nerd_processing, listOfNotNull(
             CrossfadePref.seconds.takeIf { it > 0 && !AutoMix.on }?.let { c.getString(R.string.nerd_crossfade, it) },
             if (LocalPlayer.fadeProgress() < 1f) c.getString(R.string.nerd_fading) else null,
-            com.music.spotui.data.preferences.EqualizerPref.takeIf { it.enabled }?.let {
+            eqPref.takeIf { it.enabled }?.let {
                 c.getString(R.string.nerd_equalizer, it.autoEqName.takeIf { _ -> it.autoEqEnabled } ?: c.getString(com.music.spotui.ui.screens.eqPresetLabel(it.preset)))
             },
-            com.music.spotui.data.preferences.EqualizerPref.speed.takeIf { it != 1f }?.let { c.getString(R.string.nerd_speed, speedLabel(it.toDouble())) },
-            if (com.music.spotui.data.preferences.EqualizerPref.skipSilence) c.getString(R.string.nerd_skip_silence) else null,
+            if (eqPref.spatial) c.getString(R.string.spatial_title) else null,
+            eqPref.takeIf { it.reverbActive }?.let {
+                c.getString(
+                    R.string.nerd_reverb,
+                    c.getString(com.music.spotui.ui.screens.reverbPresetLabel(it.reverbPreset)),
+                    com.music.spotui.ui.screens.percentText(it.reverbMix),
+                )
+            },
+            activeRate.takeIf { it != 1f }?.let { c.getString(R.string.nerd_speed, speedLabel(it.toDouble())) },
+            activePitch.takeIf { kotlin.math.abs(it - 1f) > 0.001f }?.let {
+                if (eqPref.linkPitchToSpeed && kotlin.math.abs(it - activeRate) <= 0.001f) {
+                    c.getString(R.string.nerd_pitch_linked, speedLabel(it.toDouble()))
+                } else {
+                    c.getString(R.string.nerd_pitch, speedLabel(it.toDouble()))
+                }
+            },
+            if (eqPref.skipSilence) c.getString(R.string.nerd_skip_silence) else null,
         ).joinToString(" · ").ifBlank { c.getString(R.string.nerd_processing_none) })
         return NerdSection(c.getString(R.string.nerd_section_exo), rows)
     }
@@ -227,9 +245,14 @@ internal object NerdStats {
                 c.getString(R.string.nerd_resampling_no)
             }
         }
-        val dspActive = com.music.spotui.data.preferences.EqualizerPref.enabled ||
-            com.music.spotui.data.preferences.EqualizerPref.speed != 1f ||
-            com.music.spotui.data.preferences.EqualizerPref.skipSilence ||
+        val eqPref = com.music.spotui.data.preferences.EqualizerPref
+        val activeRate = LocalPlayer.rate()
+        val dspActive = eqPref.enabled ||
+            eqPref.spatial ||
+            eqPref.reverbActive ||
+            activeRate != 1f ||
+            kotlin.math.abs(LocalPlayer.pitch(activeRate) - 1f) > 0.001f ||
+            eqPref.skipSilence ||
             (CrossfadePref.seconds > 0 && !AutoMix.on) ||
             AutoMix.on
         rows += c.getString(R.string.nerd_bit_perfect) to c.getString(

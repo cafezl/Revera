@@ -88,7 +88,11 @@ class SegueProcessor : BaseAudioProcessor() {
 
 /** Tells the [SegueProcessor] at the head of the chain where each buffer sits in the song. */
 @UnstableApi
-class SegueSink(sink: AudioSink, private val processor: SegueProcessor) : ForwardingAudioSink(sink) {
+class SegueSink(
+    sink: AudioSink,
+    private val processor: SegueProcessor,
+    private val reverb: com.music.spotui.di.ReverbProcessor? = null,
+) : ForwardingAudioSink(sink) {
     private var offsetUs = 0L
     private var last = Long.MIN_VALUE
 
@@ -98,6 +102,9 @@ class SegueSink(sink: AudioSink, private val processor: SegueProcessor) : Forwar
     }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        if (reverb != null && reverb.consumePipelineRefreshRequest()) {
+            super.setSkipSilenceEnabled(super.getSkipSilenceEnabled())
+        }
         // The same buffer comes back while the sink is full: only a new one tells a new place.
         if (presentationTimeUs != last) { last = presentationTimeUs; processor.mark(presentationTimeUs - offsetUs) }
         return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
