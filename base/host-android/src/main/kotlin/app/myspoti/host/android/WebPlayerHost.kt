@@ -321,7 +321,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 if (AdBlock.isBlocked(url)) {
                     AppLog.d("blocked request ${url.substringBefore("#").substringBefore("?").take(120)}")
                     // Refused like a blocked request.
-                    return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                    return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(EMPTY_BYTES))
                 }
                 // Spotify is limiting audio licences (429) and the app holds playback: the page still
                 // skips on by itself through every song it gets no licence for (measured in the 25/10
@@ -340,7 +340,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                         "Access-Control-Expose-Headers" to "Retry-After",
                         "Retry-After" to "$left",
                     )
-                    return WebResourceResponse("application/octet-stream", "utf-8", 429, "Too Many Requests", headers, ByteArrayInputStream(ByteArray(0)))
+                    return WebResourceResponse("application/octet-stream", "utf-8", 429, "Too Many Requests", headers, ByteArrayInputStream(EMPTY_BYTES))
                 }
                 // The sign-in flow lives on accounts.spotify.com: logging its steps is what turns
                 // "the login is stuck" into the exact request that failed (with the status from
@@ -476,8 +476,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 val host = request.url.host.orEmpty()
                 // Stay on Spotify's own pages (player, login, consent); open nothing else.
                 // Exact or subdomain match: "evilspotify.com" must not count as Spotify.
-                val allowed = listOf("spotify.com", "spotify.net", "scdn.co", "google.com", "facebook.com", "apple.com")
-                    .any { host == it || host.endsWith(".$it") }
+                val allowed = ALLOWED_NAV_HOSTS.any { host == it || host.endsWith(".$it") }
                 // And only over https: a plain http link to those hosts, or any other scheme, stays out.
                 // The page's own loads (loadUrl, about:blank) do not come through here.
                 val secure = request.url.scheme == "https"
@@ -708,7 +707,7 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         mobileLoginBrowser = true
         view.settings.userAgentString = WebSettings.getDefaultUserAgent(context).replace("; wv", "").replace(" Version/4.0", "")
         if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.USER_AGENT_METADATA)) {
-            val match = Regex("Chrome/([0-9.]+)").find(view.settings.userAgentString)?.groupValues?.get(1) ?: "124.0.0.0"
+            val match = CHROME_VERSION_RE.find(view.settings.userAgentString)?.groupValues?.get(1) ?: "124.0.0.0"
             val brands = listOf("Chromium", "Google Chrome").map {
                 androidx.webkit.UserAgentMetadata.BrandVersion.Builder().setBrand(it).setMajorVersion(match.substringBefore('.')).setFullVersion(match).build()
             }
@@ -935,6 +934,11 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     }
 
     override suspend fun evaluate(script: String) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { view.evaluateJavascript(script, null) }
+                .onFailure { AppLog.d("script not run in the page: ${it.message}") }
+            return
+        }
         val done = CompletableDeferred<Unit>()
         main.post {
             runCatching { view.evaluateJavascript(script, null) }
@@ -947,10 +951,11 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     /** The page's own answer: a call that never reached the bridge fails now, not after its timeout. */
     override suspend fun evaluateValue(script: String): String? {
         val done = CompletableDeferred<String?>()
-        main.post {
+        val invoke: () -> Unit = {
             runCatching { view.evaluateJavascript(script) { value -> done.complete(value) } }
                 .onFailure { done.completeExceptionally(app.myspoti.spotify.bridge.BridgeException("page not reachable: ${it.message}")) }
         }
+        if (Looper.myLooper() == Looper.getMainLooper()) invoke() else main.post(invoke)
         return done.await()
     }
 
@@ -1089,6 +1094,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         const val LOG = "Myspoti"
         const val PLAYER_URL = "https://open.spotify.com/"
         private val PLAYER_ROOT = Regex("""https://open\.spotify\.com/intl-[a-z]{2,3}(?:-[a-zA-Z]{2,4})?/""")
+        private val ALLOWED_NAV_HOSTS = listOf("spotify.com", "spotify.net", "scdn.co", "google.com", "facebook.com", "apple.com")
+        private val CHROME_VERSION_RE = Regex("Chrome/([0-9.]+)")
+        private val EMPTY_BYTES = ByteArray(0)
         private const val ROOT_KEY = "player_root"
         private const val SIGNED_IN_KEY = "signed_in_since"
         private const val PLAYER_HOST = "open.spotify.com"

@@ -6,6 +6,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import javax.crypto.Cipher
@@ -39,7 +40,10 @@ object PassLink {
     internal fun seal(key: SecretKeySpec, aad: ByteArray, plain: ByteArray): ByteArray {
         val nonce = PassCrypto.randomBytes(NONCE)
         val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, nonce)); updateAAD(aad) }
-        return nonce + c.doFinal(plain)
+        val out = ByteArray(NONCE + c.getOutputSize(plain.size))
+        System.arraycopy(nonce, 0, out, 0, NONCE)
+        val written = c.doFinal(plain, 0, plain.size, out, NONCE)
+        return if (NONCE + written == out.size) out else out.copyOf(NONCE + written)
     }
 
     internal fun open(key: SecretKeySpec, aad: ByteArray, frame: ByteArray): ByteArray {
@@ -118,11 +122,12 @@ object PassLink {
             val now = System.currentTimeMillis()
             if (kotlin.math.abs(now - at) > WINDOW_MS) return@runCatching
             // Each question once: a copy of it heard on the network is not answered again.
+            val nonce = nonceOf(question)
             seen.entries.removeIf { now - it.value > 2 * WINDOW_MS }
-            if (seen.putIfAbsent(nonceOf(question).joinToString("") { "%02x".format(it) }, now) != null) return@runCatching
+            if (seen.putIfAbsent(Base64.getEncoder().encodeToString(nonce), now) != null) return@runCatching
             val rest = plain.substringAfter('\n')
             val text = runCatching { answer(rest.substringBefore('\n'), rest.substringAfter('\n', "")) }.getOrElse { "error: ${it.message ?: it.javaClass.simpleName}" }
-            write(DataOutputStream(s.getOutputStream().buffered()), seal(key, answerAad(nonceOf(question)), text.encodeToByteArray()))
+            write(DataOutputStream(s.getOutputStream().buffered()), seal(key, answerAad(nonce), text.encodeToByteArray()))
         }
 
         override fun close() { closed = true; runCatching { socket.close() }; pool.shutdownNow() }

@@ -51,7 +51,10 @@ data class Cluster(
             )
         }
 
-        private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.content?.takeIf { (this[key] as JsonPrimitive).isString }
+        private fun JsonObject.text(key: String): String? {
+            val p = this[key] as? JsonPrimitive ?: return null
+            return if (p.isString) p.content else null
+        }
         private fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)?.content?.toLongOrNull()
         private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
     }

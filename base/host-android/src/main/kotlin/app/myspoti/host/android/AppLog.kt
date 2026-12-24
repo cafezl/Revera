@@ -7,11 +7,13 @@ import app.myspoti.spotify.bridge.LogMask
 object AppLog {
     private val recent = ArrayDeque<String>()
     private val stamp = java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US)
+    private val date = java.util.Date()
 
     fun d(message: String) {
         val shown = LogMask.shown(message, MAX_MESSAGE_LENGTH)
         synchronized(recent) {
-            recent.addLast("${stamp.format(java.util.Date())} D Myspoti : $shown")
+            date.time = System.currentTimeMillis()
+            recent.addLast("${stamp.format(date)} D Myspoti : $shown")
             while (recent.size > 1_000) recent.removeFirst()
         }
         Log.d("Myspoti", shown)

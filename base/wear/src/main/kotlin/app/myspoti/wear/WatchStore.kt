@@ -19,12 +19,17 @@ class WatchStore(context: Context) {
     private val dir = File(context.filesDir, "watch").apply { mkdirs() }
 
     private fun key(): SecretKey {
-        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getKey(ALIAS, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build())
-        }.generateKey()
+        cachedKey?.let { return it }
+        return synchronized(Companion) {
+            cachedKey?.let { return@synchronized it }
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val resolved = (ks.getKey(ALIAS, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setKeySize(256).build())
+            }.generateKey()
+            cachedKey = resolved
+            resolved
+        }
     }
 
     /** Kept sealed: a session or the Wi-Fi link's secret. */
@@ -33,7 +38,12 @@ class WatchStore(context: Context) {
         if (text == null) { f.delete(); return@runCatching }
         val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val box = c.doFinal(text.encodeToByteArray())
-        f.writeBytes(byteArrayOf(c.iv.size.toByte()) + c.iv + box)
+        val iv = c.iv
+        val out = ByteArray(1 + iv.size + box.size)
+        out[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, out, 1, iv.size)
+        System.arraycopy(box, 0, out, 1 + iv.size, box.size)
+        f.writeBytes(out)
     }
 
     fun secret(name: String): String? = runCatching {
@@ -47,7 +57,13 @@ class WatchStore(context: Context) {
     fun put(name: String, text: String) = runCatching { File(dir, safe(name)).writeText(text) }
     fun get(name: String): String? = runCatching { File(dir, safe(name)).takeIf { it.isFile }?.readText() }.getOrNull()
 
-    private fun safe(name: String) = name.map { if (it.isLetterOrDigit() || it == '-' || it == '_') it else '_' }.joinToString("") + ".json"
+    private fun safe(name: String) = buildString(name.length + 5) {
+        for (ch in name) append(if (ch.isLetterOrDigit() || ch == '-' || ch == '_') ch else '_')
+        append(".json")
+    }
 
-    private companion object { const val ALIAS = "orpheon-watch" }
+    private companion object {
+        const val ALIAS = "orpheon-watch"
+        @Volatile var cachedKey: SecretKey? = null
+    }
 }

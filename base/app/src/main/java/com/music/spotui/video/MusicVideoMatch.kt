@@ -45,20 +45,25 @@ internal object MusicVideoMatch {
      */
     private val titleNoise = Regex("""\(.*?\)|\[.*?\]|\{.*?\}|\b(?:feat|ft|featuring)\b\.?\s.*""")
 
+    private val combiningMarks = Regex("""\p{M}+""")
+    private val elidedApostrophe = Regex("""(?<=\p{L})'(?=\p{L})""")
+    private val nonWord = Regex("""[^\p{L}\p{N}]+""")
+    private val channelSuffix = Regex("""\s*-\s*topic$|(?<=.)vevo$""")
+
     /** Accents, case, "$" read as "s" ("A$AP" is "ASAP") and the elided apostrophe ("J'SAVAIS" is "jsavais"). */
     private fun fold(s: String): String = Normalizer.normalize(s.replace('$', 's').replace('’', '\''), Normalizer.Form.NFD)
-        .replace(Regex("""\p{M}+"""), "")
+        .replace(combiningMarks, "")
         .lowercase(Locale.ROOT)
-        .replace(Regex("""(?<=\p{L})'(?=\p{L})"""), "")
+        .replace(elidedApostrophe, "")
 
-    private fun tokens(s: String): List<String> = fold(s).split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotEmpty() }
+    private fun tokens(s: String): List<String> = fold(s).split(nonWord).filter { it.isNotEmpty() }
 
     /** The primary artist of "A, B": a track's artist list is matched on its first name. */
     private fun primaryArtist(artist: String): String = artist.substringBefore(",").trim()
 
     /** A channel's own name: "Artist - Topic" and "ArtistVEVO" are the artist. */
     private fun channelTokens(uploader: String): List<String> =
-        tokens(fold(uploader).replace(Regex("""\s*-\s*topic$|(?<=.)vevo$"""), ""))
+        tokens(fold(uploader).replace(channelSuffix, ""))
 
     private fun containsRun(haystack: List<String>, needle: List<String>): Boolean {
         if (needle.isEmpty() || needle.size > haystack.size) return false

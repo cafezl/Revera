@@ -46,11 +46,16 @@ interface SessionCookies {
 fun parseCookieHeader(header: String?): Map<String, String> {
     if (header.isNullOrBlank()) return emptyMap()
     val out = LinkedHashMap<String, String>()
-    for (part in header.split(';')) {
-        val eq = part.indexOf('=')
-        if (eq <= 0) continue
-        val name = part.substring(0, eq).trim()
-        if (name.isNotEmpty() && name !in out) out[name] = part.substring(eq + 1).trim()
+    val len = header.length
+    var start = 0
+    while (start < len) {
+        val semi = header.indexOf(';', start).let { if (it < 0) len else it }
+        val eq = header.indexOf('=', start)
+        if (eq in (start + 1) until semi) {
+            val name = header.substring(start, eq).trim()
+            if (name.isNotEmpty() && name !in out) out[name] = header.substring(eq + 1, semi).trim()
+        }
+        start = semi + 1
     }
     return out
 }

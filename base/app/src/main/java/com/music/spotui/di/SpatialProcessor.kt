@@ -95,28 +95,44 @@ class SpatialProcessor(private val source: () -> Float? = { Spatial.current }) :
                 cachedGain = makeup(width)
             }
             val gain = cachedGain
-            repeat(block) {
-                val l = if (float) inputBuffer.float else inputBuffer.short * (1f / 32768f)
-                val r = if (float) inputBuffer.float else inputBuffer.short * (1f / 32768f)
-                val mid = (l + r) * 0.5f
-                val side = (l - r) * 0.5f * width
-                var outL = (mid + side) * gain
-                var outR = (mid - side) * gain
-                // The limiter: down at once to what keeps this frame under the ceiling, back up slowly.
-                if (!unwinding) {
-                    val peak = max(abs(outL), abs(outR))
-                    limiterGain += (1f - limiterGain) * release
-                    if (peak * limiterGain > CEILING) limiterGain = CEILING / peak
+            val cSame = 0.5f * (1f + width) * gain
+            val cCross = 0.5f * (1f - width) * gain
+            var lim = limiterGain
+            val rel = release
+            if (float) {
+                for (f in 0 until block) {
+                    val l = inputBuffer.float
+                    val r = inputBuffer.float
+                    var outL = l * cSame + r * cCross
+                    var outR = r * cSame + l * cCross
+                    if (!unwinding) {
+                        val peak = max(abs(outL), abs(outR))
+                        lim += (1f - lim) * rel
+                        if (peak * lim > CEILING) lim = CEILING / peak
+                    }
+                    outL *= lim
+                    outR *= lim
+                    out.putFloat(outL)
+                    out.putFloat(outR)
                 }
-                outL *= limiterGain
-                outR *= limiterGain
-                if (float) {
-                    out.putFloat(outL); out.putFloat(outR)
-                } else {
+            } else {
+                for (f in 0 until block) {
+                    val l = inputBuffer.short * (1f / 32768f)
+                    val r = inputBuffer.short * (1f / 32768f)
+                    var outL = l * cSame + r * cCross
+                    var outR = r * cSame + l * cCross
+                    if (!unwinding) {
+                        val peak = max(abs(outL), abs(outR))
+                        lim += (1f - lim) * rel
+                        if (peak * lim > CEILING) lim = CEILING / peak
+                    }
+                    outL *= lim
+                    outR *= lim
                     out.putShort((outL * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
                     out.putShort((outR * 32768f).roundToInt().coerceIn(-32768, 32767).toShort())
                 }
             }
+            limiterGain = lim
             left -= block
         }
         out.flip()

@@ -18,20 +18,26 @@ data class SyncArchive(
         require(setOf(job.source, job.target) == setOf("spotify", "ytmusic"))
         require(job.sourceAccount.isNotBlank() && job.targetAccount.isNotBlank())
         require(tracks.size <= 200_000 && items.size <= 1_000_000 && playlists.size <= 10_000)
-        fun <T> unique(rows: List<T>, key: (T) -> String) { require(rows.map(key).toSet().size == rows.size) }
-        unique(tracks) { it.sourceId }; unique(playlists) { it.sourceId }; unique(mappings) { it.sourceTrackId }
-        unique(operations) { it.key }; unique(items) { "${it.playlistId}|${it.position}" }; unique(albums) { it.sourceAlbumKey }
-        val ids = tracks.map { it.sourceId }.toSet()
-        val lists = playlists.map { it.sourceId }.toSet()
+        fun <T> unique(rows: List<T>, key: (T) -> String): HashSet<String> {
+            val seen = HashSet<String>(rows.size)
+            for (row in rows) require(seen.add(key(row)))
+            return seen
+        }
+        val ids = unique(tracks) { it.sourceId }
+        val lists = unique(playlists) { it.sourceId }
+        unique(mappings) { it.sourceTrackId }
+        unique(operations) { it.key }
+        unique(items) { "${it.playlistId}|${it.position}" }
+        unique(albums) { it.sourceAlbumKey }
         require(tracks.all { it.sourceId.startsWith("${job.source}:track:") && it.durationMs >= 0 })
         require(playlists.all { it.sourceId.startsWith("${job.source}:playlist:") && (it.targetId == null || it.targetId.startsWith("${job.target}:playlist:")) })
         require(items.all { it.sourceTrackId in ids && it.playlistId in lists && it.position >= 0 })
-        require(mappings.all { it.sourceTrackId in ids && it.status in setOf("PENDING_RESOLVE", "RESOLVED", "NOT_FOUND") &&
-            it.matchQuality in setOf("NONE", "EXACT_ALBUM", "ALT_EDITION") &&
+        require(mappings.all { it.sourceTrackId in ids && it.status in VALID_MAPPING_STATUS &&
+            it.matchQuality in VALID_MATCH_QUALITY &&
             (if (it.status == "RESOLVED") it.targetTrackId?.startsWith("${job.target}:track:") == true else it.targetTrackId == null) })
         require(mappings.size == tracks.size)
-        require(operations.all { it.kind in setOf("LIKE", "APPEND", "CREATE", "RENAME") &&
-            it.status in setOf("PENDING", "IN_FLIGHT", "SENT", "APPLIED", "SKIPPED") && it.attempts >= 0 &&
+        require(operations.all { it.kind in VALID_OP_KIND &&
+            it.status in VALID_OP_STATUS && it.attempts >= 0 &&
             (if (it.kind == "LIKE") it.sourceTrackId in ids else it.playlistId in lists) &&
             (it.kind != "APPEND" || it.sourceTrackId in ids) })
         // Validate cached IDs as well: imports may not manufacture writes to arbitrary provider URIs.
@@ -42,6 +48,10 @@ data class SyncArchive(
     }
 
     companion object {
+        private val VALID_MAPPING_STATUS = setOf("PENDING_RESOLVE", "RESOLVED", "NOT_FOUND")
+        private val VALID_MATCH_QUALITY = setOf("NONE", "EXACT_ALBUM", "ALT_EDITION")
+        private val VALID_OP_KIND = setOf("LIKE", "APPEND", "CREATE", "RENAME")
+        private val VALID_OP_STATUS = setOf("PENDING", "IN_FLIGHT", "SENT", "APPLIED", "SKIPPED")
         val codec = Json { encodeDefaults = true }
         suspend fun export(db: SyncDatabase): String = db.withTransaction {
             val d = db.sync()

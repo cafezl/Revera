@@ -56,7 +56,7 @@ fun YtmPlaylistPicker(song: SongsModel, onDismiss: () -> Unit) {
         ImmersiveSheetRow(Icons.Rounded.Add, stringResource(R.string.create_playlist_content_description), enabled = !busy) { creating = true }
         if (lists == null && !error) Text(stringResource(R.string.loading_playlists), Modifier.padding(20.dp))
         if (error) ImmersiveSheetRow(Icons.Rounded.Refresh, stringResource(R.string.home_retry)) { request++ }
-        val shown = lists.orEmpty().filter { matchesFind(query, it.title) }
+        val shown = remember(lists, query) { lists.orEmpty().filter { matchesFind(query, it.title) } }
         LazyColumn(Modifier.heightIn(max = 420.dp)) {
             items(shown.size, key = { "${shown[it].id}:$request" }) { index ->
                 val pl = shown[index]

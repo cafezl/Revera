@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +43,10 @@ import com.music.spotui.data.entity.HomeItem
 import com.music.spotui.data.entity.HomeSection
 import com.music.spotui.data.entity.providerUri
 
+private val TileShape = RoundedCornerShape(12.dp)
+private val TileScrim = Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))
+private val PinBg = Color.Black.copy(alpha = 0.3f)
+
 /** YTM's ordered, paged grid. The server owns both card order and pin state. */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalGlideComposeApi::class)
 @Composable
@@ -63,19 +68,19 @@ fun HomeSpeedDial(section: HomeSection, textColor: Color, onClick: (HomeItem) ->
                             repeat(3) { col ->
                                 val item = pages[page].getOrNull(row * 3 + col)
                                 if (item == null) Spacer(Modifier.weight(1f).aspectRatio(1f))
-                                else Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(12.dp))
+                                else Box(Modifier.weight(1f).aspectRatio(1f).clip(TileShape)
                                     .background(Color.DarkGray).clickable { onClick(item) }) {
                                     GlideImage(model = item.imageUrl, contentDescription = null,
                                         contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                                     Box(Modifier.fillMaxWidth().height(52.dp).align(Alignment.BottomCenter)
-                                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f)))))
+                                        .background(TileScrim))
                                     Text(item.name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.align(Alignment.BottomStart).padding(7.dp))
                                     if (item.providerUri() in section.pinnedUris) Icon(Icons.Outlined.PushPin,
                                         contentDescription = androidx.compose.ui.res.stringResource(app.myspoti.engine.R.string.ytm_pinned),
                                         tint = Color.White, modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
-                                            .background(Color.Black.copy(alpha = 0.3f), CircleShape).padding(3.dp).size(16.dp).rotate(30f))
+                                            .background(PinBg, CircleShape).padding(3.dp).size(16.dp).rotate(30f))
                                 }
                             }
                         }
@@ -83,10 +88,19 @@ fun HomeSpeedDial(section: HomeSection, textColor: Color, onClick: (HomeItem) ->
                 }
             }
         }
-        if (pages.size > 1) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
-            repeat(pages.size) { page ->
-                Box(Modifier.size(6.dp).background(textColor.copy(alpha = if (pager.currentPage == page) 0.9f else 0.3f), CircleShape))
-            }
+        if (pages.size > 1) SpeedDialPageDots(pager, pages.size, textColor)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SpeedDialPageDots(pager: PagerState, pageCount: Int, textColor: Color) {
+    val active = textColor.copy(alpha = 0.9f)
+    val inactive = textColor.copy(alpha = 0.3f)
+    val current = pager.currentPage
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+        repeat(pageCount) { page ->
+            Box(Modifier.size(6.dp).background(if (current == page) active else inactive, CircleShape))
         }
     }
 }

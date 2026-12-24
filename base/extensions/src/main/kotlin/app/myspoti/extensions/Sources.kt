@@ -188,12 +188,13 @@ object Archive {
     private const val MAX_ENTRIES = 3000
 
     /** A downloaded zip as a package: as is when it is one (manifest at its root), else cut from an archive. */
-    fun toPackage(zip: ByteArray): ByteArray = if (rootNames(zip).contains("manifest.json")) zip else fromArchive(zip)
+    fun toPackage(zip: ByteArray): ByteArray = if (hasRootManifest(zip)) zip else fromArchive(zip)
 
     /** The package built from a repository archive's root files. */
     fun fromArchive(zip: ByteArray): ByteArray {
         if (zip.size > GitHub.MAX_ARCHIVE) throw ExtensionException("repository archive larger than ${GitHub.MAX_ARCHIVE / 1024 / 1024} MB")
         val files = HashMap<String, ByteArray>()
+        val buf = ByteArray(16 * 1024)
         var top: String? = null
         ZipInputStream(ByteArrayInputStream(zip)).use { z ->
             var count = 0
@@ -207,7 +208,7 @@ object Archive {
                 if (top == null) top = first else if (top != first) throw ExtensionException("not a GitHub archive (several top folders)")
                 val rest = name.substringAfter('/', "")
                 if (e.isDirectory || rest.isEmpty() || rest.contains('/')) continue
-                val data = z.readUpTo(ExtensionPackage.MAX_SCRIPT + 1)
+                val data = z.readUpTo(ExtensionPackage.MAX_SCRIPT + 1, buf, e.size)
                 totalBytes += data.size
                 if (totalBytes > GitHub.MAX_ARCHIVE) throw ExtensionException("repository archive expands past ${GitHub.MAX_ARCHIVE / 1024 / 1024} MB")
                 files[rest] = data
@@ -235,13 +236,20 @@ object Archive {
 
     private val COMMIT = Regex("^[0-9a-f]{40}$")
 
-    private fun rootNames(zip: ByteArray): Set<String> = runCatching {
-        buildSet { ZipInputStream(ByteArrayInputStream(zip)).use { z -> var n = 0; while (n++ < MAX_ENTRIES) add((z.nextEntry ?: break).name) } }
-    }.getOrDefault(emptySet())
+    private fun hasRootManifest(zip: ByteArray): Boolean = runCatching {
+        ZipInputStream(ByteArrayInputStream(zip)).use { z ->
+            var n = 0
+            while (n++ < MAX_ENTRIES) {
+                val entry = z.nextEntry ?: return@use false
+                if (entry.name == "manifest.json") return@use true
+            }
+            false
+        }
+    }.getOrDefault(false)
 
-    private fun ZipInputStream.readUpTo(limit: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
+    private fun ZipInputStream.readUpTo(limit: Int, buf: ByteArray, sizeHint: Long): ByteArray {
+        val initial = if (sizeHint > 0L) sizeHint.coerceAtMost(limit.toLong()).toInt() else 4096
+        val out = ByteArrayOutputStream(initial)
         while (true) {
             val n = read(buf)
             if (n < 0) break

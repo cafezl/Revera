@@ -1354,7 +1354,7 @@ is. `playlists.setCover` takes a JPEG as base64.
 | What | Limit |
 |---|---|
 | Loading the script (its top level; compiling it is not counted) | 3 s |
-| A hook call | One table for the app and the desktop runner (`HookBudgets`): 8 s for `lyrics` and `lyrics-romanize`, 15 s for `audio-source`, 30 s for `download-source`, 3 s for blocks hooks, `tap` and `message`, 5 s for `page` and `status` |
+| A hook call | One table for the app and the desktop runner (`HookBudgets`): 8 s for `lyrics` and `lyrics-romanize`, 15 s for `audio-source`, 60 s for `download-source`, 3 s for blocks hooks, `tap` and `message`, 5 s for `page` and `status` |
 | A `track` or `playback` event | 3 s |
 | A `setting` or `online` event | 30 s |
 | An `auth` event | 10 s |

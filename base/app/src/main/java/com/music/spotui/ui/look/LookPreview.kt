@@ -86,6 +86,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import app.myspoti.engine.R
 import com.music.spotui.data.preferences.Look
 import com.music.spotui.ui.theme.AppSans
@@ -100,6 +103,15 @@ import kotlin.math.min
 
 private val PhoneW = 360.dp
 private val PhoneH = 760.dp
+private val PhoneScreenShape = RoundedCornerShape(44.dp)
+private val ImmersiveSheetShape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+private val ClassicTabsScrim = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Black))
+private val LyricsEdgeMask = Brush.verticalGradient(
+    0f to Color.Transparent,
+    0.12f to Color.Black,
+    0.82f to Color.Black,
+    1f to Color.Transparent,
+)
 
 /** The preview's clock: where the loop is, and where the demo song is with it. */
 @Stable
@@ -118,16 +130,19 @@ class DemoClock(startMs: Long) {
 @Composable
 fun rememberDemoClock(running: Boolean): DemoClock {
     val clock = remember { DemoClock(0L) }
-    LaunchedEffect(running) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(running, lifecycle) {
         if (!running) return@LaunchedEffect
-        var last = -1L
-        var nanos = clock.t.longValue * 1_000_000L
-        while (true) withFrameNanos { now ->
-            if (last >= 0) {
-                nanos = (nanos + (now - last)) % (DemoScript.LOOP_MS * 1_000_000L)
-                clock.set(nanos / 1_000_000L)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var last = -1L
+            var nanos = clock.t.longValue * 1_000_000L
+            while (true) withFrameNanos { now ->
+                if (last >= 0) {
+                    nanos = (nanos + (now - last)) % (DemoScript.LOOP_MS * 1_000_000L)
+                    clock.set(nanos / 1_000_000L)
+                }
+                last = now
             }
-            last = now
         }
     }
     return clock
@@ -160,7 +175,7 @@ fun PhoneFrame(modifier: Modifier = Modifier, content: @Composable BoxScope.() -
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
-                        shape = RoundedCornerShape(44.dp)
+                        shape = PhoneScreenShape
                         clip = true
                     },
                 content = content,
@@ -256,6 +271,7 @@ private val ClassicGrey = Color(0xFFB3B3B3)
 private val ClassicGreen = Color(0xFF1DB954)
 private val ClassicTop = Color(0xFF9A2A5C)
 private val ClassicBottom = Color(0xFF2A0A1B)
+private val ClassicPlayerBg = Brush.verticalGradient(listOf(ClassicTop, lerp(ClassicTop, ClassicBottom, 0.55f), ClassicBottom))
 
 @Composable
 private fun ClassicDemo(clock: DemoClock) {
@@ -347,7 +363,7 @@ private fun ClassicTabs(modifier: Modifier) {
         modifier
             .fillMaxWidth()
             .height(66.dp)
-            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.55f), Color.Black))),
+            .background(ClassicTabsScrim),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -372,7 +388,7 @@ private fun ClassicPlayer(playing: Boolean, phases: DemoPhases, modifier: Modifi
     Column(
         modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(ClassicTop, lerp(ClassicTop, ClassicBottom, 0.55f), ClassicBottom)))
+            .background(ClassicPlayerBg)
             .padding(horizontal = 24.dp),
     ) {
         Spacer(Modifier.height(40.dp))
@@ -523,7 +539,7 @@ private fun ImmersiveDemo(clock: DemoClock, still: Boolean) {
         ImmersiveTabs(Modifier.align(Alignment.BottomCenter).padding(start = 14.dp, end = 14.dp, bottom = 18.dp))
         if (open > 0f) ImmersivePlayer(clock, phases, still, { lyrics }, Modifier.graphicsLayer {
             translationY = (1f - open) * size.height
-            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+            shape = ImmersiveSheetShape
             clip = true
         })
         FlyingCover(
@@ -718,7 +734,7 @@ private fun ImmersiveLyrics(clock: DemoClock, phases: DemoPhases, modifier: Modi
             .drawWithContent {
                 drawContent()
                 drawRect(
-                    Brush.verticalGradient(0f to Color.Transparent, 0.12f to Color.Black, 0.82f to Color.Black, 1f to Color.Transparent),
+                    LyricsEdgeMask,
                     blendMode = BlendMode.DstIn,
                 )
             },

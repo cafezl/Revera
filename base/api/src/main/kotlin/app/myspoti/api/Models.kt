@@ -6,8 +6,24 @@ typealias Uri = String
 data class Image(val url: String, val width: Int? = null, val height: Int? = null)
 
 /** Picks the smallest image at least [minPx] wide, or the largest one. */
-fun List<Image>.best(minPx: Int): Image? =
-    filter { (it.width ?: 0) >= minPx }.minByOrNull { it.width ?: 0 } ?: maxByOrNull { it.width ?: 0 }
+fun List<Image>.best(minPx: Int): Image? {
+    var smallestAtLeast: Image? = null
+    var smallestWidth = Int.MAX_VALUE
+    var largest: Image? = null
+    var largestWidth = Int.MIN_VALUE
+    for (img in this) {
+        val w = img.width ?: 0
+        if (w >= minPx && (smallestAtLeast == null || w < smallestWidth)) {
+            smallestAtLeast = img
+            smallestWidth = w
+        }
+        if (largest == null || w > largestWidth) {
+            largest = img
+            largestWidth = w
+        }
+    }
+    return smallestAtLeast ?: largest
+}
 
 data class ArtistRef(val uri: Uri, val name: String)
 
@@ -85,15 +101,28 @@ enum class PlaylistSort { CUSTOM, TITLE, ARTIST, ALBUM, ADDED_AT, DURATION }
  * parameter, so this runs on rows already loaded. Ties keep the playlist's own order.
  */
 fun List<Track>.sortedFor(sort: PlaylistSort, descending: Boolean = false): List<Track> {
-    val order: Comparator<Track> = when (sort) {
-        PlaylistSort.CUSTOM -> return if (descending) asReversed() else this
-        PlaylistSort.TITLE -> compareBy<Track> { it.name.lowercase() }
-        PlaylistSort.ARTIST -> compareBy<Track> { it.artists.firstOrNull()?.name?.lowercase() ?: "" }
-        PlaylistSort.ALBUM -> compareBy<Track> { it.album?.name?.lowercase() ?: "" }
-        PlaylistSort.ADDED_AT -> compareBy<Track> { it.addedAt ?: "" }
-        PlaylistSort.DURATION -> compareBy<Track> { it.durationMs }
+    if (sort == PlaylistSort.CUSTOM) return if (descending) asReversed() else this
+    if (size <= 1) return this
+    return when (sort) {
+        PlaylistSort.TITLE -> sortByKey(descending) { it.name.lowercase() }
+        PlaylistSort.ARTIST -> sortByKey(descending) { it.artists.firstOrNull()?.name?.lowercase() ?: "" }
+        PlaylistSort.ALBUM -> sortByKey(descending) { it.album?.name?.lowercase() ?: "" }
+        PlaylistSort.ADDED_AT -> {
+            val order = compareBy<Track> { it.addedAt ?: "" }
+            sortedWith(if (descending) order.reversed() else order)
+        }
+        PlaylistSort.DURATION -> {
+            val order = compareBy<Track> { it.durationMs }
+            sortedWith(if (descending) order.reversed() else order)
+        }
+        PlaylistSort.CUSTOM -> this
     }
-    return sortedWith(if (descending) order.reversed() else order)
+}
+
+private inline fun List<Track>.sortByKey(descending: Boolean, key: (Track) -> String): List<Track> {
+    val keyed = map { it to key(it) }
+    val sorted = if (descending) keyed.sortedByDescending { it.second } else keyed.sortedBy { it.second }
+    return sorted.map { it.first }
 }
 
 /** One page of a longer list. [nextOffset] is null on the last page. */

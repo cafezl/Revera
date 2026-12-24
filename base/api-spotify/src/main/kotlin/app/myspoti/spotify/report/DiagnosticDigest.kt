@@ -103,11 +103,15 @@ object DiagnosticDigest {
         return false
     }
 
+    private val QUOTED_RE = Regex("\"[^\"]*\"")
+    private val HASH_NUM_RE = Regex("#\\d+")
+    private val DIGITS_RE = Regex("\\d+")
+
     /** A line's kind: its words with numbers, quoted values and ids taken out. */
     internal fun kindOf(text: String): String =
-        text.replace(Regex("\"[^\"]*\""), "\"…\"")
-            .replace(Regex("#\\d+"), "#")
-            .replace(Regex("\\d+"), "N")
+        text.replace(QUOTED_RE, "\"…\"")
+            .replace(HASH_NUM_RE, "#")
+            .replace(DIGITS_RE, "N")
             .split(' ').take(6).joinToString(" ")
 
     private val BEARER = Regex("""(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+""")
@@ -121,13 +125,15 @@ object DiagnosticDigest {
     private val IPV6 = Regex("""(?<![\w:])([0-9a-fA-F]{1,4}):(?:[0-9a-fA-F]{0,4}:){3,6}[0-9a-fA-F]{0,4}(?![\w:])""")
 
     /** [text] without what identifies a person or opens an account; enough left to read the log. */
-    fun mask(text: String): String = text
-        .replace(BEARER, "Bearer ***")
-        .replace(EMAIL, "***@***")
-        .replace(USER_URI, "spotify:user:***")
-        .replace(PERSONAL) { "\"${it.groupValues[1]}\":\"***\"" }
-        .replace(URL_TOKEN) { "${it.groupValues[1]}=***" }
-        .replace(OPAQUE) { it.value.take(4) + "…" }
-        .replace(IPV4) { "${it.groupValues[1]}.x.x.x" }
-        .replace(IPV6) { "${it.groupValues[1]}:…" }
+    fun mask(text: String): String {
+        var out = text.replace(BEARER, "Bearer ***")
+        if ('@' in out) out = out.replace(EMAIL, "***@***")
+        if ("spotify:user:" in out) out = out.replace(USER_URI, "spotify:user:***")
+        if ('"' in out && ':' in out) out = out.replace(PERSONAL) { "\"${it.groupValues[1]}\":\"***\"" }
+        if ('=' in out) out = out.replace(URL_TOKEN) { "${it.groupValues[1]}=***" }
+        if (out.length >= 32) out = out.replace(OPAQUE) { it.value.take(4) + "…" }
+        if ('.' in out) out = out.replace(IPV4) { "${it.groupValues[1]}.x.x.x" }
+        if (':' in out) out = out.replace(IPV6) { "${it.groupValues[1]}:…" }
+        return out
+    }
 }

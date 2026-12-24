@@ -341,19 +341,25 @@ fun LibraryScreen(navController: NavController) {
                 }
                 // Read through the name, which redraws the screen once the account is known.
                 val myId = com.music.spotui.data.api.ProfileCache.name?.let { com.music.spotui.data.api.ProfileCache.id }
-                val (chipEntries, chipArtists) = com.music.spotui.data.local.LibraryChips.apply(
-                    chip, allEntries, followedArtists,
-                    setOf(Api.HomeCache.LIKED_SONGS_ID, com.music.spotui.data.api.YtmScreens.LIKED_MUSIC_URI, Api.HomeCache.LOCAL_FILES_ID, Api.HomeCache.DOWNLOADS_ID,
-                        com.music.spotui.radio.RadioFeaturePref.LIBRARY_ENTRY_ID),
-                    myId, followedShows, setOf(Api.HomeCache.EPISODES_ID, Api.HomeCache.NEW_EPISODES_ID), podcastsShown,
-                )
-                val filteredEntries = if (searchQuery.isBlank()) chipEntries
+                val (chipEntries, chipArtists) = remember(chip, allEntries, followedArtists, myId, followedShows, podcastsShown) {
+                    com.music.spotui.data.local.LibraryChips.apply(
+                        chip, allEntries, followedArtists,
+                        LIBRARY_SPECIAL_IDS,
+                        myId, followedShows, LIBRARY_PODCAST_IDS, podcastsShown,
+                    )
+                }
+                val filteredEntries = remember(chipEntries, searchQuery) {
+                    if (searchQuery.isBlank()) chipEntries
                     else chipEntries.filter {
                         it.name.contains(searchQuery, ignoreCase = true) ||
                         it.subtitle.contains(searchQuery, ignoreCase = true)
                     }
-                val filteredArtists = LibraryOrder.arrangeArtists(chipArtists, LibraryOrder.sort).let { sorted ->
-                    if (searchQuery.isBlank()) sorted else sorted.filter { it.name.contains(searchQuery, ignoreCase = true) }
+                }
+                val sortMode = LibraryOrder.sort
+                val filteredArtists = remember(chipArtists, sortMode, searchQuery) {
+                    LibraryOrder.arrangeArtists(chipArtists, sortMode).let { sorted ->
+                        if (searchQuery.isBlank()) sorted else sorted.filter { it.name.contains(searchQuery, ignoreCase = true) }
+                    }
                 }
                 // Moving rows only makes sense on the whole list.
                 val movable = searchQuery.isBlank() && chip == com.music.spotui.data.local.LibraryChip.ALL
@@ -378,17 +384,24 @@ fun LibraryScreen(navController: NavController) {
     }
 }
 
+private val LIBRARY_SPECIAL_IDS = setOf(
+    Api.HomeCache.LIKED_SONGS_ID,
+    com.music.spotui.data.api.YtmScreens.LIKED_MUSIC_URI,
+    Api.HomeCache.LOCAL_FILES_ID,
+    Api.HomeCache.DOWNLOADS_ID,
+    com.music.spotui.radio.RadioFeaturePref.LIBRARY_ENTRY_ID,
+)
+
+private val LIBRARY_PODCAST_IDS = setOf(Api.HomeCache.EPISODES_ID, Api.HomeCache.NEW_EPISODES_ID)
+
 /** Playlists / By me / Artists / Albums / Podcasts / Songs: one chip chosen at a time; the chosen one again clears it. */
 @Composable
 private fun LibraryChipRow(chosen: com.music.spotui.data.local.LibraryChip, onTap: (com.music.spotui.data.local.LibraryChip) -> Unit) {
-    val chips = listOf(
-        com.music.spotui.data.local.LibraryChip.PLAYLISTS to R.string.library_chip_playlists,
-        com.music.spotui.data.local.LibraryChip.BY_ME to R.string.library_chip_by_me,
-        com.music.spotui.data.local.LibraryChip.ARTISTS to R.string.library_chip_artists,
-        com.music.spotui.data.local.LibraryChip.ALBUMS to R.string.library_chip_albums,
-        com.music.spotui.data.local.LibraryChip.PODCASTS to R.string.library_chip_podcasts,
-        com.music.spotui.data.local.LibraryChip.SONGS to R.string.library_chip_songs,
-    ).filter { com.music.spotui.data.local.LibraryChips.supported(it.first, com.music.spotui.di.YtmRuntime.chosen, com.music.spotui.data.api.Features.PODCASTS) }
+    val ytm = com.music.spotui.di.YtmRuntime.chosen
+    val podcasts = com.music.spotui.data.api.Features.PODCASTS
+    val chips = remember(ytm, podcasts) {
+        ALL_LIBRARY_CHIPS.filter { com.music.spotui.data.local.LibraryChips.supported(it.first, ytm, podcasts) }
+    }
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier
@@ -520,6 +533,8 @@ fun SumUpLibraryScreen(
         }
     }
 
+    val uniqueFollowed = remember(followedArtists) { followedArtists.distinctBy { it.id.ifBlank { it.name } } }
+
     Box(Modifier.fillMaxSize().padding(padding)) {
     LazyColumn(
         state = listState,
@@ -531,7 +546,7 @@ fun SumUpLibraryScreen(
             .cappedPageWidth()
             .background(com.music.spotui.ui.theme.PageFill)
     ) {
-        itemsIndexed(rows, key = { _, e -> LibraryOrder.key(e) }) { index, entry ->
+        itemsIndexed(rows, key = { _, e -> LibraryOrder.key(e) }, contentType = { _, _ -> "library_entry" }) { index, entry ->
             val key = LibraryOrder.key(entry)
             val dragged = dragKey == key
             val movable = reorderLevel != null && index >= pinned
@@ -588,8 +603,7 @@ fun SumUpLibraryScreen(
             }
         }
         // ── Artists the user follows on Spotify ──
-        if (followedArtists.isNotEmpty()) {
-            val uniqueFollowed = followedArtists.distinctBy { it.id.ifBlank { it.name } }
+        if (uniqueFollowed.isNotEmpty()) {
             item(key = "library:followed_header", contentType = "header") {
                 Text(
                     text = stringResource(R.string.song_dna_search_chip_followed_artists),
@@ -774,6 +788,8 @@ fun LibraryGridScreen(
         }
     }
 
+    val uniqueFollowed = remember(followedArtists) { followedArtists.distinctBy { it.id.ifBlank { it.name } } }
+
     LazyVerticalGrid(
         state = gridState,
         columns = GridCells.Fixed(com.music.spotui.ui.components.windowSize().columns(3, 170.dp)),
@@ -785,7 +801,7 @@ fun LibraryGridScreen(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        itemsIndexed(rows, key = { _, e -> LibraryOrder.key(e) }) { index, entry ->
+        itemsIndexed(rows, key = { _, e -> LibraryOrder.key(e) }, contentType = { _, _ -> "library_entry" }) { index, entry ->
             val key = LibraryOrder.key(entry)
             val dragged = dragKey == key
             val movable = reorderLevel != null && index >= pinned
@@ -826,8 +842,7 @@ fun LibraryGridScreen(
                 Text(text = entry.subtitle, color = AppMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (followedArtists.isNotEmpty()) {
-            val uniqueFollowed = followedArtists.distinctBy { it.id.ifBlank { it.name } }
+        if (uniqueFollowed.isNotEmpty()) {
             item(key = "library:followed_header", span = { GridItemSpan(maxLineSpan) }, contentType = "header") {
                 Text(
                     text = stringResource(R.string.song_dna_search_chip_followed_artists),

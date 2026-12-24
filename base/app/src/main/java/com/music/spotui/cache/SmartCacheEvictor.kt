@@ -75,6 +75,25 @@ class SmartCacheEvictor(
     }
 
     override fun onSpanTouched(cache: Cache, oldSpan: CacheSpan, newSpan: CacheSpan) {
+        if (oldSpan.key == newSpan.key &&
+            oldSpan.position == newSpan.position &&
+            oldSpan.length == newSpan.length
+        ) {
+            val set = spansByKey[newSpan.key]
+            if (set != null) {
+                synchronized(set) {
+                    val it = set.iterator()
+                    while (it.hasNext()) {
+                        val entry = it.next()
+                        if (entry.span.position == oldSpan.position && entry.span.length == oldSpan.length) {
+                            it.remove()
+                            set.add(SpanEntry(newSpan, newSpan.lastTouchTimestamp))
+                            return
+                        }
+                    }
+                }
+            }
+        }
         onSpanRemoved(cache, oldSpan)
         onSpanAdded(cache, newSpan)
     }
@@ -115,17 +134,21 @@ class SmartCacheEvictor(
 
         val protectedKeys = protectedKeysProvider()
         val candidates = ArrayList<SpanEntry>()
+        val scoreByKey = HashMap<String, Double>()
 
         for ((key, set) in spansByKey) {
             if (key in protectedKeys || holdsByKey.containsKey(key)) continue
             synchronized(set) {
-                candidates.addAll(set)
+                if (set.isNotEmpty()) {
+                    candidates.addAll(set)
+                    scoreByKey[key] = signals.score(keyToTrackId(key))
+                }
             }
         }
 
         candidates.sortWith(
             compareBy<SpanEntry>(
-                { signals.score(keyToTrackId(it.span.key)) },
+                { scoreByKey[it.span.key] ?: 0.0 },
                 { it.lastTouchMs },
             )
         )

@@ -76,9 +76,11 @@ internal fun episodeAudio(json: JsonElement): EpisodeAudio {
     )
 }
 
+private val PROMOTION_RE = Regex("Promotion|Sponsor|Advert|(^|[a-z])Ad([A-Z]|$)")
+
 /** Promotions and ads (HomePromotionShelf, sponsored cards…): never shown as content. */
 internal fun isPromotion(typename: String?): Boolean =
-    typename != null && Regex("Promotion|Sponsor|Advert|(^|[a-z])Ad([A-Z]|$)").containsMatchIn(typename)
+    typename != null && PROMOTION_RE.containsMatchIn(typename)
 
 private fun shelf(section: JsonElement): Shelf? {
     if (isPromotion(section.at("data").typename()) || isPromotion(section.typename())) return null
@@ -268,8 +270,11 @@ class SpotifyUsers(private val gql: Gql, private val bridge: Bridge, private val
         val now = System.nanoTime()
         accountSnapshot?.takeIf { it.generation == generation && it.page == page && now - it.at in 0L..5_000_000_000L }
             ?.let { return@withLock it.account }
-        val p = gql.query("profileAttributes", vars()).at("data.me.profile")
-        val a = gql.query("accountAttributes", vars()).at("data.me.account")
+        val (p, a) = kotlinx.coroutines.coroutineScope {
+            val profile = async { gql.query("profileAttributes", vars()).at("data.me.profile") }
+            val attrs = async { gql.query("accountAttributes", vars()).at("data.me.account") }
+            profile.await() to attrs.await()
+        }
         val account = Account(
             uri = p.str("uri") ?: "",
             username = p.str("username") ?: "",
@@ -328,7 +333,12 @@ class SpotifyUsers(private val gql: Gql, private val bridge: Bridge, private val
     override suspend fun isFollowing(userUris: List<Uri>): List<Boolean> {
         val r = gql.query("isFollowingUsers", vars("uris" to userUris))
         val list = r.list("data.users")
-        return userUris.map { u -> list.firstOrNull { it.str("uri") == u }?.bool("following") ?: false }
+        val byUri = HashMap<String, Boolean>(list.size)
+        for (el in list) {
+            val u = el.str("uri") ?: continue
+            byUri.putIfAbsent(u, el.bool("following") ?: false)
+        }
+        return userUris.map { byUri[it] ?: false }
     }
 
     // The Web Player's "Block" in a profile's menu is a plain spclient call on the social graph, with
@@ -577,6 +587,7 @@ class SpotifyJam(private val bridge: Bridge, private val http: SpotifyHttp) : Ja
 
     private fun parse(s: JsonElement?): JamSession? {
         val id = s.str("session_id") ?: s.str("sessionId") ?: return null
+        val ownerId = s.str("session_owner_id") ?: s.str("sessionOwnerId")
         val members = (s.list("session_members").ifEmpty { s.list("sessionMembers") }).map { m ->
             JamMember(
                 userUri = "spotify:user:" + (m.str("username") ?: m.str("id") ?: ""),
@@ -584,7 +595,7 @@ class SpotifyJam(private val bridge: Bridge, private val http: SpotifyHttp) : Ja
                 imageUrl = m.str("image_url") ?: m.str("imageUrl") ?: m.str("large_image_url"),
                 // session_owner_id is the member's id (hex), not its username.
                 host = m.bool("is_host") ?: m.bool("isHost")
-                    ?: ((s.str("session_owner_id") ?: s.str("sessionOwnerId")).let { o -> o != null && (m.str("id") == o || m.str("username") == o) }),
+                    ?: (ownerId != null && (m.str("id") == ownerId || m.str("username") == ownerId)),
             )
         }
         return JamSession(

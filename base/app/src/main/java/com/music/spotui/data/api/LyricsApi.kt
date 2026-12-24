@@ -223,20 +223,24 @@ object LyricsApi {
 
     private val WORD_SOURCES = setOf("amll", "betterlyrics", "lyricsplus", "lrcred", "netease", "kugou")
 
-    /** The providers that can be tried for [track], in the order the resolver prefers them; the extensions giving lyrics come last (`ext:<id>`). */
-    fun sources(track: Track): List<Source> = buildList {
-        if (track.trackId.isNotBlank()) add(Source("spotify", "Spotify", words = true))
-        if (track.trackId.isNotBlank()) add(Source("amll", "AMLL TTML DB", true, allSetAside("amll")))
-        add(Source("betterlyrics", "BetterLyrics", true, allSetAside("betterlyrics")))
-        add(Source("lyricsplus", "LyricsPlus", true, allSetAside("lyricsplus")))
-        add(Source("lrcred", "lrc.red", true, allSetAside("lrcred")))
-        add(Source("kugou", "Kugou", true, allSetAside("kugou")))
-        add(Source("lrclib", "LRCLIB", false, allSetAside("lrclib")))
-        add(Source("netease", "NetEase", true, allSetAside("netease")))
-        if (geniusOn) add(Source("genius", "Genius", false, allSetAside("genius")))
-        removeAll { !com.music.spotui.extensions.BuiltinExtensions.enabled(it.id) }
-        runCatching { com.music.spotui.extensions.Extensions.lyricsSources() }.getOrDefault(emptyList())
-            .forEach { (id, name) -> add(Source("ext:$id", name)) }
+    /** The providers that can be tried for [track], in the user's configured lyrics source order. */
+    fun sources(track: Track): List<Source> {
+        val order = LyricsOrder.current()
+        val list = buildList {
+            if (track.trackId.isNotBlank()) add(Source("spotify", "Spotify", words = true))
+            if (track.trackId.isNotBlank()) add(Source("amll", "AMLL TTML DB", true, allSetAside("amll")))
+            add(Source("betterlyrics", "BetterLyrics", true, allSetAside("betterlyrics")))
+            add(Source("lyricsplus", "LyricsPlus", true, allSetAside("lyricsplus")))
+            add(Source("lrcred", "lrc.red", true, allSetAside("lrcred")))
+            add(Source("kugou", "Kugou", true, allSetAside("kugou")))
+            add(Source("lrclib", "LRCLIB", false, allSetAside("lrclib")))
+            add(Source("netease", "NetEase", true, allSetAside("netease")))
+            if (geniusOn) add(Source("genius", "Genius", false, allSetAside("genius")))
+            removeAll { !com.music.spotui.extensions.BuiltinExtensions.enabled(it.id) }
+            runCatching { com.music.spotui.extensions.Extensions.lyricsSources() }.getOrDefault(emptyList())
+                .forEach { (id, name) -> add(Source("ext:$id", name)) }
+        }
+        return if (order.isEmpty()) list else list.sortedBy { LyricsOrder.rank(it.id, order) }
     }
 
     /** The [Source.id] the shown [lyrics] came from, or null when it cannot tell (an extension's own provider name). */
@@ -542,27 +546,26 @@ object LyricsApi {
      * chain after them. Spotify's colours are kept whoever gives the words.
      */
     private suspend fun wordFirst(track: Track): Lyrics? = coroutineScope {
-        // The catalogues are asked with the full title: "Old Town Road - Remix" cut down to
-        // "Old Town Road" found the original (1:53), refused for its length (reported: lyrics
-        // not complete). The comparison still uses the title without its asides.
+        val order = LyricsOrder.current()
         val asked = track.title.trim()
         val title = cleanTitle(track.title)
         val artist = track.artist.substringBefore(",").trim()
         val durationMs = track.durationMs
-        // Tier 1: Spotify + AMLL (single lightweight raw lookup by track id).
-        // Avoids fanning out to 5 external hosts when Spotify or AMLL already has word-synced lyrics.
+        val spotifyRank = LyricsOrder.rank("spotify", order)
+        val amllRank = LyricsOrder.rank("amll", order)
+        val tier2Ids = listOf("betterlyrics", "lyricsplus", "lrcred", "kugou", "netease")
+        val tier2MinRank = tier2Ids.minOf { LyricsOrder.rank(it, order) }
+
         val spotify = async { fromSpotify(track) }
         val amll = if (track.trackId.isNotBlank()) {
             async { within(WORD_WAIT_MS) { asking("amll", track) { fromAmll(track.trackId) } } }
         } else null
         val sp = spotify.await()
-        // Shown at once while the word timings or the backing vocals are looked for (reported: lyrics slow to come).
         if (sp != null) showEarly(track, sp)
-        // Do not leave the screen empty while slower word providers establish a VPN tunnel.
         val lines = if (sp == null) async {
             lineFallbacks(track)?.also { showEarly(track, it) }
         } else null
-        if (sp != null && sp.wordSynced && sp.uncapped) {
+        if (sp != null && sp.wordSynced && sp.uncapped && spotifyRank <= amllRank && spotifyRank <= tier2MinRank) {
             if (LyricsExtras.hasBacks(sp) || amll == null) {
                 amll?.cancel()
                 return@coroutineScope sp
@@ -570,22 +573,32 @@ object LyricsApi {
             return@coroutineScope withBacks(sp, amll)
         }
         val amllWords = amll?.await()?.takeIf { it.wordSynced }
-        if (amllWords != null) {
+        if (amllWords != null && amllRank <= tier2MinRank && (sp == null || !sp.wordSynced || !sp.uncapped || amllRank < spotifyRank)) {
             val aligned = alignTo(amllWords, sp)?.copy(colors = sp?.colors)
             if (aligned != null) return@coroutineScope aligned
         }
-        // Tier 2: fallback word-synced providers only on miss or non-word-synced Spotify result.
         val better = async { within(WORD_WAIT_MS) { asking("betterlyrics", track) { fromBetterLyrics(asked, artist, durationMs) } } }
         val plus = async { within(WORD_WAIT_MS) { asking("lyricsplus", track) { fromLyricsPlus(asked, title, artist, durationMs) } } }
         val red = async { within(WORD_WAIT_MS) { asking("lrcred", track) { fromLrcRed(asked, title, artist, durationMs) } } }
         val kugou = async { within(WORD_WAIT_MS) { asking("kugou", track) { fromKugou(title, artist, durationMs) } } }
         val netease = async { within(WORD_WAIT_MS) { asking("netease", track) { fromNetEaseWords(title, artist, durationMs) } } }
-        val words = (better.await()?.takeIf { it.wordSynced } ?: plus.await()?.takeIf { it.wordSynced } ?: red.await()?.takeIf { it.wordSynced }
-            ?: netease.await()?.takeIf { it.wordSynced } ?: kugou.await())?.takeIf { it.wordSynced }
+
+        val candidates = listOf(
+            "spotify" to sp?.takeIf { it.wordSynced && it.uncapped },
+            "amll" to amllWords,
+            "betterlyrics" to better.await()?.takeIf { it.wordSynced },
+            "lyricsplus" to plus.await()?.takeIf { it.wordSynced },
+            "lrcred" to red.await()?.takeIf { it.wordSynced },
+            "netease" to netease.await()?.takeIf { it.wordSynced },
+            "kugou" to kugou.await()?.takeIf { it.wordSynced },
+        )
+        val winner = (if (order.isEmpty()) candidates else candidates.sortedBy { LyricsOrder.rank(it.first, order) })
+            .firstNotNullOfOrNull { (id, found) -> found?.let { id to it } }
         when {
-            words != null -> alignTo(words, sp)?.copy(colors = sp?.colors)?.let { withBacks(it, better, plus, red) } ?: sp
-            sp != null -> sp
-            else -> lines?.await()
+            winner != null && winner.first == "spotify" -> withBacks(winner.second, better, plus, red)
+            winner != null -> alignTo(winner.second, sp)?.copy(colors = sp?.colors)?.let { withBacks(it, better, plus, red) } ?: sp
+            sp != null && (order.isEmpty() || spotifyRank <= LyricsOrder.rank("lrclib", order)) -> sp
+            else -> lines?.await() ?: sp
         }
     }
 
@@ -636,11 +649,12 @@ object LyricsApi {
 
     /** Nothing from Spotify: LRCLIB, then (opt-in) NetEase and Genius, then Kugou. */
     private suspend fun lineFallbacks(track: Track): Lyrics? = coroutineScope {
+            val order = LyricsOrder.current()
             val title = cleanTitle(track.title)
             val artist = track.artist.substringBefore(",").trim()
             val durationSec = (track.durationMs / 1000).toInt()
-            val netease = if (extraSources) async { asking("netease", track) { fromNetEase(title, artist, durationSec) } } else null
-            val genius = if (extraSources && geniusOn) async { asking("genius", track) { fromGenius(title, artist) } } else null
+            val netease = if (extraSources || LyricsOrder.rank("netease", order) < Int.MAX_VALUE) async { asking("netease", track) { fromNetEase(title, artist, durationSec) } } else null
+            val genius = if ((extraSources || LyricsOrder.rank("genius", order) < Int.MAX_VALUE) && geniusOn) async { asking("genius", track) { fromGenius(title, artist) } } else null
             val lrclib = asking("lrclib", track) {
                 val exact = async { lrclibGet(title, artist, track.album, durationSec) }
                 val fuzzy = async { lrclibSearch(true, title, artist, durationSec) }
@@ -648,10 +662,12 @@ object LyricsApi {
                     ?: lrclibSearch(false, title, artist, durationSec)
             }
             val ne = netease?.await()
-            // Synced beats plain; NetEase's translation and romanization follow the lines of LRCLIB when it wins.
+            val syncedCandidates = listOf("lrclib" to lrclib?.takeIf { it.synced }, "netease" to ne?.takeIf { it.synced })
+            val bestSynced = (if (order.isEmpty()) syncedCandidates else syncedCandidates.sortedBy { LyricsOrder.rank(it.first, order) })
+                .firstNotNullOfOrNull { (id, found) -> found?.let { id to it } }
             when {
-                lrclib != null && lrclib.synced -> LyricsExtras.carry(lrclib, ne)
-                ne != null && ne.synced -> ne
+                bestSynced != null && bestSynced.first == "lrclib" -> LyricsExtras.carry(bestSynced.second, ne)
+                bestSynced != null -> bestSynced.second
                 else -> asking("kugou", track) { fromKugou(title, artist, track.durationMs) } ?: lrclib ?: ne ?: genius?.await()
             }
     }

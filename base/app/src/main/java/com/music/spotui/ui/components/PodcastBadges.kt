@@ -40,12 +40,14 @@ fun NewEpisodeDot(showId: String, color: Color, modifier: Modifier = Modifier) {
     Box(modifier.size(12.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.5f)).padding(1.5.dp).clip(CircleShape).background(color))
 }
 
+private val ProgressShape = RoundedCornerShape(2.dp)
+
 /** A thin bar with how far an episode was listened to; nothing when it was not started. */
 @Composable
 fun EpisodeProgressBar(positionMs: Long, durationMs: Int, color: Color, track: Color, modifier: Modifier = Modifier) {
     if (positionMs <= 0 || durationMs <= 0) return
     val fraction = (positionMs.toFloat() / durationMs).coerceIn(0.02f, 1f)
-    Box(modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(track)) {
+    Box(modifier.fillMaxWidth().height(3.dp).clip(ProgressShape).background(track)) {
         Box(Modifier.fillMaxWidth(fraction).height(3.dp).background(color))
     }
 }

@@ -40,52 +40,69 @@ object YtmHomeParse {
     fun browse(endpoint: JsonObject?): Browse? = endpoint?.obj("browseEndpoint")?.let {
         it.str("browseId")?.takeIf(String::isNotBlank)?.let { id -> Browse(id, it.str("params")) }
     }
+    private val ACTION_KEYS = setOf("toggleMenuServiceItemRenderer", "menuServiceItemRenderer")
+    private val PAGE_KEYS = setOf(
+        "chipCloudChipRenderer", "sectionListRenderer", "sectionListContinuation", "gridRenderer",
+        "musicTwoRowItemRenderer", "musicResponsiveListItemRenderer", "musicCarouselShelfRenderer",
+    )
+
     fun actions(renderer: JsonObject): Actions {
-        var result = Actions()
-        for (toggle in YtmParse.deep(renderer, "toggleMenuServiceItemRenderer")) {
+        val found = YtmParse.deepMulti(renderer, ACTION_KEYS)
+        var pinned: Boolean? = null; var pin: JsonObject? = null; var unpin: JsonObject? = null
+        var saved: Boolean? = null; var save: JsonObject? = null; var unsave: JsonObject? = null
+        var liked: Boolean? = null; var like: JsonObject? = null; var unlike: JsonObject? = null
+        for (toggle in found["toggleMenuServiceItemRenderer"].orEmpty()) {
             val icon = toggle.obj("defaultIcon")?.str("iconType")
             val default = toggle.obj("defaultServiceEndpoint")
             val opposite = toggle.obj("toggledServiceEndpoint")
-            result = when (icon) {
-                "KEEP_OFF" -> result.copy(pinned = true, pin = opposite, unpin = default)
-                "KEEP" -> result.copy(pinned = false, pin = default, unpin = opposite)
-                "BOOKMARK", "LIBRARY_SAVED", "LIBRARY_REMOVE" -> result.copy(saved = true, save = opposite, unsave = default)
-                "BOOKMARK_BORDER", "LIBRARY_ADD" -> result.copy(saved = false, save = default, unsave = opposite)
-                "UNFAVORITE" -> result.copy(liked = true, like = opposite, unlike = default)
-                "FAVORITE" -> result.copy(liked = false, like = default, unlike = opposite)
-                else -> result
+            when (icon) {
+                "KEEP_OFF" -> { pinned = true; pin = opposite; unpin = default }
+                "KEEP" -> { pinned = false; pin = default; unpin = opposite }
+                "BOOKMARK", "LIBRARY_SAVED", "LIBRARY_REMOVE" -> { saved = true; save = opposite; unsave = default }
+                "BOOKMARK_BORDER", "LIBRARY_ADD" -> { saved = false; save = default; unsave = opposite }
+                "UNFAVORITE" -> { liked = true; like = opposite; unlike = default }
+                "FAVORITE" -> { liked = false; like = default; unlike = opposite }
             }
         }
-        result = result.copy(hide = YtmParse.deep(renderer, "menuServiceItemRenderer").firstOrNull {
+        val hide = found["menuServiceItemRenderer"]?.firstOrNull {
             it.obj("icon")?.str("iconType") == "NOT_INTERESTED" && it.obj("serviceEndpoint")?.obj("feedbackEndpoint") != null
-        }?.obj("serviceEndpoint"))
-        return result
+        }?.obj("serviceEndpoint")
+        return Actions(pinned, pin, unpin, saved, save, unsave, liked, like, unlike, hide)
     }
+
     fun page(answer: JsonElement): Page {
-        val chips = YtmParse.deep(answer, "chipCloudChipRenderer").mapNotNull { chip ->
+        val found = YtmParse.deepMulti(answer, PAGE_KEYS)
+        val chips = found["chipCloudChipRenderer"].orEmpty().mapNotNull { chip ->
             val title = YtmParse.text(chip.obj("text")) ?: return@mapNotNull null
             val link = browse(chip.obj("navigationEndpoint")) ?: return@mapNotNull null
             Chip(title, link, (chip["isSelected"] as? JsonPrimitive)?.booleanOrNull == true)
         }.distinctBy { it.browse.key }
-        val sectionLists = YtmParse.deep(answer, "sectionListRenderer") + YtmParse.deep(answer, "sectionListContinuation") + YtmParse.deep(answer, "gridRenderer")
         // A card's own continuation is not the home feed's next page.
-        val continuation = sectionLists.firstNotNullOfOrNull { it["continuations"]?.let(YtmParse::continuation) }
+        val continuation = found["sectionListRenderer"]?.firstNotNullOfOrNull { it["continuations"]?.let(YtmParse::continuation) }
+            ?: found["sectionListContinuation"]?.firstNotNullOfOrNull { it["continuations"]?.let(YtmParse::continuation) }
+            ?: found["gridRenderer"]?.firstNotNullOfOrNull { it["continuations"]?.let(YtmParse::continuation) }
+        val carousels = YtmParse.homeFromCarousels(found["musicCarouselShelfRenderer"].orEmpty())
+        val needFallback = carousels.isEmpty()
         val actionsByUri = linkedMapOf<Uri, Actions>()
-        for (renderer in YtmParse.deep(answer, "musicTwoRowItemRenderer"))
-            YtmParse.twoRow(renderer)?.let { actionsByUri[uri(it)] = actions(renderer) }
-        for (renderer in YtmParse.deep(answer, "musicResponsiveListItemRenderer"))
-            YtmParse.row(renderer)?.let { actionsByUri[uri(it)] = actions(renderer) }
-        val carousels = YtmParse.home(answer)
-        val shelves = if (carousels.isNotEmpty()) carousels else {
-            val cards = YtmParse.cards(answer).ifEmpty { YtmParse.rows(answer) }.distinctBy(::uri)
-            val artwork = linkedMapOf<Uri, List<app.myspoti.api.Image>>()
-            for (renderer in YtmParse.deep(answer, "musicTwoRowItemRenderer")) {
-                YtmParse.twoRow(renderer)?.let { item ->
-                    artwork[uri(item)] = YtmParse.images(renderer.obj("thumbnailRenderer"))
-                }
+        val fallbackCards = if (needFallback) ArrayList<YtmParse.Item>() else null
+        val fallbackArtwork = if (needFallback) linkedMapOf<Uri, List<app.myspoti.api.Image>>() else null
+        for (renderer in found["musicTwoRowItemRenderer"].orEmpty()) {
+            val imgs = YtmParse.images(renderer.obj("thumbnailRenderer"))
+            val item = YtmParse.twoRowWithImages(renderer, imgs) ?: continue
+            val u = uri(item)
+            actionsByUri[u] = actions(renderer)
+            if (needFallback) {
+                fallbackCards?.add(item)
+                fallbackArtwork?.set(u, imgs)
             }
+        }
+        for (renderer in found["musicResponsiveListItemRenderer"].orEmpty()) {
+            YtmParse.row(renderer)?.let { actionsByUri[uri(it)] = actions(renderer) }
+        }
+        val shelves = if (!needFallback) carousels else {
+            val cards = fallbackCards.orEmpty().ifEmpty { YtmParse.rows(answer) }.distinctBy(::uri)
             if (cards.isEmpty()) emptyList() else listOf(YtmParse.RecommendationShelf("", cards,
-                pinnedUris = actionsByUri.filterValues { it.pinned == true }.keys, artwork = artwork))
+                pinnedUris = actionsByUri.filterValues { it.pinned == true }.keys, artwork = fallbackArtwork.orEmpty()))
         }
         return Page(shelves, chips, continuation, actionsByUri)
     }
@@ -117,7 +134,7 @@ class YtmHome(private val api: InnerTube) {
         if (uri.startsWith("ytmusic:track:")) {
             val id = YtmLibrary.idOf(uri, "track")
             val answer = api.next(id)
-            val renderer = YtmParse.deep(answer, "playlistPanelVideoRenderer").firstOrNull {
+            val renderer = YtmParse.deepFirst(answer, "playlistPanelVideoRenderer") {
                 (it["videoId"] as? JsonPrimitive)?.contentOrNull == id
             }
             return renderer?.let(YtmHomeParse::actions)?.also { commands[uri] = it } ?: YtmHomeParse.Actions()
@@ -129,7 +146,8 @@ class YtmHome(private val api: InnerTube) {
             else -> return YtmHomeParse.Actions()
         }
         val answer = api.browse(browse)
-        val header = (YtmParse.deep(answer, "musicDetailHeaderRenderer") + YtmParse.deep(answer, "musicResponsiveHeaderRenderer")).firstOrNull()
+        val header = YtmParse.deepFirst(answer, "musicDetailHeaderRenderer")
+            ?: YtmParse.deepFirst(answer, "musicResponsiveHeaderRenderer")
         return header?.let(YtmHomeParse::actions)?.also { commands[uri] = it } ?: YtmHomeParse.Actions()
     }
 

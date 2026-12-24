@@ -127,10 +127,19 @@ fun DownloadsScreen(navController: NavController) {
                 textAlign = TextAlign.Center, modifier = Modifier.padding(top = 24.dp))
             Text(stringResource(R.string.downloads_empty_subtitle), color = AppMuted, fontSize = 14.sp,
                 textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
-        } else LazyColumn(Modifier.fillMaxSize()) {
-            item {
+        } else {
+            val headerBrush = remember(com.music.spotui.ui.theme.PageFade) {
+                Brush.verticalGradient(listOf(headerTint(Color(0xFF1D6B45), 0f), com.music.spotui.ui.theme.PageFade))
+            }
+            val trackIndexById = remember(tracks) {
+                HashMap<String, Int>(tracks.size).apply {
+                    tracks.forEachIndexed { idx, tr -> putIfAbsent(tr.trackId, idx) }
+                }
+            }
+            LazyColumn(Modifier.fillMaxSize()) {
+            item(key = "downloads_header", contentType = "header") {
                 Column(
-                    Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(headerTint(Color(0xFF1D6B45), 0f), com.music.spotui.ui.theme.PageFade)))
+                    Modifier.fillMaxWidth().background(headerBrush)
                         .statusBarsPadding().padding(horizontal = 16.dp),
                 ) {
                     Spacer(Modifier.height(56.dp))
@@ -199,7 +208,7 @@ fun DownloadsScreen(navController: NavController) {
                 }
             }
             // Songs still on their way (or that could not be downloaded).
-            items(waiting, key = { "w:" + it.trackId }) { r ->
+            items(waiting, key = { "w:" + it.trackId }, contentType = { "waiting_row" }) { r ->
                 val status = OfflineStore.status[r.trackId]
                 val problem = status == OfflineStatus.Failed || status == OfflineStatus.Unavailable
                 Row(
@@ -230,8 +239,8 @@ fun DownloadsScreen(navController: NavController) {
                         modifier = Modifier.size(24.dp).pressable(0.96f) { OfflineDownloader.cancel(r.trackId) })
                 }
             }
-            if (lists.isNotEmpty()) item(key = "lists_title") { SectionTitle(stringResource(R.string.downloads_lists)) }
-            items(lists, key = { "l:" + it.first.uri }) { (c, mine) ->
+            if (lists.isNotEmpty()) item(key = "lists_title", contentType = "section_title") { SectionTitle(stringResource(R.string.downloads_lists)) }
+            items(lists, key = { "l:" + it.first.uri }, contentType = { "list_row" }) { (c, mine) ->
                 val kind = when (c.type) {
                     "album" -> stringResource(R.string.downloads_kind_album)
                     "liked" -> stringResource(R.string.downloads_kind_liked)
@@ -266,9 +275,9 @@ fun DownloadsScreen(navController: NavController) {
                     }
                 }
             }
-            if (lists.isNotEmpty() && singles.isNotEmpty()) item(key = "singles_title") { SectionTitle(stringResource(R.string.downloads_singles)) }
-            itemsIndexed(singles, key = { _, t -> t.trackId }) { _, t ->
-                val i = tracks.indexOf(t)
+            if (lists.isNotEmpty() && singles.isNotEmpty()) item(key = "singles_title", contentType = "section_title") { SectionTitle(stringResource(R.string.downloads_singles)) }
+            itemsIndexed(singles, key = { _, t -> t.trackId }, contentType = { _, _ -> "single_row" }) { _, t ->
+                val i = trackIndexById[t.trackId] ?: -1
                 val current = LocalPlayer.active.value && np.uri == "spotify:track:${t.trackId}"
                 com.music.spotui.ui.components.SwipeToRemove(t.trackId, onRemove = {
                     val gone = com.music.spotui.data.offline.OfflineCollections.removeSong(t.trackId)
@@ -294,7 +303,8 @@ fun DownloadsScreen(navController: NavController) {
                         modifier = Modifier.size(24.dp).pressable(0.96f) { menuSong = OfflineStore.toSong(t) })
                 } }
             }
-            item { Spacer(Modifier.height(com.music.spotui.ui.components.bottomBarsSpace())) }
+            item(key = "bottom_spacer", contentType = "spacer") { Spacer(Modifier.height(com.music.spotui.ui.components.bottomBarsSpace())) }
+        }
         }
         Box(
             contentAlignment = Alignment.Center,

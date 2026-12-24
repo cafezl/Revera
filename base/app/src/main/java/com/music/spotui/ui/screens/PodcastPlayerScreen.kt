@@ -36,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -189,16 +190,24 @@ fun PodcastPlayerScreen(navController: NavController) {
     LaunchedEffect(cover) {
         if (cover.isNotBlank()) com.music.spotui.di.Palette().extractSecondColorFromCoverUrl(context, cover) { coverColor = it }
     }
-    val tint by androidx.compose.animation.animateColorAsState(coverColor, androidx.compose.animation.core.tween(450), label = "cover")
+    val tintState = androidx.compose.animation.animateColorAsState(coverColor, androidx.compose.animation.core.tween(450), label = "cover")
+    val bgBrushCache = remember { arrayOfNulls<Pair<Color, Brush>>(1) }
 
     // Pulled down anywhere, the player closes, as the music player does from the top of its list.
     val pullToClose = com.music.spotui.ui.components.rememberPullToDismiss(com.music.spotui.ui.navigation.PlayerSheet.open.value) { com.music.spotui.ui.navigation.PlayerSheet.close() }
+    val bgBottom = AppBackground
     Box(
         Modifier
             .fillMaxSize()
             .pullToDismiss(pullToClose)
             .graphicsLayer { translationY = pullToClose.offset }
-            .background(Brush.verticalGradient(listOf(tint, AppBackground))),
+            .drawBehind {
+                val top = tintState.value
+                val cached = bgBrushCache[0]
+                val brush = if (cached != null && cached.first == top) cached.second
+                else Brush.verticalGradient(listOf(top, bgBottom)).also { bgBrushCache[0] = top to it }
+                drawRect(brush)
+            },
     ) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             // Top bar: down chevron, "playing from the podcast", the episode's own menu.

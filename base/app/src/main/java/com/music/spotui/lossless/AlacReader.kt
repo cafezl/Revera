@@ -5,33 +5,34 @@ package com.music.spotui.lossless
  * Scans for the `alac` specific-config box and extracts bit depth, channels, and sample rate.
  */
 object AlacReader {
-    private val ALAC_TAG = byteArrayOf('a'.code.toByte(), 'l'.code.toByte(), 'a'.code.toByte(), 'c'.code.toByte())
+    private const val TAG_A: Byte = 0x61
+    private const val TAG_L: Byte = 0x6C
+    private const val TAG_C: Byte = 0x63
 
     fun parseHeader(bytes: ByteArray): StreamAudioHeader? {
-        // Locate the inner `alac` config box (24-byte ALACSpecificConfig after 4-byte version/flags).
+        val limit = bytes.size - 32
         var i = 4
-        while (i + 32 <= bytes.size) {
-            if (bytes[i] == ALAC_TAG[0] &&
-                bytes[i + 1] == ALAC_TAG[1] &&
-                bytes[i + 2] == ALAC_TAG[2] &&
-                bytes[i + 3] == ALAC_TAG[3]
+        while (i <= limit) {
+            if (bytes[i] == TAG_A &&
+                bytes[i + 1] == TAG_L &&
+                bytes[i + 2] == TAG_A &&
+                bytes[i + 3] == TAG_C
             ) {
-                val cfg = i + 8 // skip 'alac' + 4-byte version/flags
-                if (cfg + 24 <= bytes.size) {
-                    val bitDepth = bytes[cfg + 5].toInt() and 0xFF
-                    val channels = bytes[cfg + 9].toInt() and 0xFF
-                    val sampleRate = readIntBe(bytes, cfg + 20)
-                    if (bitDepth in setOf(16, 20, 24, 32) &&
-                        channels in 1..8 &&
-                        sampleRate in 8_000..384_000
-                    ) {
-                        return StreamAudioHeader(
-                            codec = StreamAudioHeader.Codec.ALAC,
-                            sampleRateHz = sampleRate,
-                            bitsPerSample = bitDepth,
-                            channels = channels,
-                        )
-                    }
+                // Skip 'alac' tag and 4-byte version/flags to reach 24-byte ALACSpecificConfig.
+                val cfg = i + 8
+                val bitDepth = bytes[cfg + 5].toInt() and 0xFF
+                val channels = bytes[cfg + 9].toInt() and 0xFF
+                val sampleRate = readIntBe(bytes, cfg + 20)
+                if ((bitDepth == 16 || bitDepth == 20 || bitDepth == 24 || bitDepth == 32) &&
+                    channels in 1..8 &&
+                    sampleRate in 8_000..384_000
+                ) {
+                    return StreamAudioHeader(
+                        codec = StreamAudioHeader.Codec.ALAC,
+                        sampleRateHz = sampleRate,
+                        bitsPerSample = bitDepth,
+                        channels = channels,
+                    )
                 }
             }
             i++

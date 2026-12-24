@@ -671,11 +671,16 @@ fun SettingsScreen(navController: NavController) {
             }
             // The report a tester hands us. The engine's log is otherwise reachable only through
             // adb logcat, which the person reporting the bug cannot run.
+            val exportScope = androidx.compose.runtime.rememberCoroutineScope()
             Column(
                 Modifier.fillMaxWidth().clickable {
-                    val file = runCatching { app.myspoti.host.android.DiagnosticReport.export(ctx) }.getOrNull()
-                    if (file != null) shareDiagnosticReport(ctx, file)
-                    else android.widget.Toast.makeText(ctx, ctx.getString(R.string.diagnostic_export_failed), android.widget.Toast.LENGTH_SHORT).show()
+                    exportScope.launch {
+                        val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { app.myspoti.host.android.DiagnosticReport.export(ctx) }.getOrNull()
+                        }
+                        if (file != null) shareDiagnosticReport(ctx, file)
+                        else android.widget.Toast.makeText(ctx, ctx.getString(R.string.diagnostic_export_failed), android.widget.Toast.LENGTH_SHORT).show()
+                    }
                 }.padding(horizontal = 20.dp, vertical = 10.dp),
             ) {
                 Text(stringResource(R.string.diagnostic_export_title), color = AppText, fontSize = 16.sp)
@@ -1219,13 +1224,17 @@ private fun LanguageRow() {
         containerColor = tone(0xFF282828),
     ) {
         androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
-            item {
+            item(key = "lang_header", contentType = "header") {
                 Text(stringResource(R.string.settings_item_app_language_title), color = AppText, fontSize = 18.sp,
                     fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 Text(stringResource(R.string.language_partial_note), color = AppMuted, fontSize = 12.sp,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
             }
-            items(com.music.spotui.data.AppLanguage.AVAILABLE.size) { i ->
+            items(
+                count = com.music.spotui.data.AppLanguage.AVAILABLE.size,
+                key = { i -> com.music.spotui.data.AppLanguage.AVAILABLE[i] },
+                contentType = { "language_row" },
+            ) { i ->
                 val tag = com.music.spotui.data.AppLanguage.AVAILABLE[i]
                 val selected = tag == current
                 Row(
@@ -1275,13 +1284,17 @@ private fun LyricsTranslationRow() {
         containerColor = tone(0xFF282828),
     ) {
         androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
-            item {
+            item(key = "trans_header", contentType = "header") {
                 Text(stringResource(R.string.lyrics_translation_title), color = AppText, fontSize = 18.sp,
                     fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                 Text(stringResource(R.string.lyrics_translation_detail), color = AppMuted, fontSize = 12.sp,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp))
             }
-            items(com.music.spotui.data.AppLanguage.AVAILABLE.size) { i ->
+            items(
+                count = com.music.spotui.data.AppLanguage.AVAILABLE.size,
+                key = { i -> com.music.spotui.data.AppLanguage.AVAILABLE[i] },
+                contentType = { "language_row" },
+            ) { i ->
                 val tag = com.music.spotui.data.AppLanguage.AVAILABLE[i]
                 val selected = tag == current
                 Row(

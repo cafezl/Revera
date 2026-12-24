@@ -54,8 +54,9 @@ fun PassQr(text: String, modifier: Modifier = Modifier) {
     Box(modifier.clip(RoundedCornerShape(12.dp)).background(Color.White).padding(14.dp)) {
         Canvas(Modifier.size(240.dp)) {
             val cell = size.width / m.width
+            val rectSize = Size(cell + 0.5f, cell + 0.5f)
             for (y in 0 until m.height) for (x in 0 until m.width) if (m[x, y])
-                drawRect(Color.Black, Offset(x * cell, y * cell), Size(cell + 0.5f, cell + 0.5f))
+                drawRect(Color.Black, Offset(x * cell, y * cell), rectSize)
         }
     }
 }
@@ -71,15 +72,36 @@ fun PassReceiveDialog(onDismiss: () -> Unit) {
     var invite by remember { mutableStateOf<String?>(null) }
     var failed by remember { mutableStateOf(false) }
     var received by remember { mutableStateOf<String?>(null) }
-    DisposableEffect(Unit) {
+    val active = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
+    val serverRef = remember { java.util.concurrent.atomic.AtomicReference<PassServer?>(null) }
+    LaunchedEffect(Unit) {
         val name = android.os.Build.MODEL.orEmpty().ifBlank { "Android" }
-        val server = runCatching {
-            PassServer(name, onPayload = { PassAndroid.apply(context.applicationContext, it) }, onDone = { p ->
-                if (p != null) { received = p.from.ifBlank { "?" }; PassAndroid.restart(context.applicationContext) }
-            }).start()
-        }.getOrNull()
-        if (server == null) failed = true else invite = server.invite.toText()
-        onDispose { server?.stop() }
+        val appContext = context.applicationContext
+        val started = withContext(Dispatchers.IO) {
+            runCatching {
+                PassServer(name, onPayload = { PassAndroid.apply(appContext, it) }, onDone = { p ->
+                    if (p != null) { received = p.from.ifBlank { "?" }; PassAndroid.restart(appContext) }
+                }).start()
+            }.getOrNull()
+        }
+        if (started == null) {
+            failed = true
+        } else if (!active.get()) {
+            started.stop()
+        } else {
+            serverRef.set(started)
+            if (!active.get()) {
+                serverRef.getAndSet(null)?.stop()
+            } else {
+                invite = started.invite.toText()
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            active.set(false)
+            serverRef.getAndSet(null)?.stop()
+        }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(

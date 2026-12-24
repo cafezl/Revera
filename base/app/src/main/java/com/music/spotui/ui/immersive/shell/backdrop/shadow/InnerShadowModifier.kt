@@ -13,8 +13,10 @@
 package com.music.spotui.ui.immersive.shell.backdrop.shadow
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
@@ -31,9 +33,65 @@ import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import com.music.spotui.ui.immersive.shell.backdrop.internal.ShapeProvider
 import com.music.spotui.ui.immersive.shell.backdrop.internal.clipOutline
 import com.music.spotui.ui.immersive.shell.backdrop.isRenderEffectSupported
+
+internal class InnerShadowRecordCache {
+    private var hasRecord = false
+    private var lastOutline: Outline? = null
+    private var lastSize = Size.Unspecified
+    private var lastDensity = Float.NaN
+    private var lastLayoutDirection: LayoutDirection? = null
+    private var lastOffsetX = Float.NaN
+    private var lastOffsetY = Float.NaN
+    private var lastColor = Color.Unspecified
+
+    fun needsRecord(
+        outline: Outline,
+        size: Size,
+        density: Float,
+        layoutDirection: LayoutDirection,
+        offsetX: Float,
+        offsetY: Float,
+        color: Color
+    ): Boolean {
+        if (outline is Outline.Generic) {
+            hasRecord = false
+            return true
+        }
+        val hit = hasRecord &&
+            lastOutline == outline &&
+            lastSize == size &&
+            lastDensity == density &&
+            lastLayoutDirection == layoutDirection &&
+            lastOffsetX == offsetX &&
+            lastOffsetY == offsetY &&
+            lastColor == color
+        if (hit) return false
+        hasRecord = true
+        lastOutline = outline
+        lastSize = size
+        lastDensity = density
+        lastLayoutDirection = layoutDirection
+        lastOffsetX = offsetX
+        lastOffsetY = offsetY
+        lastColor = color
+        return true
+    }
+
+    fun reset() {
+        hasRecord = false
+        lastOutline = null
+        lastSize = Size.Unspecified
+        lastDensity = Float.NaN
+        lastLayoutDirection = null
+        lastOffsetX = Float.NaN
+        lastOffsetY = Float.NaN
+        lastColor = Color.Unspecified
+    }
+}
 
 internal class InnerShadowElement(
     val shapeProvider: ShapeProvider,
@@ -90,6 +148,7 @@ internal class InnerShadowNode(
 
     private val paint = Paint()
     private var clipPath: Path? = null
+    private val recordCache = InnerShadowRecordCache()
 
     private var prevRadius = Float.NaN
 
@@ -119,7 +178,29 @@ internal class InnerShadowNode(
                     null
                 }
 
-            configurePaint(shadow)
+            if (
+                recordCache.needsRecord(
+                    outline = outline,
+                    size = size,
+                    density = density.density,
+                    layoutDirection = layoutDirection,
+                    offsetX = offsetX,
+                    offsetY = offsetY,
+                    color = shadow.color
+                )
+            ) {
+                configurePaint(shadow)
+                shadowLayer.record {
+                    val canvas = drawContext.canvas
+                    canvas.save()
+                    canvas.clipOutline(outline, clipPath)
+                    canvas.drawOutline(outline, paint)
+                    canvas.translate(offsetX, offsetY)
+                    canvas.drawOutline(outline, ShadowMaskPaint)
+                    canvas.translate(-offsetX, -offsetY)
+                    canvas.restore()
+                }
+            }
 
             shadowLayer.alpha = shadow.alpha
             shadowLayer.blendMode = shadow.blendMode
@@ -131,16 +212,6 @@ internal class InnerShadowNode(
                         null
                     }
                 prevRadius = radius
-            }
-            shadowLayer.record {
-                val canvas = drawContext.canvas
-                canvas.save()
-                canvas.clipOutline(outline, clipPath)
-                canvas.drawOutline(outline, paint)
-                canvas.translate(offsetX, offsetY)
-                canvas.drawOutline(outline, ShadowMaskPaint)
-                canvas.translate(-offsetX, -offsetY)
-                canvas.restore()
             }
 
             val canvas = drawContext.canvas
@@ -165,6 +236,9 @@ internal class InnerShadowNode(
             graphicsContext.releaseGraphicsLayer(layer)
             shadowLayer = null
         }
+        clipPath = null
+        recordCache.reset()
+        prevRadius = Float.NaN
     }
 
     private fun DrawScope.configurePaint(shadow: InnerShadow) {

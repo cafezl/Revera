@@ -35,10 +35,14 @@ object ShareCard {
             runCatching {
                 val cover = loadCover(context, coverUri)
                 val card = render(title, artist, cover)
-                val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-                dir.listFiles()?.forEach { it.delete() }
-                File(dir, "myspoti_card.png").also { f ->
-                    f.outputStream().use { card.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                try {
+                    val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+                    dir.listFiles()?.forEach { it.delete() }
+                    File(dir, "myspoti_card.png").also { f ->
+                        f.outputStream().use { card.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    }
+                } finally {
+                    card.recycle()
                 }
             }.getOrNull()
         } ?: return
@@ -71,7 +75,11 @@ object ShareCard {
         c.drawColor(Color.rgb(18, 18, 18))
         if (cover != null) {
             val tiny = Bitmap.createScaledBitmap(cover, 16, 16, true)
-            c.drawBitmap(tiny, null, RectF(-200f, -200f, W + 200f, H + 200f), paint)
+            try {
+                c.drawBitmap(tiny, null, RectF(-200f, -200f, W + 200f, H + 200f), paint)
+            } finally {
+                if (tiny !== cover) tiny.recycle()
+            }
         }
         paint.shader = LinearGradient(0f, 0f, 0f, H.toFloat(),
             intArrayOf(Color.argb(120, 0, 0, 0), Color.argb(170, 0, 0, 0), Color.argb(230, 0, 0, 0)), null, Shader.TileMode.CLAMP)

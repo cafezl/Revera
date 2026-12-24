@@ -69,7 +69,7 @@ fun groupRecents(entries: List<RecentEntry>): List<RecentSection> {
             count = count.coerceAtLeast(1),
             saved = context.saved,
             music = context.music,
-            plays = openPlays.toList(),
+            plays = openPlays,
             dayMs = context.item.playedAtMs,
         )
         openContext = null
@@ -108,12 +108,16 @@ fun groupRecents(entries: List<RecentEntry>): List<RecentSection> {
     val merged = LinkedHashMap<String, RecentGroup>()
     for (row in rows) {
         val seen = merged[row.context.uri]
-        merged[row.context.uri] = if (seen == null) row else seen.copy(
-            count = seen.count + row.count,
-            // A track played twice keeps one entry in the expansion: the row is a context, not a
-            // play log, and the same uri twice under one row reads as a duplicate.
-            plays = seen.plays + row.plays.filter { play -> seen.plays.none { it.uri == play.uri } },
-        )
+        if (seen == null) {
+            merged[row.context.uri] = row
+        } else {
+            val existingUris = seen.plays.mapTo(HashSet(seen.plays.size)) { it.uri }
+            val extra = row.plays.filter { it.uri !in existingUris }
+            merged[row.context.uri] = seen.copy(
+                count = seen.count + row.count,
+                plays = if (extra.isEmpty()) seen.plays else seen.plays + extra,
+            )
+        }
     }
     // groupBy keeps the insertion order, which is the list's own (newest first).
     return merged.values.groupBy { it.dayMs }.map { (day, groups) -> RecentSection(day, groups) }

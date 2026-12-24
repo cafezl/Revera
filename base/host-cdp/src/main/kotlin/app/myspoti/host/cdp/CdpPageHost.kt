@@ -5,6 +5,9 @@ import app.myspoti.web.PageHost
 import app.myspoti.web.SessionCookies
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.withContext
@@ -61,11 +64,19 @@ class CdpPageHost private constructor(
     }
 
     override suspend fun clear() {
-        for (c in cookies()) send("Network.deleteCookies", buildJsonObject {
-            put("name", c["name"]!!.jsonPrimitive.content)
-            put("domain", c["domain"]!!.jsonPrimitive.content)
-            put("path", c["path"]?.jsonPrimitive?.content ?: "/")
-        })
+        val list = cookies()
+        if (list.isEmpty()) return
+        coroutineScope {
+            list.map { c ->
+                async {
+                    send("Network.deleteCookies", buildJsonObject {
+                        put("name", c["name"]!!.jsonPrimitive.content)
+                        put("domain", c["domain"]!!.jsonPrimitive.content)
+                        put("path", c["path"]?.jsonPrimitive?.content ?: "/")
+                    })
+                }
+            }.awaitAll()
+        }
     }
 
     fun close() = socket.close(1000, null)
@@ -95,7 +106,7 @@ class CdpPageHost private constructor(
             msg["id"]?.let { id ->
                 val waiter = pending.remove(id.jsonPrimitive.int) ?: return
                 msg["error"]?.let { waiter.completeExceptionally(IllegalStateException(it.toString())) }
-                    ?: waiter.complete(msg["result"]?.jsonObject ?: JsonObject(emptyMap()))
+                    ?: waiter.complete(msg["result"]?.jsonObject ?: EMPTY_OBJECT)
                 return
             }
             val params = msg["params"]?.jsonObject ?: return
@@ -109,12 +120,14 @@ class CdpPageHost private constructor(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             opened.completeExceptionally(t)
             pending.values.forEach { it.completeExceptionally(t) }
+            pending.clear()
         }
     }
 
     companion object {
         const val BINDING = "__mspHostPost"
         private val json = Json { ignoreUnknownKeys = true }
+        private val EMPTY_OBJECT = JsonObject(emptyMap())
         private val defaultHttp = OkHttpClient.Builder().readTimeout(0, TimeUnit.MILLISECONDS).build()
 
         /** Attaches to the tab of [origin] in the Chrome listening on [cdpUrl] (opens [startUrl] in a new one when there is none). */
@@ -129,10 +142,14 @@ class CdpPageHost private constructor(
             val socket = http.newWebSocket(Request.Builder().url(page["webSocketDebuggerUrl"]!!.jsonPrimitive.content).build(), listener)
             listener.opened.await()
             val host = CdpPageHost(socket, listener, sessionUrls)
-            host.send("Runtime.enable", buildJsonObject {})
-            host.send("Page.enable", buildJsonObject {})
-            host.send("Network.enable", buildJsonObject {})
-            host.send("Runtime.addBinding", buildJsonObject { put("name", BINDING) })
+            coroutineScope {
+                listOf(
+                    async { host.send("Runtime.enable", EMPTY_OBJECT) },
+                    async { host.send("Page.enable", EMPTY_OBJECT) },
+                    async { host.send("Network.enable", EMPTY_OBJECT) },
+                    async { host.send("Runtime.addBinding", buildJsonObject { put("name", BINDING) }) },
+                ).awaitAll()
+            }
             return host
         }
     }

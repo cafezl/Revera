@@ -229,13 +229,18 @@ object GeniusMeaning {
     private fun JsonObject.str(name: String): String? = (this[name] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
     private fun JsonArray?.orEmpty(): List<JsonElement> = this ?: emptyList()
 
+    private val FEAT_RE = Regex("""\s*[(\[](feat|ft|with|prod)[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
+    private val EDITION_RE = Regex("""\s+-\s+.*(remaster|version|edit|live|mix|mono|stereo).*$""", RegexOption.IGNORE_CASE)
+    private val ACCENTS_RE = Regex("\\p{Mn}+")
+    private val NON_ALNUM_RE = Regex("[^\\p{L}\\p{N}]+")
+
     /** The title without its asides: "(feat. …)", "- Remastered 2011", "[Live]". */
     private fun clean(title: String) = title
-        .replace(Regex("""\s*[(\[](feat|ft|with|prod)[^)\]]*[)\]]""", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("""\s+-\s+.*(remaster|version|edit|live|mix|mono|stereo).*$""", RegexOption.IGNORE_CASE), "")
+        .replace(FEAT_RE, "")
+        .replace(EDITION_RE, "")
         .trim()
 
     /** Lower case, no accents, letters and digits only: "Beyoncé" and "beyonce" match. */
     private fun norm(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD)
-        .replace(Regex("\\p{Mn}+"), "").lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), "")
+        .replace(ACCENTS_RE, "").lowercase().replace(NON_ALNUM_RE, "")
 }

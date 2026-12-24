@@ -15,6 +15,7 @@ object RadioStreamInfo {
 
     /** The address the player was handed for the station (its stream, or for HLS its playlist); "" when none plays. */
     @Volatile private var mainUrl: String = ""
+    @Volatile private var mainUri: Uri? = null
     /** The answer to [mainUrl] (the stream itself, or the HLS playlist); null until the player opened it. */
     @Volatile var main: Response? = null
         private set
@@ -27,6 +28,7 @@ object RadioStreamInfo {
     /** A station starts: what was kept of the one before is dropped. */
     fun begin(streamUrl: String) {
         mainUrl = streamUrl
+        mainUri = null
         main = null
         latest = null
         received.set(0)
@@ -44,12 +46,14 @@ object RadioStreamInfo {
         if (url.isEmpty()) return
         val scheme = requested.scheme?.lowercase()
         if (scheme != "http" && scheme != "https") return
+        val requestedStr = requested.toString()
         val answer = Response(
-            requested.toString(), (resolved ?: requested).toString(),
+            requestedStr, (resolved ?: requested).toString(),
             headers.entries.mapNotNull { (k, v) -> k?.lowercase()?.let { it to v.joinToString(", ") } }.toMap(),
         )
-        if (requested.toString() == url) {
+        if (requestedStr == url) {
             // A new connection to the stream (a reconnect too): its bytes are counted from its start.
+            mainUri = requested
             main = answer
             received.set(0)
             counting = true
@@ -58,7 +62,7 @@ object RadioStreamInfo {
 
     /** The player read [n] bytes of what it opened last. Hot path: one volatile read when nothing counts. */
     fun read(requested: Uri, n: Int) {
-        if (counting && n > 0 && requested.toString() == mainUrl) received.addAndGet(n.toLong())
+        if (counting && n > 0 && (requested === mainUri || requested.toString() == mainUrl)) received.addAndGet(n.toLong())
     }
 
     /** Bytes of the station's stream read since it opened (a progressive stream; an HLS one is not counted). */

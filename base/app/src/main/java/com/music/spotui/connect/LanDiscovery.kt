@@ -118,7 +118,14 @@ object LanDiscovery {
     @Suppress("DEPRECATION")
     private fun found(s: NsdServiceInfo) {
         val all = if (Build.VERSION.SDK_INT >= 34) s.hostAddresses else listOfNotNull(s.host)
-        val host = all.filter { Zeroconf.isLan(it) }.let { a -> a.firstOrNull { it is Inet4Address } ?: a.firstOrNull() } ?: return
+        var fallbackHost: InetAddress? = null
+        var ipv4Host: InetAddress? = null
+        for (addr in all) {
+            if (!Zeroconf.isLan(addr)) continue
+            if (addr is Inet4Address) { ipv4Host = addr; break }
+            if (fallbackHost == null) fallbackHost = addr
+        }
+        val host = ipv4Host ?: fallbackHost ?: return
         val cpath = s.attributes["CPath"]?.let { String(it, Charsets.UTF_8) }
         scope.launch {
             val info = runCatching { getInfo(host, s.port, cpath) }.getOrNull()
@@ -199,7 +206,7 @@ object LanDiscovery {
                         }
                     }
                 }
-                Zeroconf.parseResponse(out.toByteArray())
+                Zeroconf.parseResponse(out.raw(), out.length())
             }
         }.getOrNull()
 

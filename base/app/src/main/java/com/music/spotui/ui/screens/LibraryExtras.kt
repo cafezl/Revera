@@ -458,9 +458,9 @@ private fun LocalItemRow(item: LocalItem, current: Boolean, onClick: () -> Unit)
 
 /** Phone files in a list ([items]), played by the local player; swipe right to left to remove. */
 fun androidx.compose.foundation.lazy.LazyListScope.localItems(items: List<LocalItem>, context: String, onRemove: (LocalItem) -> Unit) {
-    itemsIndexed(items, key = { _, i -> i.key }) { index, item ->
+    itemsIndexed(items, key = { _, i -> i.key }, contentType = { _, _ -> "local_item" }) { index, item ->
         val np = SongPlayer.nowPlaying.value
-        val track = item.toTrack()
+        val track = remember(item) { item.toTrack() }
         SwipeToRemove(item.key, onRemove = { onRemove(item) }) {
             LocalItemRow(item, LocalPlayer.active.value && np.uri == "local:${track.id}") {
                 LocalPlayer.play(items.map { it.toTrack() }, index, context = context)
@@ -546,7 +546,7 @@ fun AddLocalToPlaylistSheet(track: LocalTrack, onDismiss: () -> Unit) {
     }
     com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
         LazyColumn(Modifier.navigationBarsPadding().heightIn(max = 560.dp)) {
-            item {
+            item(key = "header", contentType = "header") {
                 Text(stringResource(R.string.context_menu_add_to_playlist), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(20.dp, 4.dp, 20.dp, 4.dp))
                 Text(stringResource(R.string.local_add_note), color = AppMuted, fontSize = 12.sp,
@@ -554,20 +554,20 @@ fun AddLocalToPlaylistSheet(track: LocalTrack, onDismiss: () -> Unit) {
                 SheetRow(Icons.AutoMirrored.Filled.PlaylistAdd, stringResource(R.string.add_to_playlist_new_playlist_button_text),
                     stringResource(R.string.local_playlist_subtitle)) { creating = true }
             }
-            items(LocalPlaylists.list(), key = { "l:" + it.id }) { p ->
+            items(LocalPlaylists.list(), key = { "l:" + it.id }, contentType = { "local_playlist" }) { p ->
                 PickRow(name = p.name, detail = stringResource(R.string.local_playlist_subtitle), cover = null) {
                     LocalPlaylists.add(p.id, track); added(p.name)
                 }
             }
             when (val lists = spotifyLists) {
-                null -> item { Text(stringResource(R.string.loading_playlists), color = Color.Gray, fontSize = 14.sp, modifier = Modifier.padding(20.dp, 12.dp)) }
-                else -> items(lists, key = { "s:" + it.id }) { p ->
+                null -> item(key = "loading", contentType = "loading") { Text(stringResource(R.string.loading_playlists), color = Color.Gray, fontSize = 14.sp, modifier = Modifier.padding(20.dp, 12.dp)) }
+                else -> items(lists, key = { "s:" + it.id }, contentType = { "spotify_playlist" }) { p ->
                     PickRow(name = p.name, detail = stringResource(R.string.local_added_section), cover = p.imageUrl) {
                         LocalPlaylists.addToSpotify(p.id, track); added(p.name)
                     }
                 }
             }
-            item { Spacer(Modifier.height(12.dp)) }
+            item(key = "spacer", contentType = "spacer") { Spacer(Modifier.height(12.dp)) }
         }
     }
 }

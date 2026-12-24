@@ -1,5 +1,8 @@
 package app.myspoti.api
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+
 /**
  * Adding a whole playlist or album to another playlist, with the Web Player's duplicate
  * handling: its `CHECK_DUPLICATE_TRACKS` step reads the target (`getContents`), splits what is
@@ -41,7 +44,7 @@ object PlaylistMerge {
         while (offset != null && guard++ < 400) {
             val p = page(offset)
             if (p.items.isEmpty()) break
-            out += p.items.map { it.uri }
+            p.items.mapTo(out) { it.uri }
             offset = p.nextOffset
         }
         return out
@@ -67,6 +70,9 @@ object PlaylistMerge {
     suspend fun likePlan(api: MyspotiApi, source: Uri): MergePlan = likePlan(sourceTracks(api, source)) { api.library.contains(it) }
 
     /** What adding [source] to [target] would do. */
-    suspend fun plan(api: MyspotiApi, target: Uri, source: Uri): MergePlan =
-        plan(readAll { api.playlists.tracks(target, it, 100) }, sourceTracks(api, source))
+    suspend fun plan(api: MyspotiApi, target: Uri, source: Uri): MergePlan = coroutineScope {
+        val existing = async { readAll { api.playlists.tracks(target, it, 100) } }
+        val incoming = async { sourceTracks(api, source) }
+        plan(existing.await(), incoming.await())
+    }
 }

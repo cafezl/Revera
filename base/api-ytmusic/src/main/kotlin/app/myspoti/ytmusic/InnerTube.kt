@@ -49,44 +49,32 @@ class InnerTube(
     private val userAgent: String = DESKTOP_USER_AGENT,
     private val nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
 ) {
+    private class CachedCookie(val header: String, val sapisid: String, val atMs: Long)
+
     private val cookieLock = Mutex()
-    @Volatile private var cachedCookie: String? = null
-    @Volatile private var cachedCookieAtMs: Long = 0L
+    @Volatile private var cachedAuth: CachedCookie? = null
 
     /** Incremented on library/rating mutations so [YtmLibrary] drops stale pagination cursors. */
     internal val mutationVersion = AtomicLong(0L)
 
     /** Drops the cached cookie header (e.g. on sign-out or account switch). */
     fun invalidateCookies() {
-        cachedCookie = null
-        cachedCookieAtMs = 0L
+        cachedAuth = null
     }
 
-    private suspend fun cookieHeader(): String? {
+    private suspend fun cookieAuth(): CachedCookie? {
         val now = System.currentTimeMillis()
-        cachedCookie?.takeIf { now - cachedCookieAtMs < COOKIE_CACHE_MS }?.let { return it }
+        cachedAuth?.takeIf { now - it.atMs < COOKIE_CACHE_MS }?.let { return it }
         return cookieLock.withLock {
             val t = System.currentTimeMillis()
-            cachedCookie?.takeIf { t - cachedCookieAtMs < COOKIE_CACHE_MS }?.let { return@withLock it }
+            cachedAuth?.takeIf { t - it.atMs < COOKIE_CACHE_MS }?.let { return@withLock it }
             val fresh = cookies()
-            if (fresh != null && Ytm.sapisid(fresh) != null) {
-                cachedCookie = fresh
-                cachedCookieAtMs = System.currentTimeMillis()
+            val sid = Ytm.sapisid(fresh)
+            if (fresh != null && sid != null) {
+                CachedCookie(fresh, sid, System.currentTimeMillis()).also { cachedAuth = it }
             } else {
-                cachedCookie = null
-                cachedCookieAtMs = 0L
-            }
-            fresh
-        }
-    }
-
-    private fun context() = buildJsonObject {
-        putJsonObject("context") {
-            putJsonObject("client") {
-                put("clientName", "WEB_REMIX")
-                put("clientVersion", clientVersion())
-                put("hl", language())
-                put("gl", country())
+                cachedAuth = null
+                null
             }
         }
     }
@@ -120,7 +108,8 @@ class InnerTube(
             edit != null -> {
                 require(!edit["playlistId"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())
                 val answer = post("browse/edit_playlist", body { edit.forEach { (k, v) -> put(k, v) } })
-                check(answer["status"]?.jsonPrimitive?.contentOrNull in listOf(null, "STATUS_SUCCEEDED")) { "YouTube Music refused playlist edit" }
+                val status = answer["status"]?.jsonPrimitive?.contentOrNull
+                check(status == null || status == "STATUS_SUCCEEDED") { "YouTube Music refused playlist edit" }
             }
             else -> throw IllegalArgumentException("Unsupported YouTube Music action")
         }
@@ -142,16 +131,22 @@ class InnerTube(
             }
         }
 
-    private inline fun body(fill: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject {
-        val base = context()
-        return buildJsonObject { base.forEach { (k, v) -> put(k, v) }; fill() }
+    private inline fun body(fill: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject = buildJsonObject {
+        putJsonObject("context") {
+            putJsonObject("client") {
+                put("clientName", "WEB_REMIX")
+                put("clientVersion", clientVersion())
+                put("hl", language())
+                put("gl", country())
+            }
+        }
+        fill()
     }
 
     private suspend fun post(endpoint: String, body: JsonObject, query: Map<String, String> = emptyMap()): JsonObject {
-        val cookie = cookieHeader()
-        val sapisid = Ytm.sapisid(cookie) ?: throw SignedOut(Ytm.PROVIDER)
+        val auth = cookieAuth() ?: throw SignedOut(Ytm.PROVIDER)
         val request = Request.Builder()
-            .url("${Ytm.ORIGIN}/youtubei/v1/$endpoint".toHttpUrl().newBuilder().addQueryParameter("prettyPrint", "false")
+            .url(BASE_URL.newBuilder().addPathSegments(endpoint).addQueryParameter("prettyPrint", "false")
                 .apply { query.forEach { (k, v) -> addQueryParameter(k, v) } }.build())
             .post(body.toString().toRequestBody(JSON))
             .header("User-Agent", userAgent)
@@ -161,8 +156,8 @@ class InnerTube(
             .header("X-Goog-AuthUser", "0")
             .header("X-YouTube-Client-Name", CLIENT_NAME_NUMBER)
             .header("X-YouTube-Client-Version", clientVersion())
-            .header("Cookie", cookie!!)
-            .header("Authorization", Ytm.authorization(sapisid, nowSeconds()))
+            .header("Cookie", auth.header)
+            .header("Authorization", Ytm.authorization(auth.sapisid, nowSeconds()))
             .build()
         val call = http.newCall(request)
         return suspendCancellableCoroutine { cont ->
@@ -202,6 +197,7 @@ class InnerTube(
         /** WEB_REMIX's number in the client-name header. */
         private const val CLIENT_NAME_NUMBER = "67"
         const val DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
+        private val BASE_URL = "${Ytm.ORIGIN}/youtubei/v1".toHttpUrl()
         private val JSON = "application/json".toMediaType()
         private val json = Json { ignoreUnknownKeys = true }
     }

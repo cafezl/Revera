@@ -11,6 +11,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusRestorer
@@ -124,6 +125,11 @@ internal fun TvArtist(page: TvPage.Artist, onOpen: (TvPage) -> Unit, onPlayed: (
 internal fun TvArtistPage(o: ArtistOverviewModel, onOpen: (TvPage) -> Unit, onPlayTrack: (Int) -> Unit) {
     val playFocus = remember { FocusRequester() }
     val header = o.headerImage.isNotBlank()
+    val releases = remember(o) { o.popularReleases.filter { it.spotifyId.isNotBlank() } }
+    val related = remember(o) { o.relatedArtists.filter { it.id.isNotBlank() } }
+    val listenersText = remember(o.monthlyListeners) {
+        o.monthlyListeners?.let { NumberFormat.getIntegerInstance().format(it) }
+    }
     TvBackdrop(o.headerImage.ifBlank { o.avatarImage }, o.name, Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(TvSpace.section - 12.dp)) {
             item("head") {
@@ -136,8 +142,8 @@ internal fun TvArtistPage(o: ArtistOverviewModel, onOpen: (TvPage) -> Unit, onPl
                             Text(stringResource(R.string.artist_subtitle).uppercase(), color = TvAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.6.sp)
                             Text(o.name, style = TvType.displayMedium.copy(shadow = TvType.overImage), color = Color.White, maxLines = 1,
                                 overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 4.dp))
-                            o.monthlyListeners?.let {
-                                Text(stringResource(R.string.monthly_listeners_text, NumberFormat.getIntegerInstance().format(it)), style = TvType.titleMedium,
+                            listenersText?.let {
+                                Text(stringResource(R.string.monthly_listeners_text, it), style = TvType.titleMedium,
                                     color = Color.White.copy(alpha = 0.7f))
                             }
                             Row(Modifier.padding(top = TvSpace.default)) {
@@ -162,7 +168,6 @@ internal fun TvArtistPage(o: ArtistOverviewModel, onOpen: (TvPage) -> Unit, onPl
                     }
                 }
             }
-            val releases = o.popularReleases.filter { it.spotifyId.isNotBlank() }
             if (releases.isNotEmpty()) item("releases") {
                 TvShelf(stringResource(R.string.popular_releases_section_title)) {
                     itemsIndexed(releases, key = { i, a -> "$i:${a.spotifyId}" }) { _, a ->
@@ -172,7 +177,6 @@ internal fun TvArtistPage(o: ArtistOverviewModel, onOpen: (TvPage) -> Unit, onPl
                     }
                 }
             }
-            val related = o.relatedArtists.filter { it.id.isNotBlank() }
             if (related.isNotEmpty()) item("related") {
                 TvShelf(stringResource(R.string.fans_also_like_section_title)) {
                     itemsIndexed(related, key = { i, a -> "$i:${a.id}" }) { _, a ->
@@ -185,12 +189,15 @@ internal fun TvArtistPage(o: ArtistOverviewModel, onOpen: (TvPage) -> Unit, onPl
     LaunchedEffect(o.id) { runCatching { delay(80); playFocus.requestFocus() } }
 }
 
+private val FadeOutVerticalBrush = Brush.verticalGradient(0.35f to Color.Black, 1f to Color.Transparent)
+private val FadeOutHorizontalBrush = Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.25f), 0.55f to Color.Black)
+
 /** A picture faded out towards the bottom and the left, into whatever lies under it (JetStream's MovieImageWithGradients). */
 private fun Modifier.tvFadeOut(): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
     .drawWithContent {
         drawContent()
-        drawRect(Brush.verticalGradient(0.35f to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
-        drawRect(Brush.horizontalGradient(0f to Color.Black.copy(alpha = 0.25f), 0.55f to Color.Black), blendMode = BlendMode.DstIn)
+        drawRect(FadeOutVerticalBrush, blendMode = BlendMode.DstIn)
+        drawRect(FadeOutHorizontalBrush, blendMode = BlendMode.DstIn)
     }
 
 /** A podcast: its cover, name and publisher on the left, its episodes on the right. */
@@ -273,16 +280,27 @@ internal fun TvDevicesList(devices: List<SongPlayer.ConnectDevice>?, onPick: (So
     }
 }
 
+private val DeviceRowFocusSpec = tween<Float>(150)
+private val DeviceRowShape = RoundedCornerShape(12.dp)
+
 /** A device as tv-material's ListItem: its icon on a disc and its name; light when focused. */
 @Composable
 private fun TvDeviceRow(d: SongPlayer.ConnectDevice, playing: Boolean, modifier: Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "deviceFocus")
+    val fState = animateFloatAsState(if (focused) 1f else 0f, DeviceRowFocusSpec, label = "deviceFocus")
     val fg = when { playing -> TvAccent; focused -> TvInverseOnSurface; else -> Color.White }
     Row(
         modifier.fillMaxWidth()
-            .graphicsLayer { val sc = 1f + 0.02f * f; scaleX = sc; scaleY = sc }
-            .clip(RoundedCornerShape(12.dp)).background(TvOnSurface.copy(alpha = f))
+            .graphicsLayer {
+                val sc = 1f + 0.02f * fState.value
+                scaleX = sc
+                scaleY = sc
+            }
+            .clip(DeviceRowShape)
+            .drawBehind {
+                val a = fState.value
+                if (a > 0f) drawRect(TvOnSurface.copy(alpha = a))
+            }
             .onFocusChanged { focused = it.isFocused }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),

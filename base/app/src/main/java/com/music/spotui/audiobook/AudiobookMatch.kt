@@ -1,6 +1,7 @@
 package com.music.spotui.audiobook
 
 import java.text.Normalizer
+import java.util.Locale
 import kotlin.math.max
 
 /**
@@ -12,26 +13,31 @@ object AudiobookMatch {
         """\s*[\(\[](?:unabridged|abridged|audiobook|version\s*\d+|dramatic reading|solo reading)[\)\]]\s*$""",
         RegexOption.IGNORE_CASE,
     )
+    private val combiningMarks = Regex("""\p{InCombiningDiacriticalMarks}+""")
     private val nonAlnum = Regex("""[^a-z0-9\s]+""")
     private val multiSpace = Regex("""\s+""")
 
     fun normalize(raw: String): String {
         val stripped = noiseSuffix.replace(raw, "")
         val ascii = Normalizer.normalize(stripped, Normalizer.Form.NFD)
-            .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
-            .lowercase()
+            .replace(combiningMarks, "")
+            .lowercase(Locale.ROOT)
         val cleaned = nonAlnum.replace(ascii, " ")
         return multiSpace.replace(cleaned, " ").trim()
     }
 
-    fun tokenJaccard(a: String, b: String): Double {
-        val sa = normalize(a).split(' ').filter { it.length > 1 }.toSet()
-        val sb = normalize(b).split(' ').filter { it.length > 1 }.toSet()
+    private fun tokenJaccardNormalized(na: String, nb: String): Double {
+        val sa = na.split(' ').filter { it.length > 1 }.toSet()
+        val sb = nb.split(' ').filter { it.length > 1 }.toSet()
         if (sa.isEmpty() || sb.isEmpty()) return 0.0
-        val inter = sa.intersect(sb).size.toDouble()
-        val union = sa.union(sb).size.toDouble()
-        return inter / union
+        var inter = 0
+        for (token in sa) if (token in sb) inter++
+        val union = sa.size + sb.size - inter
+        return inter.toDouble() / union.toDouble()
     }
+
+    fun tokenJaccard(a: String, b: String): Double =
+        tokenJaccardNormalized(normalize(a), normalize(b))
 
     fun score(
         queryTitle: String,
@@ -45,14 +51,18 @@ object AudiobookMatch {
             nt.isBlank() || ct.isBlank() -> 0.0
             nt == ct -> 1.0
             ct.startsWith(nt) || nt.startsWith(ct) -> 0.85
-            else -> tokenJaccard(nt, ct)
+            else -> tokenJaccardNormalized(nt, ct)
         }
         if (queryAuthor.isNullOrBlank() || candidateAuthors.isEmpty()) {
             return titleScore
         }
-        val authorScore = candidateAuthors.maxOfOrNull { author ->
-            max(tokenJaccard(queryAuthor, author), if (normalize(author).contains(normalize(queryAuthor))) 0.9 else 0.0)
-        } ?: 0.0
+        val nq = normalize(queryAuthor)
+        var authorScore = 0.0
+        for (author in candidateAuthors) {
+            val na = normalize(author)
+            val candidateScore = max(tokenJaccardNormalized(nq, na), if (na.contains(nq)) 0.9 else 0.0)
+            if (candidateScore > authorScore) authorScore = candidateScore
+        }
         return titleScore * 0.7 + authorScore * 0.3
     }
 

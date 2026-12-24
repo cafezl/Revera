@@ -47,8 +47,9 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20, pri
         if (browseId == null) cursors.clear() else cursors.remove(browseId)
     }
 
-    /** The songs of a browse page and of its next pages, until [needed] are there (or the list ends), resuming from cached cursors. */
-    private suspend fun songs(browseId: String, needed: Int): Pair<List<Track>, Boolean> {
+    /** Fetches pages until [offset] + [limit] tracks are available (or the list ends), returning only the requested slice. */
+    private suspend fun page(browseId: String, offset: Int, limit: Int): Page<Track> {
+        val needed = offset + limit
         val lock = cursorLocks.computeIfAbsent(browseId) { Mutex() }
         return lock.withLock {
             val now = System.currentTimeMillis()
@@ -58,7 +59,9 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20, pri
                 cursor = BrowseCursor(mutationVersion = version, updatedAtMs = now)
                 val first = api.browse(browseId)
                 val slice = YtmParse.playlistSlice(first)
-                cursor.items += slice.tracks.filter { cursor.entries.add(it.uid?.takeIf(String::isNotBlank) ?: it.uri) }
+                for (track in slice.tracks) {
+                    if (cursor.entries.add(track.uid?.takeIf(String::isNotBlank) ?: track.uri)) cursor.items.add(track)
+                }
                 cursor.continuation = slice.continuation?.takeIf(cursor.tokens::add)
                 cursor.pages = 1
                 cursor.updatedAtMs = System.currentTimeMillis()
@@ -73,20 +76,21 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20, pri
                 val token = cursor.continuation!!
                 val nextAnswer = api.browseMore(token)
                 val slice = YtmParse.playlistSlice(nextAnswer)
-                cursor.items += slice.tracks.filter { cursor.entries.add(it.uid?.takeIf(String::isNotBlank) ?: it.uri) }
+                for (track in slice.tracks) {
+                    if (cursor.entries.add(track.uid?.takeIf(String::isNotBlank) ?: track.uri)) cursor.items.add(track)
+                }
                 cursor.continuation = slice.continuation?.takeIf(cursor.tokens::add)
                 cursor.pages++
                 cursor.updatedAtMs = System.currentTimeMillis()
             }
-            cursor.items.toList() to (cursor.continuation != null)
+            val total = cursor.items.size
+            val from = offset.coerceIn(0, total)
+            val to = (from + limit.coerceAtLeast(0)).coerceAtMost(total)
+            val items = if (from < to) ArrayList(cursor.items.subList(from, to)) else emptyList()
+            val more = cursor.continuation != null
+            val hasNext = total > offset + limit || more
+            Page(items, offset, if (more) total + 1 else total, if (hasNext) offset + items.size else null)
         }
-    }
-
-    private suspend fun page(browseId: String, offset: Int, limit: Int): Page<Track> {
-        val (all, more) = songs(browseId, offset + limit)
-        val items = all.drop(offset).take(limit)
-        val hasNext = all.size > offset + limit || more
-        return Page(items, offset, if (more) all.size + 1 else all.size, if (hasNext) offset + items.size else null)
     }
 
     override suspend fun likedTracks(offset: Int, limit: Int): Page<Track> = page(LIKED_MUSIC, offset, limit)
@@ -143,18 +147,42 @@ class YtmLibrary(private val api: InnerTube, private val maxPages: Int = 20, pri
  * search: a later page is empty.
  */
 class YtmMetadata(private val api: InnerTube) : Search, Catalog {
+    private class Cached<T>(val value: T, val atMs: Long)
+
+    private val albumCache = ConcurrentHashMap<String, Cached<Pair<Album, List<Track>>>>()
+    private val artistCache = ConcurrentHashMap<String, Cached<YtmParse.ArtistPage>>()
+
     private fun <T> one(items: List<T>, offset: Int, limit: Int) =
         if (offset > 0) Page(emptyList<T>(), offset, items.size, null) else Page(items.take(limit), 0, items.size, null)
+
+    private fun <T> slicePage(items: List<T>, offset: Int, limit: Int): Page<T> {
+        val from = offset.coerceIn(0, items.size)
+        val to = (from + limit.coerceAtLeast(0)).coerceAtMost(items.size)
+        val pageItems = if (from < to) items.subList(from, to) else emptyList()
+        return Page(pageItems, offset, items.size, (offset + limit).takeIf { it < items.size })
+    }
 
     private suspend fun found(query: String) = YtmParse.search(api.search(query))
 
     override suspend fun all(query: String, limit: Int): SearchResults {
         val items = found(query)
+        val tracks = ArrayList<Track>()
+        val artists = ArrayList<Artist>()
+        val albums = ArrayList<Album>()
+        val playlists = ArrayList<Playlist>()
+        for (item in items) {
+            when (item) {
+                is Item.Song -> tracks.add(item.track)
+                is Item.ArtistItem -> artists.add(item.artist)
+                is Item.AlbumItem -> albums.add(item.album)
+                is Item.PlaylistItem -> playlists.add(item.playlist)
+            }
+        }
         return SearchResults(
-            one(items.filterIsInstance<Item.Song>().map { it.track }, 0, limit),
-            one(items.filterIsInstance<Item.ArtistItem>().map { it.artist }, 0, limit),
-            one(items.filterIsInstance<Item.AlbumItem>().map { it.album }, 0, limit),
-            one(items.filterIsInstance<Item.PlaylistItem>().map { it.playlist }, 0, limit),
+            one(tracks, 0, limit),
+            one(artists, 0, limit),
+            one(albums, 0, limit),
+            one(playlists, 0, limit),
         )
     }
 
@@ -176,14 +204,36 @@ class YtmMetadata(private val api: InnerTube) : Search, Catalog {
         return YtmParse.watchNextTrack(id, api.next(id)) ?: throw NoSuchElementException("${Ytm.PROVIDER} has no track $id")
     }
 
-    private suspend fun albumPage(uri: Uri) = YtmLibrary.idOf(uri, "album").let { YtmParse.album(it, api.browse(it)) }
-    private suspend fun artistOf(uri: Uri) = YtmLibrary.idOf(uri, "artist").let { YtmParse.artist(it, api.browse(it)) }
+    private suspend fun albumPage(uri: Uri): Pair<Album, List<Track>> {
+        val id = YtmLibrary.idOf(uri, "album")
+        val now = System.currentTimeMillis()
+        albumCache[id]?.takeIf { now - it.atMs < METADATA_CACHE_TTL_MS }?.let { return it.value }
+        val parsed = YtmParse.album(id, api.browse(id))
+        putBounded(albumCache, id, parsed, System.currentTimeMillis())
+        return parsed
+    }
+
+    private suspend fun artistOf(uri: Uri): YtmParse.ArtistPage {
+        val id = YtmLibrary.idOf(uri, "artist")
+        val now = System.currentTimeMillis()
+        artistCache[id]?.takeIf { now - it.atMs < METADATA_CACHE_TTL_MS }?.let { return it.value }
+        val parsed = YtmParse.artist(id, api.browse(id))
+        putBounded(artistCache, id, parsed, System.currentTimeMillis())
+        return parsed
+    }
+
+    private fun <T> putBounded(cache: ConcurrentHashMap<String, Cached<T>>, key: String, value: T, now: Long) {
+        if (cache.size >= METADATA_CACHE_MAX) {
+            val cutoff = now - METADATA_CACHE_TTL_MS
+            cache.entries.removeIf { it.value.atMs < cutoff }
+            if (cache.size >= METADATA_CACHE_MAX) cache.clear()
+        }
+        cache[key] = Cached(value, now)
+    }
 
     override suspend fun album(uri: Uri): Album = albumPage(uri).first
-    override suspend fun albumTracks(uri: Uri, offset: Int, limit: Int): Page<Track> {
-        val songs = albumPage(uri).second
-        return Page(songs.drop(offset).take(limit), offset, songs.size, (offset + limit).takeIf { it < songs.size })
-    }
+    override suspend fun albumTracks(uri: Uri, offset: Int, limit: Int): Page<Track> =
+        slicePage(albumPage(uri).second, offset, limit)
     override suspend fun artist(uri: Uri): Artist = artistOf(uri).artist
     override suspend fun artistTopTracks(uri: Uri): List<Track> = artistOf(uri).songs
     override suspend fun artistPage(uri: Uri): ArtistPage {
@@ -191,11 +241,14 @@ class YtmMetadata(private val api: InnerTube) : Search, Catalog {
         return ArtistPage(p.artist, p.about, p.artist.images, p.songs.map { TopTrack(it, null) }, p.albums, emptyList(), p.related)
     }
     override suspend fun isrc(trackUri: Uri): String? = null
-    override suspend fun discography(uri: Uri, offset: Int, limit: Int): Page<Album> {
-        val albums = artistOf(uri).albums
-        return Page(albums.drop(offset).take(limit), offset, albums.size, (offset + limit).takeIf { it < albums.size })
-    }
+    override suspend fun discography(uri: Uri, offset: Int, limit: Int): Page<Album> =
+        slicePage(artistOf(uri).albums, offset, limit)
     override suspend fun relatedArtists(uri: Uri): List<Artist> = artistOf(uri).related
     override suspend fun appearsOn(uri: Uri): List<Album> = emptyList()
     override suspend fun similarAlbums(trackUri: Uri, limit: Int): List<Album> = emptyList()
+
+    private companion object {
+        const val METADATA_CACHE_TTL_MS = 30_000L
+        const val METADATA_CACHE_MAX = 16
+    }
 }

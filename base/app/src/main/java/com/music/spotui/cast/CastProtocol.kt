@@ -74,9 +74,19 @@ object CastProtocol {
 
     // ── Spotify's receiver: the device becomes a Spotify Connect device of the account ──
 
+    private val HEX = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
+
     /** The id Spotify Connect gives a Cast device woken this way: the MD5 of its name, in hex. */
-    fun spotifyDeviceId(name: String): String =
-        java.security.MessageDigest.getInstance("MD5").digest(name.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    fun spotifyDeviceId(name: String): String {
+        val digest = java.security.MessageDigest.getInstance("MD5").digest(name.toByteArray(Charsets.UTF_8))
+        val chars = CharArray(digest.size shl 1)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            chars[i shl 1] = HEX[v ushr 4]
+            chars[(i shl 1) + 1] = HEX[v and 0x0F]
+        }
+        return String(chars)
+    }
 
     fun spotifyGetInfo(requestId: Int, name: String, deviceId: String, group: Boolean) = type("getInfo").put("requestId", requestId)
         .put("payload", JSONObject().put("remoteName", name).put("deviceID", deviceId).put("deviceAPI_isGroup", group))

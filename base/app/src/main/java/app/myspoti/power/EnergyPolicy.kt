@@ -65,6 +65,11 @@ data class EnergyState(
     /** The phone reports it is hot (not saved: it is read from Android as it changes). */
     val thermalHot: Boolean = false,
 ) {
-    val policy: EnergyPolicy
-        get() = EnergyPolicy.resolve(manualSaver, blackPreference, canvasEnabled, smoothDisplay, thermalLimited = thermalGuard && thermalHot)
+    val policy: EnergyPolicy = EnergyPolicy.resolve(
+        manualSaver,
+        blackPreference,
+        canvasEnabled,
+        smoothDisplay,
+        thermalLimited = thermalGuard && thermalHot,
+    )
 }

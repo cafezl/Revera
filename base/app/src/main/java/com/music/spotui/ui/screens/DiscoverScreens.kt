@@ -129,13 +129,13 @@ fun NewReleasesScreen(navController: NavController) {
             modifier = Modifier.fillMaxSize(),
         ) {
             fun section(title: Int, list: List<ReleaseTile>?) {
-                item(span = { GridItemSpan(2) }) { SectionTitle(stringResource(title)) }
+                item(key = "header:$title", span = { GridItemSpan(2) }, contentType = "section_title") { SectionTitle(stringResource(title)) }
                 when {
-                    list == null -> item(span = { GridItemSpan(2) }) { Loading() }
-                    list.isEmpty() -> item(span = { GridItemSpan(2) }) {
+                    list == null -> item(key = "loading:$title", span = { GridItemSpan(2) }, contentType = "loading") { Loading() }
+                    list.isEmpty() -> item(key = "empty:$title", span = { GridItemSpan(2) }, contentType = "empty") {
                         Text(stringResource(R.string.nothing_here), color = Subtle, fontSize = 14.sp, modifier = Modifier.padding(16.dp, 4.dp))
                     }
-                    else -> items(list, key = { "$title:${it.id}" }) { t ->
+                    else -> items(list, key = { "$title:${it.id}" }, contentType = { "release_tile" }) { t ->
                         Column(Modifier.clickable { navController.navigate(t.route()) }) {
                             GlideImage(model = t.cover, contentDescription = null, contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp)))
@@ -163,8 +163,10 @@ fun EpisodesScreen(navController: NavController) {
         when (val list = episodes) {
             null -> Loading()
             else -> if (list.isEmpty()) Text(stringResource(R.string.your_episodes_empty), color = Subtle, fontSize = 14.sp, modifier = Modifier.padding(20.dp))
-            else LazyColumn(contentPadding = PaddingValues(bottom = com.music.spotui.ui.components.bottomBarsSpace())) {
-                item(key = "filter") {
+            else {
+            val shown = remember(list, filter) { filter.apply(list) { it.played } }
+            LazyColumn(contentPadding = PaddingValues(bottom = com.music.spotui.ui.components.bottomBarsSpace())) {
+                item(key = "filter", contentType = "filter") {
                     Text(
                         text = stringResource(com.music.spotui.ui.components.episodeFilterLabel(filter)),
                         color = if (filter == com.music.spotui.data.preferences.EpisodeFilter.ALL) AppText.copy(alpha = 0.8f) else AppAccent,
@@ -178,11 +180,10 @@ fun EpisodesScreen(navController: NavController) {
                             .padding(16.dp, 12.dp),
                     )
                 }
-                val shown = filter.apply(list) { it.played }
-                if (shown.isEmpty()) item(key = "all-played") {
+                if (shown.isEmpty()) item(key = "all-played", contentType = "empty") {
                     Text(stringResource(R.string.show_filter_all_played), color = Subtle, fontSize = 14.sp, modifier = Modifier.padding(20.dp))
                 }
-                items(shown, key = { it.url }) { e ->
+                items(shown, key = { it.url }, contentType = { "episode_row" }) { e ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().clickable {
@@ -204,6 +205,7 @@ fun EpisodesScreen(navController: NavController) {
                     }
                 }
             }
+            }
         }
     }
 }
@@ -219,7 +221,7 @@ fun NewEpisodesScreen(navController: NavController) {
             null -> Loading()
             else -> if (list.isEmpty()) Text(stringResource(R.string.new_episodes_empty), color = Subtle, fontSize = 14.sp, modifier = Modifier.padding(20.dp))
             else LazyColumn(contentPadding = PaddingValues(bottom = com.music.spotui.ui.components.bottomBarsSpace())) {
-                items(list, key = { it.url }) { e ->
+                items(list, key = { it.url }, contentType = { "episode_row" }) { e ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth().clickable {
@@ -291,8 +293,8 @@ fun RecapScreen(navController: NavController) {
             }
             fun ranked(title: Int, list: List<ListenHistory.Ranked>) {
                 if (list.isEmpty()) return
-                item { SectionTitle(stringResource(title)) }
-                items(list.size) { i ->
+                item(key = "ranked-header:$title", contentType = "section_title") { SectionTitle(stringResource(title)) }
+                items(list.size, key = { i -> "$title:${list[i].name}:$i" }, contentType = { "ranked_row" }) { i ->
                     val r = list[i]
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(16.dp, 6.dp)) {
                         Text("${i + 1}", color = Subtle, fontSize = 16.sp, modifier = Modifier.width(28.dp))

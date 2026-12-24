@@ -11,6 +11,9 @@ import app.myspoti.api.TopContent
 import app.myspoti.api.Track
 import app.myspoti.api.UserRef
 import app.myspoti.spotify.gql.Gql
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 
 /**
@@ -69,33 +72,59 @@ internal data class FeedEntry(val userUri: String, val itemUri: String, val cont
  * `FeedActivity` (2: item uri 1, context uri 2, playing 3, timestamp 4). One row per person,
  * their latest; latest first.
  */
-internal fun listeningFeed(body: ByteArray): List<FeedEntry> =
-    parseProto(body).messages(1).flatMap { w ->
-        listOfNotNull(w.message(1), w.message(2)) + w.message(3)?.messages(3).orEmpty()
-    }.mapNotNull { e ->
-        val user = e.string(1)?.takeIf { it.startsWith("spotify:user:") } ?: return@mapNotNull null
-        val a = e.message(2) ?: return@mapNotNull null
-        val item = a.string(1)?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-        FeedEntry(user, item, a.string(2)?.takeIf { it.isNotEmpty() && it != item }, a.long(3) == 1L, a.message(4)?.timestampMs() ?: 0)
-    }.groupBy { it.userUri }.values.map { rows -> rows.maxBy { it.timestampMs } }.sortedByDescending { it.timestampMs }
+internal fun listeningFeed(body: ByteArray): List<FeedEntry> {
+    val latest = HashMap<String, FeedEntry>()
+    fun visit(e: ProtoMessage) {
+        val user = e.string(1)?.takeIf { it.startsWith("spotify:user:") } ?: return
+        val a = e.message(2) ?: return
+        val item = a.string(1)?.takeIf { it.isNotEmpty() } ?: return
+        val entry = FeedEntry(user, item, a.string(2)?.takeIf { it.isNotEmpty() && it != item }, a.long(3) == 1L, a.message(4)?.timestampMs() ?: 0)
+        val prev = latest[user]
+        if (prev == null || entry.timestampMs > prev.timestampMs) latest[user] = entry
+    }
+    for (w in parseProto(body).messages(1)) {
+        w.message(1)?.let(::visit)
+        w.message(2)?.let(::visit)
+        w.message(3)?.messages(3)?.forEach(::visit)
+    }
+    return latest.values.sortedByDescending { it.timestampMs }
+}
 
 /**
  * Names and covers of any uris (tracks, episodes, playlists, albums, artists, users) in one
  * `fetchEntitiesForRecentlyPlayed` call per 50, by uri: each its `*ResponseWrapper`.
  */
-internal suspend fun lookupEntities(gql: Gql, uris: Collection<String>): Map<String, JsonElement> =
-    uris.distinct().chunked(50).flatMap { chunk ->
-        gql.query("fetchEntitiesForRecentlyPlayed", vars("uris" to chunk)).list("data.lookup")
-    }.mapNotNull { w -> (w.str("_uri") ?: w.str("data.uri"))?.let { it to w } }.toMap()
+internal suspend fun lookupEntities(gql: Gql, uris: Collection<String>): Map<String, JsonElement> {
+    val chunks = uris.distinct().chunked(50)
+    if (chunks.isEmpty()) return emptyMap()
+    val rows = if (chunks.size == 1) {
+        gql.query("fetchEntitiesForRecentlyPlayed", vars("uris" to chunks[0])).list("data.lookup")
+    } else {
+        coroutineScope {
+            chunks.map { chunk -> async { gql.query("fetchEntitiesForRecentlyPlayed", vars("uris" to chunk)).list("data.lookup") } }
+                .awaitAll().flatten()
+        }
+    }
+    return rows.mapNotNull { w -> (w.str("_uri") ?: w.str("data.uri"))?.let { it to w } }.toMap()
+}
 
 /** Users' profile pictures in one `lookupEntityImages` call per 50 (the lookup above has none), by uri. */
-internal suspend fun lookupAvatars(gql: Gql, userUris: Collection<String>): Map<String, String> =
-    userUris.distinct().chunked(50).flatMap { chunk ->
-        gql.query("lookupEntityImages", vars("uris" to chunk)).list("data.lookupEntities")
-    }.mapNotNull { e ->
+internal suspend fun lookupAvatars(gql: Gql, userUris: Collection<String>): Map<String, String> {
+    val chunks = userUris.distinct().chunked(50)
+    if (chunks.isEmpty()) return emptyMap()
+    val rows = if (chunks.size == 1) {
+        gql.query("lookupEntityImages", vars("uris" to chunks[0])).list("data.lookupEntities")
+    } else {
+        coroutineScope {
+            chunks.map { chunk -> async { gql.query("lookupEntityImages", vars("uris" to chunk)).list("data.lookupEntities") } }
+                .awaitAll().flatten()
+        }
+    }
+    return rows.mapNotNull { e ->
         val url = e.list("visualIdentityTrait.squareCoverImage.image.data.sources").firstOrNull().str("url") ?: return@mapNotNull null
         e.str("uri")?.let { it to url }
     }.toMap()
+}
 
 /**
  * The feed's rows with what [lookupEntities] and [lookupAvatars] found: a track as the buddylist

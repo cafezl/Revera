@@ -36,22 +36,23 @@ class ProviderChain(
 ) : Catalog, Search {
     private class Health { var failures = 0; var restUntil = 0L }
 
+    private val providersById = providers.associateBy { it.id }
     private val health = providers.associate { it.id to Health() }
 
     /** The providers asked, in order. */
     val ids: List<String> get() = providers.map { it.id }
 
     /** The provider of this id in the chain, if it is in it. */
-    fun providerOf(id: String): MetadataProvider? = providers.firstOrNull { it.id == id }
+    fun providerOf(id: String): MetadataProvider? = providersById[id]
 
     /** Whether an item of [uri] goes to a provider of this chain. */
-    fun knows(uri: String): Boolean = runCatching { ItemUri.parse(uri).provider }.getOrNull()?.let { s -> providers.any { it.id == s } } == true
+    fun knows(uri: String): Boolean = runCatching { ItemUri.parse(uri).provider }.getOrNull()?.let { it in providersById } == true
 
     private fun available() = providers.filter { p -> now() >= health.getValue(p.id).restUntil }.ifEmpty { providers }
 
     private fun provider(uri: String): Pair<MetadataProvider, String> {
         val u = ItemUri.parse(uri)
-        val p = providers.firstOrNull { it.id == u.provider } ?: throw NotFound(u.provider, uri)
+        val p = providersById[u.provider] ?: throw NotFound(u.provider, uri)
         return p to u.id
     }
 
@@ -106,16 +107,42 @@ class ProviderChain(
         got
     }
 
-    private fun <T> merged(pages: List<Page<T>>, offset: Int, limit: Int, same: (T, T) -> Boolean): Page<T> {
+    private fun <T, K> mergedByKey(pages: List<Page<T>>, offset: Int, limit: Int, key: (T) -> K): Page<T> {
         val out = ArrayList<T>()
-        for (page in pages) for (item in page.items) if (out.none { same(it, item) }) out += item
+        val seen = HashSet<K>()
+        for (page in pages) {
+            for (item in page.items) {
+                if (seen.add(key(item))) out += item
+            }
+        }
         val total = pages.maxOfOrNull { it.total } ?: 0
         return Page(out.take(limit), offset, maxOf(total, out.size), if (pages.any { it.nextOffset != null }) offset + limit else null)
     }
 
     /** Tracks with their ISRCs, the same recording once. */
-    suspend fun searchHits(query: String, offset: Int = 0, limit: Int = 30): Page<Hit> =
-        merged(fromAll(quick = true) { it.searchTracks(query, offset, limit) }, offset, limit, Match::same)
+    suspend fun searchHits(query: String, offset: Int = 0, limit: Int = 30): Page<Hit> {
+        val pages = fromAll(quick = true) { it.searchTracks(query, offset, limit) }
+        val out = ArrayList<Hit>()
+        val seenIsrcs = HashSet<String>()
+        val withoutIsrc = ArrayList<Hit>()
+        for (page in pages) {
+            for (item in page.items) {
+                val code = Match.isrc(item.isrc)
+                if (code != null) {
+                    if (code in seenIsrcs) continue
+                    if (withoutIsrc.any { Match.same(it, item) }) continue
+                    seenIsrcs.add(code)
+                    out += item
+                } else {
+                    if (out.any { Match.same(it, item) }) continue
+                    withoutIsrc += item
+                    out += item
+                }
+            }
+        }
+        val total = pages.maxOfOrNull { it.total } ?: 0
+        return Page(out.take(limit), offset, maxOf(total, out.size), if (pages.any { it.nextOffset != null }) offset + limit else null)
+    }
 
     /**
      * The recording described, on whichever provider knows it best. Its ISRC decides when there is one, then a
@@ -180,18 +207,34 @@ class ProviderChain(
 
     private suspend fun bestOf(p: MetadataProvider, title: String, artist: String, durationMs: Long): Hit? {
         for (query in queries(title)) {
-            p.find(query, artist).map { it to Match.score(title, artist, durationMs, it.track) }
-                .filter { it.second >= Match.SURE }.maxByOrNull { it.second }?.let { return it.first }
+            var bestHit: Hit? = null
+            var bestScore = Match.SURE
+            for (hit in p.find(query, artist)) {
+                val s = Match.score(title, artist, durationMs, hit.track)
+                if (s >= bestScore && (bestHit == null || s > bestScore)) {
+                    bestScore = s
+                    bestHit = hit
+                }
+            }
+            if (bestHit != null) return bestHit
         }
         return null
     }
 
     private suspend fun best(title: String, artist: String, durationMs: Long, find: suspend (MetadataProvider, String) -> List<Hit>): Hit? {
         for (query in queries(title)) {
-            fromAll { find(it, query) }.flatten()
-                .map { it to Match.score(title, artist, durationMs, it.track) }
-                .filter { it.second >= Match.SURE }
-                .maxByOrNull { it.second }?.let { return it.first }
+            var bestHit: Hit? = null
+            var bestScore = Match.SURE
+            for (hits in fromAll { find(it, query) }) {
+                for (hit in hits) {
+                    val s = Match.score(title, artist, durationMs, hit.track)
+                    if (s >= bestScore && (bestHit == null || s > bestScore)) {
+                        bestScore = s
+                        bestHit = hit
+                    }
+                }
+            }
+            if (bestHit != null) return bestHit
         }
         return null
     }
@@ -214,11 +257,11 @@ class ProviderChain(
     }
 
     override suspend fun artists(query: String, offset: Int, limit: Int): Page<Artist> =
-        merged(fromAll(quick = true) { it.searchArtists(query, offset, limit) }, offset, limit) { a, b -> Match.name(a.name) == Match.name(b.name) }
+        mergedByKey(fromAll(quick = true) { it.searchArtists(query, offset, limit) }, offset, limit) { Match.name(it.name) }
 
     override suspend fun albums(query: String, offset: Int, limit: Int): Page<Album> =
-        merged(fromAll(quick = true) { it.searchAlbums(query, offset, limit) }, offset, limit) { a, b ->
-            Match.title(a.name) == Match.title(b.name) && Match.name(a.artists.firstOrNull()?.name.orEmpty()) == Match.name(b.artists.firstOrNull()?.name.orEmpty())
+        mergedByKey(fromAll(quick = true) { it.searchAlbums(query, offset, limit) }, offset, limit) {
+            Match.title(it.name) to Match.name(it.artists.firstOrNull()?.name.orEmpty())
         }
 
     private fun <T> none(offset: Int) = Page<T>(emptyList(), offset, 0, null)

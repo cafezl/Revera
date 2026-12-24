@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -48,8 +49,19 @@ fun LikedGenreChips(
     onSelect: (LikedGenre?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val available = LikedGenre.entries.filter { genre ->
-        tracks.any { song -> song.artistIds.any { genre in state.byArtist[it.substringAfterLast(':')].orEmpty() } }
+    val available = remember(tracks, state.byArtist) {
+        if (state.byArtist.isEmpty() || tracks.isEmpty()) emptyList()
+        else {
+            val present = HashSet<LikedGenre>(LikedGenre.entries.size)
+            for (song in tracks) {
+                for (artistId in song.artistIds) {
+                    val genres = state.byArtist[artistId.substringAfterLast(':')] ?: continue
+                    present.addAll(genres)
+                }
+                if (present.size == LikedGenre.entries.size) break
+            }
+            LikedGenre.entries.filter { it in present }
+        }
     }
     if (available.isEmpty() && !state.loading && selected == null) return
     Row(

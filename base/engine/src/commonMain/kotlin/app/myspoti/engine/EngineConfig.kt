@@ -43,9 +43,9 @@ data class EngineConfig(
     /** Retries after a 429 before the error reaches the caller. */
     val maxRateLimitRetries: Int = 3,
 ) {
-    val deviceName get() = "Web Player ($browserName)"
-    val platformIdentifier get() = "web_player $os undefined;${browserName.lowercase()} $browserVersion;desktop"
-    val harmonyVersion get() = "harmony:$sdkVersion-$sdkBuild"
+    val deviceName: String = "Web Player ($browserName)"
+    val platformIdentifier: String = "web_player $os undefined;${browserName.lowercase()} $browserVersion;desktop"
+    val harmonyVersion: String = "harmony:$sdkVersion-$sdkBuild"
 
     companion object {
         const val ORIGIN = "https://open.spotify.com"

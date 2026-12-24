@@ -15,8 +15,21 @@ import kotlinx.serialization.json.longOrNull
 // Lenient reads over Spotify's JSON: a missing or null field gives null, never an exception.
 
 /** Walks a dotted path such as `"data.searchV2.tracksV2"`. */
-internal fun JsonElement?.at(path: String): JsonElement? =
-    path.split('.').fold(this) { node, key -> (node as? JsonObject)?.get(key)?.takeUnless { it is JsonNull } }
+internal fun JsonElement?.at(path: String): JsonElement? {
+    var node: JsonElement? = this ?: return null
+    val firstDot = path.indexOf('.')
+    if (firstDot < 0) return (node as? JsonObject)?.get(path)?.takeUnless { it is JsonNull }
+    var start = 0
+    var dot = firstDot
+    while (node is JsonObject) {
+        val key = if (dot < 0) path.substring(start) else path.substring(start, dot)
+        node = node[key]?.takeUnless { it is JsonNull }
+        if (dot < 0) return node
+        start = dot + 1
+        dot = path.indexOf('.', start)
+    }
+    return null
+}
 
 internal fun JsonElement?.obj(path: String): JsonObject? = at(path) as? JsonObject
 internal fun JsonElement?.list(path: String): List<JsonElement> = (at(path) as? JsonArray).orEmpty()

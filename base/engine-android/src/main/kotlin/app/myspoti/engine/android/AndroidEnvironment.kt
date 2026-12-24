@@ -9,11 +9,25 @@ import java.security.SecureRandom
 /** Wall clock and ids: device ids and command ids are random hex, as the browser's crypto made them. */
 object AndroidEnvironment : Environment {
     private val random = SecureRandom()
+    private val HEX_CHARS = charArrayOf(
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+    )
+
     override fun nowMs(): Long = System.currentTimeMillis()
     override fun randomHex(chars: Int): String {
-        val bytes = ByteArray((chars + 1) / 2)
+        if (chars <= 0) return ""
+        val bytes = ByteArray((chars + 1) ushr 1)
         random.nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }.take(chars)
+        val out = CharArray(chars)
+        var i = 0
+        var j = 0
+        while (j < chars) {
+            val b = bytes[i++].toInt() and 0xFF
+            out[j++] = HEX_CHARS[b ushr 4]
+            if (j < chars) out[j++] = HEX_CHARS[b and 0x0F]
+        }
+        return String(out)
     }
 }
 

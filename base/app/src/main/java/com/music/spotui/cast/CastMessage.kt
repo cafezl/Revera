@@ -42,12 +42,14 @@ data class CastMessage(
         /** The protocol's limit for one message. */
         const val MAX_SIZE = 64 * 1024
 
-        fun decode(bytes: ByteArray): CastMessage {
+        fun decode(bytes: ByteArray): CastMessage = decode(bytes, bytes.size)
+
+        internal fun decode(bytes: ByteArray, length: Int): CastMessage {
             var i = 0
             fun varint(): Long {
                 var shift = 0; var v = 0L
                 while (true) {
-                    if (i >= bytes.size) throw IOException("cast: truncated varint")
+                    if (i >= length) throw IOException("cast: truncated varint")
                     val b = bytes[i++].toInt() and 0xFF
                     v = v or ((b and 0x7F).toLong() shl shift)
                     if (b < 0x80) return v
@@ -55,13 +57,8 @@ data class CastMessage(
                     if (shift > 63) throw IOException("cast: varint too long")
                 }
             }
-            fun chunk(): ByteArray {
-                val n = varint()
-                if (n < 0 || i + n > bytes.size) throw IOException("cast: truncated field")
-                return bytes.copyOfRange(i, (i + n).toInt()).also { i += n.toInt() }
-            }
             var source = ""; var destination = ""; var namespace = ""; var payload = ""; var binary: ByteArray? = null
-            while (i < bytes.size) {
+            while (i < length) {
                 val key = varint()
                 val field = (key ushr 3).toInt()
                 when (val wire = (key and 7).toInt()) {
@@ -69,27 +66,35 @@ data class CastMessage(
                     1 -> i += 8
                     5 -> i += 4
                     2 -> {
-                        val b = chunk()
+                        val n = varint()
+                        if (n < 0 || i + n > length) throw IOException("cast: truncated field")
+                        val start = i
+                        val len = n.toInt()
+                        i += len
                         when (field) {
-                            2 -> source = String(b, Charsets.UTF_8)
-                            3 -> destination = String(b, Charsets.UTF_8)
-                            4 -> namespace = String(b, Charsets.UTF_8)
-                            6 -> payload = String(b, Charsets.UTF_8)
-                            7 -> binary = b
+                            2 -> source = String(bytes, start, len, Charsets.UTF_8)
+                            3 -> destination = String(bytes, start, len, Charsets.UTF_8)
+                            4 -> namespace = String(bytes, start, len, Charsets.UTF_8)
+                            6 -> payload = String(bytes, start, len, Charsets.UTF_8)
+                            7 -> binary = bytes.copyOfRange(start, start + len)
                         }
                     }
                     else -> throw IOException("cast: wire type $wire")
                 }
             }
-            if (i > bytes.size) throw IOException("cast: truncated field")
+            if (i > length) throw IOException("cast: truncated field")
             return CastMessage(source, destination, namespace, payload, binary)
         }
 
         /** Writes [m] with its length before it. */
         fun write(out: OutputStream, m: CastMessage) {
             val body = m.encode()
-            val head = byteArrayOf((body.size ushr 24).toByte(), (body.size ushr 16).toByte(), (body.size ushr 8).toByte(), body.size.toByte())
-            out.write(head + body)
+            val len = body.size
+            out.write(len ushr 24)
+            out.write(len ushr 16)
+            out.write(len ushr 8)
+            out.write(len)
+            out.write(body)
             out.flush()
         }
 
@@ -99,7 +104,15 @@ data class CastMessage(
             if (n < 0 || n > MAX_SIZE) throw IOException("cast: message of $n bytes")
             val body = ByteArray(n)
             input.readFully(body)
-            return decode(body)
+            return decode(body, n)
+        }
+
+        internal fun read(input: DataInputStream, scratch: ByteArray): CastMessage {
+            val n = input.readInt()
+            if (n < 0 || n > MAX_SIZE) throw IOException("cast: message of $n bytes")
+            val body = if (n <= scratch.size) scratch else ByteArray(n)
+            input.readFully(body, 0, n)
+            return decode(body, n)
         }
 
         private fun OutputStream.varint(value: Long) {

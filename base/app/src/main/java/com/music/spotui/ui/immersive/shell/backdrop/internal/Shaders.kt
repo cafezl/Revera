@@ -178,39 +178,20 @@ half4 main(float2 coord) {
     const half INV_7 = 1.0 / 7.0;
     const half INV_3 = 1.0 / 3.0;
 
-    half4 color = half4(0.0);
-
     half4 red = content.eval(refractedCoord + dispersedCoord);
-    color.r += red.r * INV_3_5;
-    color.a += red.a * INV_7;
-
     half4 orange = content.eval(refractedCoord + step2);
-    color.r += orange.r * INV_3_5;
-    color.g += orange.g * INV_7;
-    color.a += orange.a * INV_7;
-
     half4 yellow = content.eval(refractedCoord + step1);
-    color.r += yellow.r * INV_3_5;
-    color.g += yellow.g * INV_3_5;
-    color.a += yellow.a * INV_7;
-
     half4 green = content.eval(refractedCoord);
-    color.g += green.g * INV_3_5;
-    color.a += green.a * INV_7;
-
     half4 cyan = content.eval(refractedCoord - step1);
-    color.g += cyan.g * INV_3_5;
-    color.b += cyan.b * INV_3;
-    color.a += cyan.a * INV_7;
-
     half4 blue = content.eval(refractedCoord - step2);
-    color.b += blue.b * INV_3;
-    color.a += blue.a * INV_7;
-
     half4 purple = content.eval(refractedCoord - dispersedCoord);
-    color.r += purple.r * INV_7;
-    color.b += purple.b * INV_3;
-    color.a += purple.a * INV_7;
+
+    half4 color = half4(
+        (red.r + orange.r + yellow.r) * INV_3_5 + purple.r * INV_7,
+        (yellow.g + green.g + cyan.g) * INV_3_5 + orange.g * INV_7,
+        (cyan.b + blue.b + purple.b) * INV_3,
+        (red.a + orange.a + yellow.a + green.a + cyan.a + blue.a + purple.a) * INV_7
+    );
 
     return applyColorControls(color);
 }"""

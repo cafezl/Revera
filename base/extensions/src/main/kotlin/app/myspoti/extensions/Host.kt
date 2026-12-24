@@ -142,7 +142,7 @@ data class AuthRequest(val url: String, val callback: String, val hidden: Boolea
         if (scheme == "https") {
             require(!end.host.isNullOrEmpty() && !RawRequest.isSpotifyHost(end.host.lowercase())) { "auth.open: the callback must name a host that is not Spotify's" }
             require(!SafeNet.isPrivateHost(end.host)) { "auth.open: callback cannot be a local address" }
-        } else require(scheme.matches(Regex("[a-z][a-z0-9+.-]{1,40}"))) { "auth.open: the callback is https or a custom scheme (myextension://done)" }
+        } else require(CUSTOM_SCHEME.matches(scheme)) { "auth.open: the callback is https or a custom scheme (myextension://done)" }
         require(url.length <= 8_192 && callback.length <= 1_024) { "auth.open: address too long" }
         return this
     }
@@ -157,6 +157,7 @@ data class AuthRequest(val url: String, val callback: String, val hidden: Boolea
         /** A sign-in that has not reached its callback by then ends with the error "timeout". */
         const val TIMEOUT_MS = 180_000L
         private val UNSAFE_SCHEMES = setOf("http", "javascript", "data", "file", "content", "intent", "about", "blob", "filesystem", "ws", "wss")
+        private val CUSTOM_SCHEME = Regex("[a-z][a-z0-9+.-]{1,40}")
     }
 }
 
@@ -212,7 +213,9 @@ object BasicHttp {
             .build()
             .newCall(okhttp3.Request.Builder().url(url).headers(headers.build()).method(method, body).build())
         call.execute().use { r ->
-            val out = ByteArrayOutputStream()
+            val hint = r.body.contentLength()
+            val initial = if (hint in 1L..MAX_BODY.toLong()) hint.toInt() else 8 * 1024
+            val out = ByteArrayOutputStream(initial)
             r.body.source().let { src ->
                 val buf = ByteArray(16 * 1024)
                 while (true) {

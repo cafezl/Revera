@@ -26,14 +26,23 @@ object LibraryOutbox {
     /** What waits, in order: item uri -> saved. Pure, for tests: see [Pending]. */
     class Pending(text: String?) {
         private val items = LinkedHashMap<String, Boolean>().apply {
-            runCatching { JSONObject(text ?: "{}") }.getOrNull()?.let { o -> o.keys().forEach { put(it, o.optBoolean(it)) } }
+            if (text != null) {
+                runCatching { JSONObject(text) }.getOrNull()?.let { o -> o.keys().forEach { put(it, o.optBoolean(it)) } }
+            }
         }
         val all: Map<String, Boolean> get() = items
 
         /** The newest tap on [uri]: it moves to the end, the earlier one is forgotten. */
         fun put(uri: String, saved: Boolean) { items.remove(uri); items[uri] = saved }
         fun sent(uri: String, saved: Boolean) { if (items[uri] == saved) items.remove(uri) }
-        fun text(): String = JSONObject(items as Map<*, *>).toString()
+        internal fun toJson(): JSONObject = JSONObject(items as Map<*, *>)
+        fun text(): String = toJson().toString()
+
+        internal companion object {
+            fun fromJson(obj: JSONObject?): Pending = Pending(null).apply {
+                obj?.let { o -> o.keys().forEach { items[it] = o.optBoolean(it) } }
+            }
+        }
     }
 
     /**
@@ -50,7 +59,7 @@ object LibraryOutbox {
         init {
             runCatching { JSONObject(text ?: "{}") }.getOrNull()?.let { o ->
                 account = o.optString("account").ifBlank { null }
-                o.optJSONObject("lists")?.let { l -> l.keys().forEach { k -> lists[k] = Pending(l.optJSONObject(k)?.toString()) } }
+                o.optJSONObject("lists")?.let { l -> l.keys().forEach { k -> lists[k] = Pending.fromJson(l.optJSONObject(k)) } }
             }
         }
 
@@ -95,7 +104,7 @@ object LibraryOutbox {
 
         fun text(): String = JSONObject().apply {
             account?.let { put("account", it) }
-            put("lists", JSONObject().apply { lists.forEach { (k, p) -> if (p.all.isNotEmpty()) put(k, JSONObject(p.text())) } })
+            put("lists", JSONObject().apply { lists.forEach { (k, p) -> if (p.all.isNotEmpty()) put(k, p.toJson()) } })
         }.toString()
 
         private fun list(key: String) = lists.getOrPut(key) { Pending(null) }

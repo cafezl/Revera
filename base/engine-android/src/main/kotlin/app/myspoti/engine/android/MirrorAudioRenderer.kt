@@ -279,6 +279,7 @@ class SilentAudioRenderer : BaseRenderer(C.TRACK_TYPE_AUDIO) {
     private var inputEnded = false
     /** The last sample taken off the stream (renderer time), C.TIME_UNSET before any. */
     private var lastSampleUs = C.TIME_UNSET
+    private var nextSampleUs = C.TIME_UNSET
     private var positionUs = 0L
 
     /** Samples taken so far (tests). */
@@ -294,16 +295,28 @@ class SilentAudioRenderer : BaseRenderer(C.TRACK_TYPE_AUDIO) {
         this.positionUs = positionUs
         inputEnded = false
         lastSampleUs = C.TIME_UNSET
+        nextSampleUs = C.TIME_UNSET
+    }
+
+    override fun onStreamChanged(
+        formats: Array<Format>,
+        startPositionUs: Long,
+        offsetUs: Long,
+        mediaPeriodId: MediaSource.MediaPeriodId,
+    ) {
+        nextSampleUs = C.TIME_UNSET
     }
 
     override fun onEnabled(joining: Boolean, mayRenderStartOfStream: Boolean) {
         formatRead = false
+        nextSampleUs = C.TIME_UNSET
     }
 
     override fun onDisabled() {
         formatRead = false
         inputEnded = false
         lastSampleUs = C.TIME_UNSET
+        nextSampleUs = C.TIME_UNSET
     }
 
     override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
@@ -314,15 +327,20 @@ class SilentAudioRenderer : BaseRenderer(C.TRACK_TYPE_AUDIO) {
             if (readSource(formatHolder, buffer, SampleStream.FLAG_REQUIRE_FORMAT) != C.RESULT_FORMAT_READ) return
             formatRead = true
         }
+        if (nextSampleUs != C.TIME_UNSET && positionUs < nextSampleUs) return
+        nextSampleUs = C.TIME_UNSET
         while (!inputEnded) {
             formatHolder.clear()
             buffer.clear()
-            // A look first: a sample ahead of the position stays on the stream until its time.
+            // Peek first so a sample ahead of the position stays on the stream until its time.
             when (readSource(formatHolder, buffer, SampleStream.FLAG_PEEK or SampleStream.FLAG_OMIT_SAMPLE_DATA)) {
                 C.RESULT_FORMAT_READ -> continue
                 C.RESULT_NOTHING_READ -> return
             }
-            if (!buffer.isEndOfStream && buffer.timeUs > positionUs) return
+            if (!buffer.isEndOfStream && buffer.timeUs > positionUs) {
+                nextSampleUs = buffer.timeUs
+                return
+            }
             formatHolder.clear()
             buffer.clear()
             if (readSource(formatHolder, buffer, SampleStream.FLAG_OMIT_SAMPLE_DATA) != C.RESULT_BUFFER_READ) return

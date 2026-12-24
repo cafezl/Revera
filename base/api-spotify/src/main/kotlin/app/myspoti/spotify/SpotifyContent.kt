@@ -22,8 +22,11 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+private val EMPTY_JSON_OBJECT = JsonObject(emptyMap())
+
 /** Builds GraphQL variables from plain Kotlin values (maps and lists nest). */
-internal fun vars(vararg pairs: Pair<String, Any?>): JsonObject = JsonObject(pairs.associate { (k, v) -> k to json(v) })
+internal fun vars(vararg pairs: Pair<String, Any?>): JsonObject =
+    if (pairs.isEmpty()) EMPTY_JSON_OBJECT else JsonObject(pairs.associate { (k, v) -> k to json(v) })
 
 internal fun json(v: Any?): JsonElement = when (v) {
     null -> JsonNull
@@ -138,10 +141,10 @@ class SpotifyCatalog(private val gql: Gql, private val http: app.myspoti.spotify
 
     override suspend fun albumTracks(uri: Uri, offset: Int, limit: Int): Page<Track> {
         val a = albumUnion(uri, offset, limit)
-        val cover = album(a)
+        val fallbackAlbum = album(a)?.let { AlbumRef(it.uri, it.name, it.images) }
         return page(a.at("tracksV2"), offset) { row ->
             track(row.at("track"), row.str("uid"))?.let { t ->
-                t.copy(album = t.album ?: cover?.let { AlbumRef(it.uri, it.name, it.images) })
+                t.copy(album = t.album ?: fallbackAlbum)
             }
         }
     }
@@ -195,11 +198,16 @@ class SpotifyCatalog(private val gql: Gql, private val http: app.myspoti.spotify
 }
 
 private const val BASE62 = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+private val BIG_62 = java.math.BigInteger.valueOf(62)
+private val BIG_DIGITS = Array(62) { java.math.BigInteger.valueOf(it.toLong()) }
 
 /** Spotify's base62 id -> the 32-char hex gid used by metadata/4. */
 internal fun base62ToHex(id: String): String {
     var n = java.math.BigInteger.ZERO
-    val radix = java.math.BigInteger.valueOf(62)
-    for (c in id) n = n.multiply(radix).add(java.math.BigInteger.valueOf(BASE62.indexOf(c).toLong()))
+    for (c in id) {
+        val idx = BASE62.indexOf(c)
+        val digit = if (idx >= 0) BIG_DIGITS[idx] else java.math.BigInteger.valueOf(idx.toLong())
+        n = n.multiply(BIG_62).add(digit)
+    }
     return n.toString(16).padStart(32, '0')
 }

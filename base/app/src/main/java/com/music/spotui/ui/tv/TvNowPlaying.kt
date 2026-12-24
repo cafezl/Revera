@@ -68,7 +68,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -109,6 +108,11 @@ import java.util.Date
 
 /** The controls hide after this long without the remote; the cover, title and lyrics stay. */
 private const val CHROME_HIDE_MS = 8_000L
+private val PlayerHorizontalScrim = Brush.horizontalGradient(0f to Color(0x33000000), 0.45f to Color(0x55000000), 1f to Color(0xAA000000))
+private val PlayerTextShadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 8f)
+private val IdleShowSpec = tween<Float>(240, easing = FastOutSlowInEasing)
+private val IdleHideSpec = tween<Float>(1600, easing = FastOutSlowInEasing)
+private val SeekFocusSpec = tween<Float>(150)
 
 /**
  * The full-screen player: the cover's colours as a slow mesh behind everything; on the left the
@@ -160,12 +164,11 @@ internal fun TvPlayerScreen(
         }
     }
     // Into idle slowly, back at once: the controls are there the moment the remote is touched.
-    val idle by animateFloatAsState(
+    val idleState = animateFloatAsState(
         if (chromeVisible) 0f else 1f,
-        if (chromeVisible) tween(240, easing = FastOutSlowInEasing) else tween(1600, easing = FastOutSlowInEasing),
+        if (chromeVisible) IdleShowSpec else IdleHideSpec,
         label = "idle",
     )
-    val chromeAlpha = 1f - idle
     var queue by remember { mutableStateOf(false) }
 
     Box(
@@ -180,7 +183,7 @@ internal fun TvPlayerScreen(
     ) {
         MeshGradientBackground(palette, Modifier.fillMaxSize(), trackKey = state.title)
         // Darker towards the right, where the lyrics are read, and at the bottom.
-        Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to Color(0x33000000), 0.45f to Color(0x55000000), 1f to Color(0xAA000000))))
+        Box(Modifier.fillMaxSize().background(PlayerHorizontalScrim))
         // Jetcaster's player scrim: black rising from the bottom left, multiplied into the colours.
         Box(Modifier.fillMaxSize().drawWithCache {
             val scrim = Brush.radialGradient(listOf(Color.Black, Color.Transparent), center = Offset(0f, size.height), radius = size.width * 1.5f)
@@ -194,14 +197,14 @@ internal fun TvPlayerScreen(
 
         val sleepEndsAt by com.music.spotui.di.SongPlayer.sleepEndsAt
         Row(
-            Modifier.align(Alignment.TopEnd).padding(end = 32.dp, top = 18.dp).graphicsLayer { alpha = chromeAlpha },
+            Modifier.align(Alignment.TopEnd).padding(end = 32.dp, top = 18.dp).graphicsLayer { alpha = 1f - idleState.value },
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (sleepEndsAt != null) {
                 Text(
                     tvSleepLabel(sleepEndsAt),
-                    style = TextStyle(fontSize = 14.sp, color = TvAccent, fontWeight = FontWeight.SemiBold, shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 8f)),
+                    style = TextStyle(fontSize = 14.sp, color = TvAccent, fontWeight = FontWeight.SemiBold, shadow = PlayerTextShadow),
                 )
             }
             TvClock(Modifier)
@@ -212,6 +215,7 @@ internal fun TvPlayerScreen(
                 Modifier.width(380.dp).fillMaxHeight().graphicsLayer {
                     // Idle, the controls still hold their space: the group eases down a little so the
                     // cover and its words sit in the middle.
+                    val idle = idleState.value
                     val s = 1f + 0.03f * idle
                     scaleX = s; scaleY = s
                     translationY = idle * 64f
@@ -229,13 +233,13 @@ internal fun TvPlayerScreen(
                 // Where the sound goes when it is not this TV (Spotify Connect).
                 state.deviceName?.let { Text(it, color = TvSubtle, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp)) }
                 Spacer(Modifier.height(18.dp))
-                TvTransport(state, actions, Modifier.graphicsLayer { alpha = chromeAlpha })
+                TvTransport(state, actions, Modifier.graphicsLayer { alpha = 1f - idleState.value })
                 Spacer(Modifier.height(16.dp))
-                TvSeekBar(state, actions, Modifier.graphicsLayer { alpha = chromeAlpha })
+                TvSeekBar(state, actions, Modifier.graphicsLayer { alpha = 1f - idleState.value })
             }
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 // Lyrics or queue, and where the music plays: chrome, they fade with the controls.
-                Row(Modifier.align(Alignment.End).graphicsLayer { alpha = chromeAlpha }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.align(Alignment.End).graphicsLayer { alpha = 1f - idleState.value }, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvIconButton(Icons.Default.Lyrics, stringResource(R.string.immersive_player_lyrics), size = 44.dp,
                         tint = if (!queue) TvAccent else Color.White.copy(alpha = 0.6f)) { queue = false }
                     TvIconButton(Icons.AutoMirrored.Filled.QueueMusic, stringResource(R.string.immersive_player_queue), size = 44.dp,
@@ -250,7 +254,7 @@ internal fun TvPlayerScreen(
                         tint = Color.White.copy(alpha = 0.6f), onClick = onBlackout)
                 }
                 // Lyrics are content, not chrome: they stay when the controls hide; the queue fades.
-                panel(queue, Modifier.weight(1f).fillMaxWidth().graphicsLayer { alpha = if (queue) chromeAlpha else 1f })
+                panel(queue, Modifier.weight(1f).fillMaxWidth().graphicsLayer { alpha = if (queue) 1f - idleState.value else 1f })
             }
         }
     }
@@ -319,12 +323,11 @@ private fun TvSeekBar(state: ImmersivePlayerState, actions: ImmersivePlayerActio
     }
     val duration = state.durationMs.coerceAtLeast(1L)
     var focused by remember { mutableStateOf(false) }
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "seekFocus")
+    val fState = animateFloatAsState(if (focused) 1f else 0f, SeekFocusSpec, label = "seekFocus")
     // The cursor starts at the playhead each time the bar takes the focus.
     var scrubMs by remember(state.title) { mutableLongStateOf(positionMs) }
     val progress = (positionMs.toFloat() / duration).coerceIn(0f, 1f)
     val scrub = (scrubMs.toFloat() / duration).coerceIn(0f, 1f)
-    val shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 8f)
     Column(modifier.fillMaxWidth()) {
         Box(
             Modifier.fillMaxWidth().height(22.dp)
@@ -340,6 +343,7 @@ private fun TvSeekBar(state: ImmersivePlayerState, actions: ImmersivePlayerActio
                 .focusable()
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { actions.seekTo(scrubMs); positionMs = scrubMs }
                 .drawBehind {
+                    val f = fState.value
                     val y = size.height / 2
                     val stroke = (4f + 2f * f).dp.toPx()
                     val knob = (5f + 2f * f).dp.toPx()
@@ -352,8 +356,8 @@ private fun TvSeekBar(state: ImmersivePlayerState, actions: ImmersivePlayerActio
                 },
         )
         Row(Modifier.fillMaxWidth().padding(top = 2.dp), Arrangement.SpaceBetween) {
-            Text(formatMs(if (focused) scrubMs else positionMs), style = TextStyle(fontSize = 13.sp, color = if (focused) Color.White else Color(0xFFAAAAAA), shadow = shadow))
-            Text(formatMs(state.durationMs), style = TextStyle(fontSize = 13.sp, color = Color(0xFFAAAAAA), shadow = shadow))
+            Text(formatMs(if (focused) scrubMs else positionMs), style = TextStyle(fontSize = 13.sp, color = if (focused) Color.White else Color(0xFFAAAAAA), shadow = PlayerTextShadow))
+            Text(formatMs(state.durationMs), style = TextStyle(fontSize = 13.sp, color = Color(0xFFAAAAAA), shadow = PlayerTextShadow))
         }
     }
 }
@@ -364,7 +368,11 @@ private fun TvClock(modifier: Modifier) {
     var text by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         val fmt = DateFormat.getTimeInstance(DateFormat.SHORT)
-        while (isActive) { text = fmt.format(Date()); delay(1_000) }
+        while (isActive) {
+            val now = System.currentTimeMillis()
+            text = fmt.format(Date(now))
+            delay((60_000L - (now % 60_000L)).coerceAtLeast(1_000L))
+        }
     }
-    Text(text, modifier, style = TextStyle(fontSize = 17.sp, color = Color(0xCCFFFFFF), shadow = Shadow(Color.Black.copy(alpha = 0.8f), blurRadius = 8f)))
+    Text(text, modifier, style = TextStyle(fontSize = 17.sp, color = Color(0xCCFFFFFF), shadow = PlayerTextShadow))
 }

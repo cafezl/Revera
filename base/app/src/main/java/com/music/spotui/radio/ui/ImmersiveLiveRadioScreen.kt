@@ -24,6 +24,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,7 +64,7 @@ import com.music.spotui.ui.immersive.screens.ImmersiveChipRow
 @Composable
 fun ImmersiveLiveRadioScreen(navController: NavController) {
     val state = rememberLiveRadioState()
-    val favorites = RadioFavoritesStore.list()
+    val favorites by remember { derivedStateOf { RadioFavoritesStore.list() } }
     val listState = rememberLazyListState()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -71,9 +72,11 @@ fun ImmersiveLiveRadioScreen(navController: NavController) {
     var moving by remember { mutableStateOf(false) }
     val reordering = moving && favorites.size > 1 && state.browsing
     val drag = rememberRadioFavoriteDrag(listState) { "fav:$it" }
-    drag.ids = favorites.map { it.stationUuid }
+    val favoriteIds = remember(favorites) { favorites.map { it.stationUuid } }
+    drag.ids = favoriteIds
     LaunchedEffect(favorites, reordering) { drag.settle() }
-    val shownFavorites = drag.order?.takeIf { reordering }?.mapNotNull { id -> favorites.firstOrNull { it.stationUuid == id } } ?: favorites
+    val favoritesById = remember(favorites) { favorites.associateBy { it.stationUuid } }
+    val shownFavorites = if (reordering) drag.order?.mapNotNull { favoritesById[it] } ?: favorites else favorites
     PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = { state.refresh() }, modifier = Modifier.fillMaxSize()) {
     ImmersivePage(
         title = stringResource(R.string.live_radio_title),
@@ -167,17 +170,23 @@ private fun ShuffleButton(busy: Boolean, onClick: () -> Unit) {
 @Composable
 private fun StationRow(station: RadioStation, rowModifier: Modifier = Modifier, handle: Modifier? = null) {
     // The station LocalPlayer is on, by its synthetic song id, as the mini player shows it.
-    val currentId by com.music.spotui.di.Graph.currentSongState.songId
-    val current = currentId == RadioPlayer.songIdFor(station)
-    val fav = RadioFavoritesStore.isFavorite(station.stationUuid)
+    val stationSongId = remember(station.stationUuid) { RadioPlayer.songIdFor(station) }
+    val playing by remember(stationSongId) {
+        derivedStateOf {
+            com.music.spotui.di.Graph.currentSongState.songId.value == stationSongId &&
+                com.music.spotui.di.Graph.currentSongState.playingState.value
+        }
+    }
+    val fav by remember(station.stationUuid) { derivedStateOf { RadioFavoritesStore.isFavorite(station.stationUuid) } }
+    val subtitle = remember(station) { stationSubtitle(station) }
     ImmersiveListRow(
         title = station.name,
-        subtitle = stationSubtitle(station),
+        subtitle = subtitle,
         imageUrl = station.favicon.ifBlank { null },
         round = false,
         onClick = { RadioPlayer.play(station) },
         modifier = rowModifier,
-        playing = current && com.music.spotui.di.Graph.currentSongState.playingState.value,
+        playing = playing,
         trailing = {
             if (handle != null) Icon(
                 Icons.Rounded.DragHandle,

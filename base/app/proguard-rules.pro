@@ -32,16 +32,9 @@
     <fields>;
 }
 
-# NewPipe / Rhino - java.beans.* not available on Android on device
--dontwarn java.beans.BeanDescriptor
--dontwarn java.beans.BeanInfo
--dontwarn java.beans.IntrospectionException
--dontwarn java.beans.Introspector
--dontwarn java.beans.PropertyDescriptor
+# NewPipe / Rhino: java.beans.* and javax.script.* are absent on Android.
+-dontwarn java.beans.**
 -dontwarn javax.script.**
-# do not add -keep class org.mozilla.javascript.** - it pulls in classes
-# referencing java.beans.* which breaks ART install-time verification
-
 -dontwarn java.lang.instrument.**
 
 -keep class * extends androidx.room.RoomDatabase {
@@ -65,8 +58,6 @@
 -keep class org.mozilla.javascript.** { *; }
 -keep class org.mozilla.classfile.ClassFileWriter
 -dontwarn org.mozilla.javascript.tools.**
--dontwarn javax.script.**
--dontwarn java.beans.**
 -dontwarn org.jsoup.**
 -dontwarn com.google.re2j.**
 -dontwarn jdk.dynalink.**
@@ -94,3 +85,8 @@
 # fields by name over JNI (OnnxTensor, TensorInfo, OnnxJavaType, OrtException...). Renamed by R8,
 # the first analysis aborted the process (native crash, dev 3135, the first minified build with it).
 -keep class ai.onnxruntime.** { *; }
+
+# Strip verbose logs in release builds.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+}

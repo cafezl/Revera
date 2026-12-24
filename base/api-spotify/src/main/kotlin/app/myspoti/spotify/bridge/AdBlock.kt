@@ -51,7 +51,35 @@ object AdBlock {
     }
 
     /** The bundled list, read once: its ad rules and its tracker rules, both refused only while the blocker acts. */
-    internal class Rules(val ads: List<Rule>, val trackers: List<Rule>)
+    internal class Rules(val ads: List<Rule>, val trackers: List<Rule>) {
+        private val byHost: Map<String, List<Rule>> = buildMap {
+            fun index(list: List<Rule>) {
+                for (r in list) {
+                    val existing = get(r.host)
+                    if (existing == null) put(r.host, mutableListOf(r))
+                    else (existing as MutableList<Rule>).add(r)
+                }
+            }
+            index(ads)
+            index(trackers)
+        }
+
+        fun matches(urlHost: String, urlPath: String): Boolean {
+            var start = 0
+            while (true) {
+                val candidate = if (start == 0) urlHost else urlHost.substring(start)
+                val bucket = byHost[candidate]
+                if (bucket != null) {
+                    for (r in bucket) {
+                        if (r.path == null || urlPath.startsWith(r.path)) return true
+                    }
+                }
+                val dot = urlHost.indexOf('.', start)
+                if (dot < 0) return false
+                start = dot + 1
+            }
+        }
+    }
 
     internal val rules: Rules by lazy {
         parse(AdBlock::class.java.getResourceAsStream(LIST)!!.bufferedReader().use { it.readText() })
@@ -80,7 +108,7 @@ object AdBlock {
     }
 
     /** Every host a rule names, for a host that filters by URL pattern before asking [isBlocked] (the desktop one). */
-    val hosts: List<String> get() = (rules.ads + rules.trackers).map { it.host }.distinct()
+    val hosts: List<String> by lazy { (rules.ads + rules.trackers).map { it.host }.distinct() }
 
     /** Whether the page is refused [url]: an ad or tracker host of the list, only while the blocker is [active]. */
     fun isBlocked(url: String): Boolean = isBlocked(url, _active.value)
@@ -88,7 +116,7 @@ object AdBlock {
     fun withoutAds(body: String): String = withoutAds(body, _active.value && !AccountPlan.isPremium)
 
     internal fun withoutAds(body: String, blocking: Boolean): String {
-        if (!blocking || "\"state_machine\"" !in body) return body
+        if (!blocking || "\"state_machine\"" !in body || !AdSchedule.hasAdHint(body)) return body
         return runCatching {
             val root = Json.parseToJsonElement(body).jsonObject
             val machine = root["state_machine"] as? JsonObject ?: return body
@@ -125,7 +153,7 @@ object AdBlock {
         val authority = rest.substringBefore('/').substringBefore('?').substringBefore('#')
         val host = authority.substringAfterLast('@').substringBefore(':').lowercase()
         val path = rest.drop(authority.length).substringBefore('?').substringBefore('#').ifEmpty { "/" }
-        return rules.ads.any { it.matches(host, path) } || rules.trackers.any { it.matches(host, path) }
+        return rules.matches(host, path)
     }
 
     private const val LIST = "/bridge/page-filter.txt"

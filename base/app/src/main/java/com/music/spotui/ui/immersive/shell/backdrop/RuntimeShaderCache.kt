@@ -33,9 +33,15 @@ internal object SharedRuntimeShaderCache : RuntimeShaderCache {
 
 internal class RuntimeShaderCacheImpl : RuntimeShaderCache {
 
+    // Per-node shader instances prevent concurrent backdrop nodes from clobbering mutable uniforms.
+    private val runtimeShaders = mutableMapOf<String, RuntimeShader>()
+
     override fun obtainRuntimeShader(key: String, string: String): RuntimeShader {
-        return SharedRuntimeShaderCache.obtainRuntimeShader(key, string)
+        check(android.os.Build.VERSION.SDK_INT >= 33)
+        return runtimeShaders.getOrPut(key) { RuntimeShader(string) }
     }
 
-    fun clear() = Unit
+    fun clear() {
+        runtimeShaders.clear()
+    }
 }

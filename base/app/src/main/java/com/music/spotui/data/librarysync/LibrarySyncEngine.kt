@@ -313,7 +313,7 @@ class LibrarySyncEngine(
             var playlist = initial
             var ops = dao.playlistAppendOperations(playlist.sourceId)
             val renameOp = dao.operation("rename:${playlist.sourceId}")
-            if (ops.all { it.status in setOf("APPLIED", "SKIPPED") } && playlist.targetId != null &&
+            if (ops.all { it.status == "APPLIED" || it.status == "SKIPPED" } && playlist.targetId != null &&
                 renameOp?.status == "APPLIED") continue
             if (writes >= limit) return
             val maps = mappingsFor(ops)
@@ -338,7 +338,10 @@ class LibrarySyncEngine(
             val expected = ops.filter { maps[it.sourceTrackId]?.targetTrackId != null }
             val desired = expected.map { maps.getValue(it.sourceTrackId).targetTrackId!! }
             val firstUnapplied = expected.indexOfFirst { it.status != "APPLIED" }
-            val blockedByResolve = firstUnapplied >= 0 && ops.any { it.position < expected[firstUnapplied].position && maps[it.sourceTrackId]?.status == "PENDING_RESOLVE" }
+            val minPendingResolvePos = ops.asSequence()
+                .filter { maps[it.sourceTrackId]?.status == "PENDING_RESOLVE" }
+                .minOfOrNull { it.position } ?: Long.MAX_VALUE
+            val blockedByResolve = firstUnapplied >= 0 && minPendingResolvePos < expected[firstUnapplied].position
             val needsRename = expected.all { it.status == "APPLIED" } && renameOp?.status != "APPLIED"
             if (blockedByResolve && !needsRename) continue
             checkAccounts(dao.job()!!)
@@ -358,7 +361,7 @@ class LibrarySyncEngine(
                     while (index + batch.size < expected.size && batch.size < maxBatch) {
                         val op = expected[index + batch.size]
                         // Never jump over an unresolved earlier playlist position, even in fast mode.
-                        if (ops.any { it.position < op.position && maps[it.sourceTrackId]?.status == "PENDING_RESOLVE" }) break
+                        if (minPendingResolvePos < op.position) break
                         batch += op
                         batchIds += desired[index + batch.size - 1]
                     }
@@ -385,7 +388,7 @@ class LibrarySyncEngine(
                 }
             }
             ops = dao.playlistAppendOperations(playlist.sourceId)
-            if (ops.all { it.status in setOf("APPLIED", "SKIPPED") } && writes < limit) {
+            if (ops.all { it.status == "APPLIED" || it.status == "SKIPPED" } && writes < limit) {
                 val key = "rename:${playlist.sourceId}"
                 val op = dao.operation(key) ?: SyncOperation(key, "RENAME", playlistId = playlist.sourceId)
                 if (op.status != "APPLIED") {
@@ -415,6 +418,12 @@ class LibrarySyncEngine(
                 likesHead = null, orderBase = now, finished = false, message = "SNAPSHOT"))
             dao.savePlaylists(dao.playlists().map { it.copy(cursor = null, read = 0, complete = false, head = null, scanCountsJson = "{}") })
         }
-        fun isPrefix(actual: List<String>, desired: List<String>) = actual.size <= desired.size && actual == desired.take(actual.size)
+        fun isPrefix(actual: List<String>, desired: List<String>): Boolean {
+            if (actual.size > desired.size) return false
+            for (i in actual.indices) {
+                if (actual[i] != desired[i]) return false
+            }
+            return true
+        }
     }
 }

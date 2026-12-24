@@ -18,7 +18,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
@@ -90,6 +89,7 @@ fun MainBottomNavigation(navController: NavHostController) {
     val shownRoute = navController.currentBackStackEntryAsState().value?.destination?.route
     val fullScreen = shownRoute == Routes.Player.route || shownRoute == Routes.Queue.route
     val hasTrack = com.music.spotui.di.Graph.currentSongState.title.value.isNotBlank()
+    val useRail = com.music.spotui.ui.components.windowSize().navigationRail
     // No motion of its own: the bar sits above the pages, so sliding it while the
     // player rises (or collapses behind it) made one gesture look like two.
     AnimatedVisibility(
@@ -106,12 +106,7 @@ fun MainBottomNavigation(navController: NavHostController) {
                         if (com.music.spotui.data.preferences.SolidNavBar.on) Modifier.background(AppShade)
                         // Like the official bar: clear above the mini player, near-opaque by the tab icons,
                         // so covers scrolling underneath never compete with the labels.
-                        else Modifier.background(Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.3f to AppShade.copy(alpha = 0.7f),
-                            0.6f to AppShade.copy(alpha = 0.92f),
-                            1f to AppShade,
-                        ))
+                        else Modifier.background(NavBarGradient)
                     )
             ) {
 
@@ -125,7 +120,7 @@ fun MainBottomNavigation(navController: NavHostController) {
                             // Beside the rail (large windows, a phone on its side): a capped, centred
                             // capsule, not a bar across a desktop window.
                             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                                Box(if (com.music.spotui.ui.components.windowSize().navigationRail) Modifier.widthIn(max = com.music.spotui.ui.components.WindowSize.MaxMiniPlayerWidth) else Modifier) {
+                                Box(if (useRail) Modifier.widthIn(max = com.music.spotui.ui.components.WindowSize.MaxMiniPlayerWidth) else Modifier) {
                                     MiniPlayer()
                                 }
                             }
@@ -135,9 +130,9 @@ fun MainBottomNavigation(navController: NavHostController) {
 
 
                     Spacer(modifier = Modifier.height(4.dp))
-                    val tabs = rememberTabNavigation(navController)
                     // Large windows and a phone on its side: the tabs are in the rail at the side (MainNavigationRail).
-                    if (!com.music.spotui.ui.components.windowSize().navigationRail) {
+                    if (!useRail) {
+                    val tabs = rememberTabNavigation(navController, shownRoute)
                     // Official bar proportions: a 58 dp strip (the gesture inset is added by
                     // navigationBarsPadding above), equal shares edge to edge, so the
                     // tabs spread over the full width instead of clustering in the middle.
@@ -169,14 +164,24 @@ fun MainBottomNavigation(navController: NavHostController) {
     )
 }
 
+private val NavBarGradient = Brush.verticalGradient(
+    0f to Color.Transparent,
+    0.3f to AppShade.copy(alpha = 0.7f),
+    0.6f to AppShade.copy(alpha = 0.92f),
+    1f to AppShade,
+)
+
+private val DefaultTabItems = listOf(Routes.Home, Routes.Search, Routes.Library)
+private val TabsByKey = mapOf("home" to Routes.Home, "search" to Routes.Search, "library" to Routes.Library)
+private val TabRoutes = setOf(Routes.Home.route, Routes.Search.route, Routes.Library.route)
+
 // Friend activity opens from Home's header (as in Spotify), not from a tab.
 /** The tabs, in the order an extension's look sets (`ui.order.nav`) or the app's own. */
 private val TabItems: List<Routes>
-    get() {
-        val tabs = mapOf("home" to Routes.Home, "search" to Routes.Search, "library" to Routes.Library)
-        return com.music.spotui.extensions.ExtensionLook.navOrder?.mapNotNull { tabs[it] }?.takeIf { it.size == tabs.size }
-            ?: listOf(Routes.Home, Routes.Search, Routes.Library)
-    }
+    get() = com.music.spotui.extensions.ExtensionLook.navOrder
+        ?.mapNotNull { TabsByKey[it] }
+        ?.takeIf { it.size == TabsByKey.size }
+        ?: DefaultTabItems
 
 /** The tab shown (also on its sub-pages) and what a tap on a tab does; shared by the bar and the rail. */
 private class TabNavigation(private val navController: NavHostController, private val state: androidx.compose.runtime.MutableState<String>, private val currentRoute: String?) {
@@ -208,13 +213,11 @@ private class TabNavigation(private val navController: NavHostController, privat
 }
 
 @Composable
-private fun rememberTabNavigation(navController: NavHostController): TabNavigation {
-    val navStack by navController.currentBackStackEntryAsState()
-    val currentRoute = navStack?.destination?.route
+private fun rememberTabNavigation(navController: NavHostController, currentRoute: String?): TabNavigation {
     // The tab the user is in, even on one of its sub-pages (album, artist…).
     val selectedTab = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(Routes.Home.route) }
-    if (currentRoute in TabItems.map { it.route }) selectedTab.value = currentRoute!!
-    return TabNavigation(navController, selectedTab, currentRoute)
+    if (currentRoute != null && currentRoute in TabRoutes) selectedTab.value = currentRoute
+    return remember(navController, selectedTab, currentRoute) { TabNavigation(navController, selectedTab, currentRoute) }
 }
 
 /**
@@ -226,7 +229,7 @@ private fun rememberTabNavigation(navController: NavHostController): TabNavigati
 fun MainNavigationRail(navController: NavHostController) {
     val shownRoute = navController.currentBackStackEntryAsState().value?.destination?.route
     if (shownRoute == Routes.Player.route || shownRoute == Routes.Queue.route) return
-    val tabs = rememberTabNavigation(navController)
+    val tabs = rememberTabNavigation(navController, shownRoute)
     Column(
         modifier = Modifier
             .fillMaxHeight()
@@ -255,6 +258,7 @@ fun MainNavigationRail(navController: NavHostController) {
 // fixed 24 dp, so a 28 dp Icon there was clipped back down: the bar is drawn by hand.
 private val NavBarHeight = 58.dp
 private val NavIconSize = 28.dp
+private val NavLabelAutoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 11.sp, stepSize = 0.5.sp)
 
 /**
  * One tab of the bottom bar: a 28 dp glyph above an 11 sp medium label, the two
@@ -303,7 +307,7 @@ private fun RowScope.NavBarTab(
                 letterSpacing = 0.2.sp,
                 maxLines = 1,
                 // Four tabs: a long label (Bibliothèque, with large text) shrinks a little instead of being cut.
-                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 11.sp, stepSize = 0.5.sp),
+                autoSize = NavLabelAutoSize,
             )
         }
     }

@@ -20,6 +20,8 @@ internal val EngineJson = Json {
     isLenient = true
 }
 
+internal val EmptyJsonObject = JsonObject(emptyMap())
+
 /** `POST track-playback/v1/devices` answer. */
 @Serializable
 internal class RegisterResponse(

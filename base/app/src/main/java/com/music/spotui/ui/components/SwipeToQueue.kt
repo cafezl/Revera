@@ -39,6 +39,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private val SwipeSpring = spring<Float>()
+
 /**
  * Spotify's gesture: swipe a song row sideways to add it to the queue. The row follows the
  * finger over a [strip], ticks once with a vibration when it passes the threshold, adds the song
@@ -95,11 +97,11 @@ fun SwipeToQueue(
                         onDragEnd = {
                             if (armed) SongQueue.add(context, current)
                             armed = false
-                            scope.launch { offset.animateTo(0f, spring()) }
+                            scope.launch { offset.animateTo(0f, SwipeSpring) }
                         },
                         onDragCancel = {
                             armed = false
-                            scope.launch { offset.animateTo(0f, spring()) }
+                            scope.launch { offset.animateTo(0f, SwipeSpring) }
                         },
                     ) { change, dx ->
                         change.consume()

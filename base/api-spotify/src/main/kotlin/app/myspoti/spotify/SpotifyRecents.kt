@@ -40,28 +40,36 @@ class SpotifyRecents(private val gql: Gql) : Recents {
     private fun recentEntry(row: JsonElement): RecentEntry? {
         val item = recentItem(row) ?: return null
         val attributes = row.list("formatListAttributes")
-        val keys = attributes.mapNotNull { it.str("key") }
-        fun value(key: String): String? = attributes.firstOrNull { it.str("key") == key }?.str("value")
-        // The id sits in the key, not in the value (`{"key":"group_id_1","value":""}`), and
-        // group_id_0 is the root of the list: a context row carries it, no play belongs to it.
-        val group = keys.firstNotNullOfOrNull { key ->
-            key.takeIf { it.startsWith("group_id_") }
-                ?.removePrefix("group_id_")
-                ?.takeIf { it != "0" }
+        var group: String? = null
+        var childrenGroup: String? = null
+        var groupMetaRaw: String? = null
+        var saved = false
+        var hasNonMusicContentType = false
+        for (attr in attributes) {
+            val k = attr.str("key") ?: continue
+            if (group == null && k.startsWith("group_id_")) {
+                val id = k.removePrefix("group_id_")
+                if (id != "0") group = id
+            }
+            when (k) {
+                "group_metadata" -> if (groupMetaRaw == null) groupMetaRaw = attr.str("value")
+                "children_group_id" -> if (childrenGroup == null) childrenGroup = attr.str("value")
+                "recent_type_saved" -> saved = true
+                else -> if (!hasNonMusicContentType && k.startsWith("content_type_") && k != "content_type_music") {
+                    hasNonMusicContentType = true
+                }
+            }
         }
-        val metadata = groupMetadata(value("group_metadata"))
+        val metadata = groupMetadata(groupMetaRaw)
         return RecentEntry(
             item = item,
-            childrenGroup = value("children_group_id"),
+            childrenGroup = childrenGroup,
             group = group,
             groupCount = metadata?.count,
-            // Spotify words a saved row "titres ajoutés": the flag is the attribute, not the count.
-            saved = keys.contains("recent_type_saved"),
+            saved = saved,
             music = when {
-                // The server names the content a row holds; music rows say "music".
                 metadata?.contentType != null -> metadata.contentType == "music"
-                // Any other content_type_* attribute means the row is not music.
-                keys.any { it.startsWith("content_type_") && it != "content_type_music" } -> false
+                hasNonMusicContentType -> false
                 else -> item.kind !in PODCAST_KINDS
             },
         )
@@ -139,9 +147,9 @@ class SpotifyRecents(private val gql: Gql) : Recents {
                     2 -> {
                         val length = bytes[i++].toInt() and 0xFF
                         if (tag ushr 3 == 4 && i + length <= bytes.size) {
-                            val inner = bytes.copyOfRange(i, i + length)
-                            type = innerString(inner)
-                            count = innerCount(inner)
+                            val inner = parseInnerGroupMeta(bytes, i, i + length)
+                            type = inner.contentType
+                            count = inner.count
                         }
                         i += length
                     }
@@ -152,49 +160,36 @@ class SpotifyRecents(private val gql: Gql) : Recents {
         }.getOrNull()
     }
 
-    /** Field 1 of the inner message: the content type, as plain UTF-8. */
-    private fun innerString(inner: ByteArray): String? {
-        var i = 0
-        while (i < inner.size) {
-            val tag = inner[i++].toInt() and 0xFF
-            when (tag and 7) {
-                0 -> { while (i < inner.size && (inner[i].toInt() and 0x80) != 0) i++; i++ }
-                2 -> {
-                    val length = inner[i++].toInt() and 0xFF
-                    if (tag ushr 3 == 1) return String(inner, i, length)
-                    i += length
-                }
-                else -> return null
-            }
-        }
-        return null
-    }
-
-    /** Field 2 of the inner message: the play count. */
-    private fun innerCount(inner: ByteArray): Int? {
-        var i = 0
-        while (i < inner.size) {
-            val tag = inner[i++].toInt() and 0xFF
+    /** Field 1 (content type) and field 2 (play count) of the inner message in one pass. */
+    private fun parseInnerGroupMeta(bytes: ByteArray, start: Int, end: Int): GroupMeta {
+        var i = start
+        var type: String? = null
+        var count: Int? = null
+        while (i < end) {
+            val tag = bytes[i++].toInt() and 0xFF
             when (tag and 7) {
                 0 -> {
                     var value = 0
                     var shift = 0
-                    while (i < inner.size) {
-                        val byte = inner[i++].toInt() and 0xFF
-                        value = value or ((byte and 0x7F) shl shift)
+                    while (i < end) {
+                        val b = bytes[i++].toInt() and 0xFF
+                        value = value or ((b and 0x7F) shl shift)
                         shift += 7
-                        if (byte and 0x80 == 0) break
+                        if (b and 0x80 == 0) break
                     }
-                    if (tag ushr 3 == 2) return value
+                    if (tag ushr 3 == 2 && count == null) count = value
                 }
                 2 -> {
-                    val length = inner[i++].toInt() and 0xFF
+                    if (i >= end) break
+                    val length = bytes[i++].toInt() and 0xFF
+                    if (i + length > end) break
+                    if (tag ushr 3 == 1 && type == null) type = String(bytes, i, length)
                     i += length
                 }
-                else -> return null
+                else -> break
             }
         }
-        return null
+        return GroupMeta(type, count)
     }
 
     private companion object {

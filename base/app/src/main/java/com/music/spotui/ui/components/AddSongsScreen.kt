@@ -39,7 +39,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -78,6 +79,8 @@ import kotlinx.coroutines.withContext
 private val Green get() = AppAccent
 private const val SUGGESTIONS = 20
 private const val TYPE_PAUSE_MS = 300L
+private val SearchBarShape = RoundedCornerShape(8.dp)
+private val SongCoverShape = RoundedCornerShape(4.dp)
 
 /**
  * "Add to this playlist", as in the official Android app: a Spotify search with a + on every
@@ -91,18 +94,18 @@ fun AddSongsScreen(page: ContextPageModel, onClose: (added: Boolean) -> Unit) {
     val keyboard = LocalSoftwareKeyboardController.current
     val playlistId = page.uri.substringAfterLast(':')
     val inList = remember(page.uri) { page.tracks.mapTo(HashSet()) { it.spotifyTrackId } }
-    val added = remember { mutableStateListOf<String>() }
+    val added = remember { mutableStateMapOf<String, Boolean>() }
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<SongsModel>?>(null) }
     var suggestions by remember { mutableStateOf<List<SongsModel>?>(null) }
-    var suggestionsRound by remember { mutableStateOf(0) }
+    var suggestionsRound by remember { mutableIntStateOf(0) }
     var recProvider by remember { mutableStateOf(RecProviderPrefs.playlist(context)) }
     val seen = remember { HashSet<String>() }
     val focus = remember { FocusRequester() }
 
     LaunchedEffect(suggestionsRound, recProvider) {
         suggestions = null
-        val skip = (inList + added + seen).map { "spotify:track:$it" }
+        val skip = (inList + added.keys + seen).map { "spotify:track:$it" }
         val got = withContext(Dispatchers.IO) {
             val spotifyGot = if (recProvider == RecProvider.SPOTIFY || recProvider == RecProvider.BOTH) {
                 runCatching { MyspotiRuntime.api.playlists.recommended(page.uri, limit = SUGGESTIONS, skip = skip) }
@@ -140,7 +143,7 @@ fun AddSongsScreen(page: ContextPageModel, onClose: (added: Boolean) -> Unit) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(44.dp)
-                    .clip(RoundedCornerShape(8.dp)).background(tone(0xFF2A2A2A)).padding(horizontal = 12.dp),
+                    .clip(SearchBarShape).background(tone(0xFF2A2A2A)).padding(horizontal = 12.dp),
             ) {
                 Icon(Icons.Default.Search, contentDescription = null, tint = AppMuted, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(10.dp))
@@ -185,14 +188,14 @@ fun AddSongsScreen(page: ContextPageModel, onClose: (added: Boolean) -> Unit) {
                             modifier = Modifier.padding(24.dp))
                     }
                     else -> items(list, key = { (if (searching) "r-" else "s-") + it.spotifyTrackId }) { song ->
-                        val there = song.spotifyTrackId in inList || song.spotifyTrackId in added
+                        val there = song.spotifyTrackId in inList || added[song.spotifyTrackId] == true
                         AddSongRow(song, there, onPlay = { SongPlayer.playSong(song.url, context, songs = listOf(song)) }) {
                             if (there) return@AddSongRow
-                            added += song.spotifyTrackId
+                            added[song.spotifyTrackId] = true
                             com.music.spotui.di.Haptics.confirm()
                             com.music.spotui.data.api.SpotifySync.addTrackToPlaylist(context, playlistId, song.spotifyTrackId) { ok ->
                                 if (!ok) android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                    added -= song.spotifyTrackId
+                                    added.remove(song.spotifyTrackId)
                                     android.widget.Toast.makeText(context, context.getString(R.string.playlist_change_refused), android.widget.Toast.LENGTH_SHORT).show()
                                 }
                             }
@@ -213,7 +216,7 @@ private fun AddSongRow(song: SongsModel, added: Boolean, onPlay: () -> Unit, onA
         modifier = Modifier.fillMaxWidth().clickable(onClick = onPlay).padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
     ) {
         GlideImage(model = song.coverUri, contentDescription = null, contentScale = ContentScale.Crop,
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)))
+            modifier = Modifier.size(48.dp).clip(SongCoverShape))
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
             Text(song.title, color = AppText, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Row(verticalAlignment = Alignment.CenterVertically) {

@@ -7,3 +7,11 @@
 -dontwarn java.lang.instrument.**
 -keepclassmembers @kotlinx.serialization.Serializable class ** { *; }
 -dontwarn jdk.dynalink.**
+
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+
+# Strip verbose logs in release builds.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+}

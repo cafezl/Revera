@@ -5,6 +5,8 @@ package app.myspoti.engine
 
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 
@@ -73,8 +75,7 @@ internal class Resolver(
 
     /** `track-playback/v1/media/{uri}`: a track's manifest outside any state machine. */
     suspend fun lookup(uri: String): SmTrack? {
-        val q = EngineConfig.MANIFEST_FORMATS.joinToString("&") { "manifestFileFormat=$it" }
-        val r = sp.send("GET", "$spclient/track-playback/v1/media/$uri?$q", HeaderProfile.PLAYER)
+        val r = sp.send("GET", "$spclient/track-playback/v1/media/$uri?$MANIFEST_FORMATS_QUERY", HeaderProfile.PLAYER)
         return EngineJson.decodeFromString(MediaResponse.serializer(), r.text()).media[uri]?.item
     }
 
@@ -82,6 +83,9 @@ internal class Resolver(
         private const val MAX_CACHE_ENTRIES = 64
         /** Lists tried in order; the Web Player played `file_ids_mp4` when both lists were allowed. */
         private val LISTS = listOf("file_ids_mp4", "file_ids_mp4_dual")
+        private val MANIFEST_FORMATS_QUERY = EngineConfig.MANIFEST_FORMATS.joinToString("&") { "manifestFileFormat=$it" }
+        private val CDN_EXPIRY_PREFIX = Regex("""^(\d{9,11})_""")
+        private val CDN_EXPIRY_PARAM = Regex("""exp=(\d{9,11})""")
 
         /**
          * The best audio file the account may play: in [LISTS] order, the highest bitrate whose
@@ -91,14 +95,24 @@ internal class Resolver(
         /** The best file the account may play, or the smallest one when [lowest] (a listen mirror, never heard). */
         fun chooseFile(track: SmTrack, filter: Long, lowest: Boolean = false): ChosenFile? {
             for (list in LISTS) {
-                val best = track.manifest[list].orEmpty()
-                    .filter { it.fileId != null && it.trackType != "VIDEO" }
-                    .mapNotNull { f -> f.format?.toIntOrNull()?.let { f to it } }
-                    .filter { (_, fmt) -> filter == 0L || fmt in 0..62 && (filter shr fmt) and 1L == 1L }
-                    .let { files -> if (lowest) files.minByOrNull { (f, _) -> f.bitrate?.takeIf { it > 0 } ?: Int.MAX_VALUE } else files.maxByOrNull { (f, _) -> f.bitrate ?: 0 } }
-                if (best != null) {
-                    val (f, fmt) = best
-                    return ChosenFile(f.fileId!!, fmt, f.bitrate ?: 0, f.audioQuality ?: "HIGH", f.gainDb)
+                val files = track.manifest[list] ?: continue
+                var bestFile: ManifestFile? = null
+                var bestFormat = 0
+                var bestScore = if (lowest) Int.MAX_VALUE else Int.MIN_VALUE
+                for (i in files.indices) {
+                    val f = files[i]
+                    if (f.fileId == null || f.trackType == "VIDEO") continue
+                    val fmt = f.format?.toIntOrNull() ?: continue
+                    if (filter != 0L && (fmt !in 0..62 || ((filter shr fmt) and 1L) != 1L)) continue
+                    val score = if (lowest) f.bitrate?.takeIf { it > 0 } ?: Int.MAX_VALUE else f.bitrate ?: 0
+                    if (bestFile == null || (if (lowest) score < bestScore else score > bestScore)) {
+                        bestFile = f
+                        bestFormat = fmt
+                        bestScore = score
+                    }
+                }
+                if (bestFile != null) {
+                    return ChosenFile(bestFile.fileId!!, bestFormat, bestFile.bitrate ?: 0, bestFile.audioQuality ?: "HIGH", bestFile.gainDb)
                 }
             }
             return null
@@ -144,8 +158,9 @@ internal class Resolver(
         /** The CDN token starts with its expiry in epoch seconds: `?1794354467_...`, `exp=1794354467~`. */
         fun cdnExpiry(url: String): Long? {
             val q = url.substringAfter('?', "")
-            val s = Regex("""^(\d{9,11})_""").find(q)?.groupValues?.get(1)
-                ?: Regex("""exp=(\d{9,11})""").find(q)?.groupValues?.get(1)
+            if (q.isEmpty()) return null
+            val s = CDN_EXPIRY_PREFIX.find(q)?.groupValues?.get(1)
+                ?: CDN_EXPIRY_PARAM.find(q)?.groupValues?.get(1)
             return s?.toLongOrNull()?.times(1000)
         }
     }
@@ -158,29 +173,44 @@ internal class Resolver(
  * messages; the core only carries them, with the headers the browser used (no content-type).
  */
 internal class Licences(private val sp: SpClient, private val env: Environment, private val sdkVersion: String) {
-    private var certificate: ByteArray? = null
-    private var licenceUrl: String? = null
-    private var licenceUrlExpiresMs = 0L
+    @Volatile private var certificate: ByteArray? = null
+    @Volatile private var licenceUrl: String? = null
+    @Volatile private var licenceUrlExpiresMs = 0L
+    private val certLock = Mutex()
+    private val urlLock = Mutex()
     var spclient: String = ""
-    var lastLicenceLatencyMs = 0L
+    @Volatile var lastLicenceLatencyMs = 0L
         private set
 
-    suspend fun certificate(): ByteArray = certificate ?: sp.send(
-        "GET", "${EngineConfig.SPCLIENT_WG}/widevine-license/v1/application-certificate", HeaderProfile.CLIENT_TOKEN,
-    ).body.also { certificate = it }
+    private val licenceChannel = object : LicenceChannel {
+        override suspend fun serviceCertificate() = certificate()
+        override suspend fun licence(challenge: ByteArray) = this@Licences.licence(challenge)
+    }
+
+    suspend fun certificate(): ByteArray {
+        certificate?.let { return it }
+        return certLock.withLock {
+            certificate ?: sp.send(
+                "GET", "${EngineConfig.SPCLIENT_WG}/widevine-license/v1/application-certificate", HeaderProfile.CLIENT_TOKEN,
+            ).body.also { certificate = it }
+        }
+    }
 
     suspend fun licenceUrl(): String {
         licenceUrl?.takeIf { licenceUrlExpiresMs - 60_000 > env.nowMs() }?.let { return it }
-        val r = sp.send(
-            "GET",
-            "$spclient/melody/v1/license_url?keysystem=com.widevine.alpha&mediatype=audio&sdk_name=harmony&sdk_version=$sdkVersion",
-            HeaderProfile.AUTH,
-        )
-        val l = EngineJson.decodeFromString(LicenseUrlResponse.serializer(), r.text())
-        val url = if (l.uri.startsWith("http")) l.uri else "$spclient/${l.uri.trimStart('/')}"
-        licenceUrl = url
-        licenceUrlExpiresMs = if (l.expires > 0) l.expires * 1000 else env.nowMs() + 3_600_000
-        return url
+        return urlLock.withLock {
+            licenceUrl?.takeIf { licenceUrlExpiresMs - 60_000 > env.nowMs() }?.let { return@withLock it }
+            val r = sp.send(
+                "GET",
+                "$spclient/melody/v1/license_url?keysystem=com.widevine.alpha&mediatype=audio&sdk_name=harmony&sdk_version=$sdkVersion",
+                HeaderProfile.AUTH,
+            )
+            val l = EngineJson.decodeFromString(LicenseUrlResponse.serializer(), r.text())
+            val url = if (l.uri.startsWith("http")) l.uri else "$spclient/${l.uri.trimStart('/')}"
+            licenceUrlExpiresMs = if (l.expires > 0) l.expires * 1000 else env.nowMs() + 3_600_000
+            licenceUrl = url
+            url
+        }
     }
 
     suspend fun licence(challenge: ByteArray): ByteArray {
@@ -191,8 +221,5 @@ internal class Licences(private val sp: SpClient, private val env: Environment, 
         return r.body
     }
 
-    fun channel(): LicenceChannel = object : LicenceChannel {
-        override suspend fun serviceCertificate() = certificate()
-        override suspend fun licence(challenge: ByteArray) = this@Licences.licence(challenge)
-    }
+    fun channel(): LicenceChannel = licenceChannel
 }

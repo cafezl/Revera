@@ -103,9 +103,12 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.zIndex
@@ -786,6 +789,7 @@ fun ImmersivePlayer(
                     }
 
                     val activeGapPx = if (heroMode) 0f else gapPx
+                    val heroFadeBrushCache = remember { HeroFadeBrushCache() }
                     Box(
                         modifier = Modifier
                             .offset { IntOffset(artStart().roundToPx(), artTop().roundToPx()) }
@@ -798,7 +802,11 @@ fun ImmersivePlayer(
                             .onSizeChanged { if (panel == Panel.NONE && it.width > 0) coverSwipe.spanPx = it.width + activeGapPx }
                             .graphicsLayer {
                                 val corner = 8.dp * (1f - coverSize * (1f - p()))
-                                shape = RoundedCornerShape(corner)
+                                shape = when {
+                                    corner <= 0.05.dp -> RectangleShape
+                                    corner >= 7.95.dp -> ArtCorner
+                                    else -> RoundedCornerShape(corner)
+                                }
                                 clip = true
                                 compositingStrategy = if (heroMode && p() < 0.995f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
                             }
@@ -807,12 +815,11 @@ fun ImmersivePlayer(
                                 if (heroMode) {
                                     val fadeShare = (coverSize * (1f - p())).coerceIn(0f, 1f)
                                     if (fadeShare > 0.005f) {
+                                        val startY = size.height * (1f - HERO_FADE_FRACTION)
                                         drawRect(
-                                            brush = Brush.verticalGradient(
-                                                colors = listOf(Color.Black, Color.Black.copy(alpha = 1f - fadeShare)),
-                                                startY = size.height * (1f - HERO_FADE_FRACTION),
-                                                endY = size.height,
-                                            ),
+                                            brush = heroFadeBrushCache.get(startY, size.height, fadeShare),
+                                            topLeft = Offset(0f, startY),
+                                            size = Size(size.width, size.height - startY),
                                             blendMode = BlendMode.DstIn,
                                         )
                                     }
@@ -1034,6 +1041,7 @@ private const val CANVAS_OPEN_MS = 720
 private const val CANVAS_OPEN_ZOOM = 0.08f
 /** How much the sleeve grows as it opens into the clip. */
 private const val CANVAS_COVER_GROW = 0.12f
+
 private val CanvasShade = Brush.verticalGradient(
     listOf(Color.Black.copy(alpha = 0.45f), Color.Black.copy(alpha = 0.05f), Color.Black.copy(alpha = 0.35f), Color.Black.copy(alpha = 0.8f)),
 )

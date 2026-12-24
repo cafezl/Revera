@@ -1,7 +1,6 @@
 package app.myspoti.wear
 
 import android.content.Context
-import app.myspoti.api.sync.LocalNow
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.SystemClock
@@ -19,9 +18,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.google.android.horologist.audio.ui.VolumeUiState
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * The watch's two pages: what plays (its name, its artists, previous, play or pause, next, the
@@ -47,45 +47,50 @@ internal fun WatchApp() {
     val extensions by WatchExtensions.installed.collectAsState()
     val ui = rememberCoroutineScope()
     var syncNote by remember { mutableStateOf<String?>(null) }
-    remember { WatchExtensions.init(context.applicationContext) }
-    // The extensions' player gives no position on its own: read every second while it has a song.
-    val local = localNow
-    var localPosition by remember { mutableStateOf<LocalNow?>(null) }
-    LaunchedEffect(local != null) {
-        while (local != null) { localPosition = WatchLocal.localNow(); delay(1_000) }
-        localPosition = null
-    }
+    val appContext = context.applicationContext
+    val phoneLink = remember(appContext) { PhoneLink(appContext) }
+    LaunchedEffect(appContext) { withContext(Dispatchers.IO) { WatchExtensions.init(appContext) } }
     // One "now" for both players: the extensions' one while it plays a list.
-    val playing = local?.let {
-        val p = localPosition
-        WatchPlaying(it.name, it.artists, it.playing, it.source, it.cover, p?.positionMs ?: 0L, p?.durationMs ?: 0L, SystemClock.elapsedRealtime(), p?.buffering == true)
-    } ?: engineNow?.let {
-        // The engine's position is at its wall clock time; the ring predicts on elapsedRealtime.
-        val at = SystemClock.elapsedRealtime() - (System.currentTimeMillis() - it.atMs)
-        WatchPlaying(it.name, it.artists, it.playing, null, it.imageUrl, it.positionMs, it.durationMs, at, it.buffering)
+    val playing = remember(localNow, engineNow) {
+        localNow?.let {
+            WatchPlaying(it.name, it.artists, it.playing, it.source, it.cover, it.positionMs, it.durationMs, it.atElapsedMs, it.buffering)
+        } ?: engineNow?.let {
+            // The engine's position is at its wall clock time; the ring predicts on elapsedRealtime.
+            val at = SystemClock.elapsedRealtime() - (System.currentTimeMillis() - it.atMs)
+            WatchPlaying(it.name, it.artists, it.playing, null, it.imageUrl, it.positionMs, it.durationMs, at, it.buffering)
+        }
     }
     var attempt by remember { mutableStateOf(0) }
     // null: being read; a failure: the phone is not there or not signed in.
-    val lists by produceState<Result<List<WatchList>>?>(null, attempt) { value = runCatching { PhoneLink(context.applicationContext).library() } }
+    val lists by produceState<Result<List<WatchList>>?>(null, attempt, phoneLink) { value = runCatching { phoneLink.library() } }
+    val onPrevious = remember(context) { { if (WatchLocal.active) WatchLocal.previous() else WatchEngine.previous(context) } }
+    val onToggle = remember(context) { { if (WatchLocal.active) WatchLocal.toggle() else WatchEngine.toggle(context) } }
+    val onNext = remember(context) { { if (WatchLocal.active) WatchLocal.next() else WatchEngine.next(context) } }
+    val onPlay = remember(context) { { list: WatchList -> WatchPlay.play(context, list.uri) } }
+    val onRetry = remember { { attempt++; Unit } }
+    val onSyncExtensions = remember(context, appContext, ui) {
+        {
+            syncNote = context.getString(R.string.wear_loading)
+            ui.launch {
+                syncNote = runCatching { WatchExtensions.sync(appContext) }
+                    .fold({ n -> context.getString(R.string.wear_extensions_synced, n) }, { e -> context.getString(R.string.wear_failed, e.message ?: "?") })
+            }
+            Unit
+        }
+    }
 
     WatchPager(
         playing = playing,
         error = error,
-        onPrevious = { if (WatchLocal.active) WatchLocal.previous() else WatchEngine.previous(context) },
-        onToggle = { if (WatchLocal.active) WatchLocal.toggle() else WatchEngine.toggle(context) },
-        onNext = { if (WatchLocal.active) WatchLocal.next() else WatchEngine.next(context) },
+        onPrevious = onPrevious,
+        onToggle = onToggle,
+        onNext = onNext,
         volume = rememberWatchVolume(),
         lists = lists,
-        onPlay = { WatchPlay.play(context, it.uri) },
-        onRetry = { attempt++ },
+        onPlay = onPlay,
+        onRetry = onRetry,
         extensionsNote = syncNote ?: stringResource(R.string.wear_extensions_count, extensions.size),
-        onSyncExtensions = {
-            syncNote = context.getString(R.string.wear_loading)
-            ui.launch {
-                syncNote = runCatching { WatchExtensions.sync(context.applicationContext) }
-                    .fold({ n -> context.getString(R.string.wear_extensions_synced, n) }, { e -> context.getString(R.string.wear_failed, e.message ?: "?") })
-            }
-        },
+        onSyncExtensions = onSyncExtensions,
     )
 }
 

@@ -39,6 +39,12 @@ import app.myspoti.engine.R
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+private val RemoveRed = Color(0xFFE22134)
+private val RemoveRedMuted = Color(0xFFE22134).copy(alpha = 0.6f)
+private val RemoveSnapSpec = snap<Float>()
+private val RemoveSlideOutSpec = tween<Float>(180)
+private val RemoveSpringBackSpec = spring<Float>()
+
 /**
  * Swipe a row from right to left to remove it: the row follows the finger over a red
  * strip with a bin, ticks past the threshold, and slides out before [onRemove].
@@ -55,15 +61,15 @@ fun SwipeToRemove(key: Any, onRemove: () -> Unit, content: @Composable () -> Uni
     val revealed by remember(offset) { derivedStateOf { offset.value < 0f } }
     // "Remove animations": the row goes back, or out, at once.
     val reduce = com.music.spotui.ui.look.rememberReduceMotion()
-    val slideOut = if (reduce) snap<Float>() else tween(180)
-    val springBack = if (reduce) snap<Float>() else spring<Float>()
+    val slideOut = if (reduce) RemoveSnapSpec else RemoveSlideOutSpec
+    val springBack = if (reduce) RemoveSnapSpec else RemoveSpringBackSpec
 
     Box(modifier = Modifier.fillMaxWidth().onSizeChanged { width = it.width.toFloat() }) {
         if (revealed) {
             Box(
                 contentAlignment = Alignment.CenterEnd,
                 modifier = Modifier.matchParentSize()
-                    .background(if (armed) Color(0xFFE22134) else Color(0xFFE22134).copy(alpha = 0.6f)),
+                    .background(if (armed) RemoveRed else RemoveRedMuted),
             ) {
                 Icon(Icons.Outlined.DeleteOutline, stringResource(R.string.context_menu_undownload), tint = AppText,
                     modifier = Modifier.padding(horizontal = 24.dp).size(26.dp))

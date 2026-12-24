@@ -14,9 +14,16 @@ object DisplayModes {
      * the screen has it). Else the system decides.
      */
     fun pick(modes: List<DisplayModeInfo>, current: DisplayModeInfo, capHz: Float, highest: Boolean): Int {
-        val same = modes.filter { it.width == current.width && it.height == current.height }
-        if (capHz > 0f) return same.filter { it.hz <= capHz + 0.5f }.maxByOrNull { it.hz }?.id ?: 0
-        if (highest) return same.maxByOrNull { it.hz }?.id ?: 0
-        return 0
+        if (capHz <= 0f && !highest) return 0
+        val limit = if (capHz > 0f) capHz + 0.5f else Float.POSITIVE_INFINITY
+        var bestId = 0
+        var bestHz = Float.NEGATIVE_INFINITY
+        for (mode in modes) {
+            if (mode.width == current.width && mode.height == current.height && mode.hz <= limit && mode.hz > bestHz) {
+                bestHz = mode.hz
+                bestId = mode.id
+            }
+        }
+        return bestId
     }
 }

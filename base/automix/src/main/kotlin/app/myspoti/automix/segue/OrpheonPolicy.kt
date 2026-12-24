@@ -260,8 +260,12 @@ internal object OrpheonPolicy {
 
         private fun stable(s: SongMap, from: Double, to: Double) = s.beatStable(from, to, t.beatMaxIntervalDev, t.beatMaxResidualSec)
 
-        /** The incoming song's first bar in its music, -1 without one. */
+        private val leadVocalsA = a.vocals.filter { it.strength >= VOICE_LEAD }
+        private val leadVocalsB = b.vocals.filter { it.strength >= VOICE_LEAD }
+        private val cachedKeyCost = keyCost()
+        private val firstA = a.downbeatsSec.indexOfFirst { it >= a.musicStartSec(t.silenceBelowMainDb) - 0.1 }.coerceAtLeast(0)
         private val firstB = b.downbeatsSec.indexOfFirst { it >= musicStartB - 0.1 }
+        private val quietOpeningFirst by lazy { if (firstB >= 0) quietOpening(firstB) else false }
 
         /** The bar of the incoming song's drop: the first one near its main level, the next one too; -1 when it stays quiet as far as an entry may be. */
         private val dropB: Int = run {
@@ -298,6 +302,7 @@ internal object OrpheonPolicy {
             val out = ArrayList<Candidate>()
             var noRate = 0; var noLength = 0; var noBeat = 0; var noScore = 0
             val exitsCache = HashMap<Int, List<Int>>()
+            val entriesCache = HashMap<Int, IntRange>()
             val stableA = HashMap<Long, Boolean>()
             val stableB = HashMap<Long, Boolean>()
             for (style in OrpheonStyles.of(OrpheonFamily.LOCKED, genre)) {
@@ -307,7 +312,8 @@ internal object OrpheonPolicy {
                     val barsA = if (ratio == 2.0) bars * 2 else bars
                     val barsB = if (ratio == 0.5) bars * 2 else bars
                     val outs = exitsCache.getOrPut(barsA) { exits(barsA) }
-                    for (i in outs) for (j in entries(first, barsB)) {
+                    val ins = entriesCache.getOrPut(barsB) { entries(first, barsB) }
+                    for (i in outs) for (j in ins) {
                         val spanA = a.downbeatsSec[i + barsA] - a.downbeatsSec[i]
                         val spanB = b.downbeatsSec[j + barsB] - b.downbeatsSec[j]
                         if (spanA <= 0 || spanB <= 0) continue
@@ -349,7 +355,7 @@ internal object OrpheonPolicy {
             val blend = style.sound == StyleSound.FILTERED || style.sound == StyleSound.REVERB_OUT
             val d = b.downbeatsSec
             val opening = if (first + phraseBars < d.size) b.level(d[first], d[first + phraseBars]) else b.loudness.start
-            val quiet = quietOpening(first) || opening < b.loudness.main - t.openingQuietDb
+            val quiet = (if (first == firstB) quietOpeningFirst else quietOpening(first)) || opening < b.loudness.main - t.openingQuietDb
             val loud = opening >= b.loudness.main - t.energyLoudDb && a.level(loudEndA - 2 * barA, loudEndA) >= a.loudness.main - t.energyLoudDb
             return when {
                 quiet -> if (blend) t.energyFavour else 1 / t.energyFavour
@@ -395,9 +401,8 @@ internal object OrpheonPolicy {
         private fun exits(barsA: Int): List<Int> {
             val d = a.downbeatsSec
             val from = d.indices.firstOrNull { d[it] >= exitFloor - 1e-6 } ?: return emptyList()
-            val first = d.indexOfFirst { it >= a.musicStartSec(t.silenceBelowMainDb) - 0.1 }.coerceAtLeast(0)
             val hop = if (t.exitOnPhrase) max(1, phraseOf(barA) / 2) else 1
-            return (from until d.size - barsA).filter { Math.floorMod(it - first, hop) == 0 }
+            return (from until d.size - barsA).filter { Math.floorMod(it - firstA, hop) == 0 }
         }
 
         /** The bars of the incoming song a window of [barsB] may start on: from its first, as late as an entry may be. */
@@ -413,18 +418,16 @@ internal object OrpheonPolicy {
             val inSec = b.downbeatsSec[j]; val inEnd = b.downbeatsSec[j + barsB]
             val tempo = t.costTempo * tempoShare
             val voice = voiceCost(outSec, outEnd, inSec, inEnd, spanA, spanB)
-            val key = keyCost()
+            val key = cachedKeyCost
             // The window ends on the last bar line of the song's body: each bar sooner leaves music unplayed, each bar later mixes its tail.
             val bar = spanA / barsA
             val off = (outEnd - loudEndA) / bar
             var exit = if (off > t.exitSlackBars) t.costExitLate * (off - t.exitSlackBars) else t.costExitEarly * min(-off + t.exitSlackBars, t.exitEarlyBars).coerceAtLeast(0.0) / t.exitEarlyBars
             if (outEnd - musicEndA > bar) exit += t.costPastMusic * ((outEnd - musicEndA) / (4 * bar)).coerceIn(0.0, 1.0)
             if (a.level(outSec, outEnd) < a.loudness.main - t.quietWindowDb) exit += t.costQuietWindow
-            // The outgoing song is not cut a few seconds before the end of a line: its lead voice is over, or not begun, where it
-            // leaves. A voice that sings on long after is the song itself, left in its middle as any mix leaves it.
             val leaveA = outSec + spanA * style.handover(barsB) / barsB
-            val cut = a.vocals.filter { it.strength >= VOICE_LEAD && it.fromSec < leaveA - VOICE_CUT_SEC && it.toSec - leaveA in VOICE_LAST_SEC..VOICE_LINE_SEC }
-                .maxOfOrNull { it.strength }?.let { t.costCutVoice * it * ((a.confidence.vocals - VOICE_GUESSED) / (1 - VOICE_GUESSED)).coerceIn(0.0, 1.0) } ?: 0.0
+            val cutStrength = leadVocalsA.maxStrength { it.fromSec < leaveA - VOICE_CUT_SEC && it.toSec - leaveA in VOICE_LAST_SEC..VOICE_LINE_SEC }
+            val cut = if (cutStrength > 0.0) t.costCutVoice * cutStrength * ((a.confidence.vocals - VOICE_GUESSED) / (1 - VOICE_GUESSED)).coerceIn(0.0, 1.0) else 0.0
             // Where the outgoing song is gone, the incoming one must carry the music: left alone while still quiet, the energy sags.
             val d = b.downbeatsSec
             val hand = j + style.handover(barsB)
@@ -457,7 +460,7 @@ internal object OrpheonPolicy {
                 }
                 val phrase = arrival.toDouble() / phraseBars
                 if (style.arrive == Arrival.START) {
-                    val quiet = quietOpening(first)
+                    val quiet = if (first == firstB) quietOpeningFirst else quietOpening(first)
                     place += if (arrival == 0) (if (quiet) t.costQuietOpening else 0.0) else t.costLaterPhrase * (phrase - 1).coerceAtLeast(0.0) + if (quiet) 0.0 else t.costSkipOpening
                 } else {
                     if (j == first) place += t.costNoRunUp
@@ -476,14 +479,14 @@ internal object OrpheonPolicy {
 
         /** A lead vocal of the incoming song beginning in the window while the outgoing one still has its own going: the window's places line up by share. */
         private fun voiceCost(outSec: Double, outEnd: Double, inSec: Double, inEnd: Double, spanA: Double, spanB: Double): Double {
-            if (a.vocals.isEmpty() || b.vocals.isEmpty()) return 0.0
+            if (leadVocalsA.isEmpty() || leadVocalsB.isEmpty()) return 0.0
             val trust = min(a.confidence.vocals, b.confidence.vocals)
             var worst = 0.0
-            for (v in b.vocals) {
-                if (v.strength < VOICE_LEAD || v.toSec <= inSec || v.fromSec >= inEnd) continue
+            for (v in leadVocalsB) {
+                if (v.toSec <= inSec || v.fromSec >= inEnd) continue
                 val already = v.fromSec < inSec
                 val atA = outSec + (max(v.fromSec, inSec) - inSec) / spanB * spanA
-                val other = a.vocals.filter { it.strength >= VOICE_LEAD && it.fromSec < outEnd && it.toSec > atA }.maxOfOrNull { it.strength } ?: continue
+                val other = leadVocalsA.maxStrength { it.fromSec < outEnd && it.toSec > atA }.takeIf { it > 0.0 } ?: continue
                 worst = max(worst, min(v.strength, other) * if (already) VOICE_ALREADY else 1.0)
             }
             return t.costVoice * worst * trust * if (MixIdea.VOCAL_CLEAR in ideas) t.vocalClearFactor else 1.0

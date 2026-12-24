@@ -109,7 +109,7 @@ class PageBridge(private val host: PageHost, private val script: String, scope: 
     }
 
     /** Calls [method] of the page script with [args]; its answer, or a [PageException] (not ready, refused, timed out). */
-    suspend fun call(method: String, args: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = 15_000): JsonElement {
+    suspend fun call(method: String, args: JsonObject = EMPTY_ARGS, timeoutMs: Long = 15_000): JsonElement {
         if (!_ready.value) throw PageException("not ready")
         val page = generation
         val id = ids.incrementAndGet()
@@ -118,7 +118,7 @@ class PageBridge(private val host: PageHost, private val script: String, scope: 
         try {
             if (page != generation) throw PageException("page reloaded")
             logger?.invoke("call #$id $method")
-            val name = json.encodeToString(JsonElement.serializer(), JsonPrimitive(method))
+            val name = JsonPrimitive(method).toString()
             host.evaluate("(window.MyspotiPage && window.__mspPageGen === $page) ? (window.MyspotiPage.call($id, $name, $args), true) : false")
             return withTimeoutOrNull(timeoutMs) { waiter.await() } ?: throw PageException("$method: no answer in ${timeoutMs / 1000} s")
         } finally {
@@ -127,6 +127,7 @@ class PageBridge(private val host: PageHost, private val script: String, scope: 
     }
 
     companion object {
+        private val EMPTY_ARGS = JsonObject(emptyMap())
         private val json = Json { ignoreUnknownKeys = true }
     }
 }

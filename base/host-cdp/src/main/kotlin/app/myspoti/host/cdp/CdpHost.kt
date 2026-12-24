@@ -4,11 +4,15 @@ import app.myspoti.spotify.bridge.AdBlock
 import app.myspoti.spotify.bridge.BridgeHost
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -18,7 +22,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -48,15 +51,22 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
 
     /** Sets each cookie ([name] to [value]) on [domain] for a year, secure, on the whole site. */
     suspend fun setCookies(cookies: List<Pair<String, String>>, domain: String) {
+        if (cookies.isEmpty()) return
         val expires = System.currentTimeMillis() / 1000.0 + 365 * 24 * 3600
-        for ((name, value) in cookies) send("Network.setCookie", buildJsonObject {
-            put("name", name); put("value", value); put("domain", domain); put("path", "/")
-            put("secure", true); put("expires", expires)
-        })
+        coroutineScope {
+            cookies.map { (name, value) ->
+                async {
+                    send("Network.setCookie", buildJsonObject {
+                        put("name", name); put("value", value); put("domain", domain); put("path", "/")
+                        put("secure", true); put("expires", expires)
+                    })
+                }
+            }.awaitAll()
+        }
     }
 
     suspend fun reload() {
-        send("Page.reload", buildJsonObject {})
+        send("Page.reload", EMPTY_OBJECT)
     }
 
     fun close() = socket.close(1000, null)
@@ -86,7 +96,7 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             msg["id"]?.let { id ->
                 val waiter = pending.remove(id.jsonPrimitive.int) ?: return
                 msg["error"]?.let { waiter.completeExceptionally(IllegalStateException(it.toString())) }
-                    ?: waiter.complete(msg["result"]?.jsonObject ?: JsonObject(emptyMap()))
+                    ?: waiter.complete(msg["result"]?.jsonObject ?: EMPTY_OBJECT)
                 return
             }
             val params = msg["params"]?.jsonObject ?: return
@@ -97,14 +107,15 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
                     val requestId = params["requestId"]!!.jsonPrimitive.content
                     val request = params["request"]!!.jsonObject
                     val url = request["url"]!!.jsonPrimitive.content
+                    val quotedId = json.encodeToString(String.serializer(), requestId)
                     // The device registration goes through as the Web Player sends it (see
                     // DeviceRegistration.withDeviceName): the desktop host keeps the browser's own name.
                     val reply = if (AdBlock.isBlocked(url)) {
-                        buildJsonObject { put("id", ids.incrementAndGet()); put("method", "Fetch.failRequest"); putJsonObject("params") { put("requestId", requestId); put("errorReason", "BlockedByClient") } }
+                        """{"id":${ids.incrementAndGet()},"method":"Fetch.failRequest","params":{"requestId":$quotedId,"errorReason":"BlockedByClient"}}"""
                     } else {
-                        buildJsonObject { put("id", ids.incrementAndGet()); put("method", "Fetch.continueRequest"); putJsonObject("params") { put("requestId", requestId) } }
+                        """{"id":${ids.incrementAndGet()},"method":"Fetch.continueRequest","params":{"requestId":$quotedId}}"""
                     }
-                    webSocket.send(reply.toString())
+                    webSocket.send(reply)
                 }
                 "Page.loadEventFired" -> loads.tryEmit(Unit)
             }
@@ -113,12 +124,14 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             opened.completeExceptionally(t)
             pending.values.forEach { it.completeExceptionally(t) }
+            pending.clear()
         }
     }
 
     companion object {
         const val BINDING = "__mspHostPost"
         private val json = Json { ignoreUnknownKeys = true }
+        private val EMPTY_OBJECT = JsonObject(emptyMap())
 
         /** Attaches to the Web Player tab of the Chrome listening on [cdpUrl]. */
         suspend fun connect(cdpUrl: String = "http://localhost:9222", http: OkHttpClient = defaultHttp): CdpHost {
@@ -137,15 +150,21 @@ class CdpHost private constructor(private val socket: WebSocket, private val lis
             val socket = http.newWebSocket(Request.Builder().url(wsUrl).build(), listener)
             listener.opened.await()
             val host = CdpHost(socket, listener)
-            host.send("Runtime.enable", buildJsonObject {})
-            host.send("Page.enable", buildJsonObject {})
-            host.send("Runtime.addBinding", buildJsonObject { put("name", BINDING) })
-            host.send("Fetch.enable", buildJsonObject {
-                put("patterns", buildJsonArray {
-                    AdBlock.hosts.forEach { h -> add(buildJsonObject { put("urlPattern", "*://$h/*") }) }
-                    add(buildJsonObject { put("urlPattern", "*/track-playback/v1/devices") })
-                })
-            })
+            coroutineScope {
+                listOf(
+                    async { host.send("Runtime.enable", EMPTY_OBJECT) },
+                    async { host.send("Page.enable", EMPTY_OBJECT) },
+                    async { host.send("Runtime.addBinding", buildJsonObject { put("name", BINDING) }) },
+                    async {
+                        host.send("Fetch.enable", buildJsonObject {
+                            put("patterns", buildJsonArray {
+                                AdBlock.hosts.forEach { h -> add(buildJsonObject { put("urlPattern", "*://$h/*") }) }
+                                add(buildJsonObject { put("urlPattern", "*/track-playback/v1/devices") })
+                            })
+                        })
+                    },
+                ).awaitAll()
+            }
             return host
         }
 

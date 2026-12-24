@@ -32,9 +32,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -78,16 +81,35 @@ fun ImmersiveShimmerBox(modifier: Modifier = Modifier, shape: Shape = BlockShape
         modifier
             .clip(shape)
             .drawWithCache {
-                // The band travels from fully off one edge to fully off the other, which leaves a
-                // beat of flat grey between passes rather than a highlight parked on the block.
                 val band = size.width * 0.5f
-                val startX = -band + (sweep?.value ?: 0f) * (size.width + band * 2)
                 val brush = Brush.horizontalGradient(
                     colors = listOf(base, highlight, base),
-                    startX = startX,
-                    endX = startX + band,
+                    startX = 0f,
+                    endX = band,
                 )
-                onDrawBehind { drawRect(brush) }
+                onDrawBehind {
+                    val s = sweep
+                    if (s == null) {
+                        drawRect(base)
+                        return@onDrawBehind
+                    }
+                    // The band travels from fully off one edge to fully off the other, which leaves a
+                    // beat of flat grey between passes rather than a highlight parked on the block.
+                    val startX = -band + s.value * (size.width + band * 2f)
+                    val endX = startX + band
+                    if (startX > 0f) {
+                        drawRect(base, topLeft = Offset.Zero, size = Size(minOf(startX, size.width), size.height))
+                    }
+                    if (endX > 0f && startX < size.width) {
+                        translate(left = startX) {
+                            drawRect(brush, topLeft = Offset.Zero, size = Size(band, size.height))
+                        }
+                    }
+                    if (endX < size.width) {
+                        val rightStart = maxOf(endX, 0f)
+                        drawRect(base, topLeft = Offset(rightStart, 0f), size = Size(size.width - rightStart, size.height))
+                    }
+                }
             },
     )
 }

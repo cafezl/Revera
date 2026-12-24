@@ -183,7 +183,7 @@ fun RecentlyPlayedScreen(navController: NavController) {
                     item(key = "day:${section.dayMs}") { DayHeader(section.dayMs) }
                     section.groups.forEach { group ->
                         val key = group.context.uri
-                        item(key = "row:$key") {
+                        item(key = "row:$key", contentType = "group_row") {
                             GroupRow(
                                 modifier = Modifier.animateItem(),
                                 group = group,
@@ -198,6 +198,7 @@ fun RecentlyPlayedScreen(navController: NavController) {
                             itemsIndexed(
                                 group.plays,
                                 key = { index, play -> "play:$key:$index:${play.uri}" },
+                                contentType = { _, _ -> "play_row" },
                             ) { _, play ->
                                 // Unfolded plays fade in and push the rows below down, as in the official app.
                                 PlayRow(play, Modifier.animateItem()) {

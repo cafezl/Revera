@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -42,9 +43,18 @@ fun LanDeviceRows() {
     }
     // Spotify's consent page, when a Sonos needs it (asked by the login, over the picker).
     DesktopConsentHost()
-    val listed = MyspotiRuntime.spotify.devices.devices.collectAsState().value.filter { !it.local }
-    val ids = listed.map { it.id }.toSet()
-    val names = listed.map { it.name }.toSet()
+    val spotifyDevices = MyspotiRuntime.spotify.devices.devices.collectAsState().value
+    val (ids, names) = remember(spotifyDevices) {
+        val idSet = HashSet<String>(spotifyDevices.size)
+        val nameSet = HashSet<String>(spotifyDevices.size)
+        for (d in spotifyDevices) {
+            if (!d.local) {
+                idSet.add(d.id)
+                nameSet.add(d.name)
+            }
+        }
+        idSet to nameSet
+    }
     val unlisted = LanDiscovery.devices.filter { !Zeroconf.inConnectList(it.info, ids, names) }
     val busy = LanLogin.busy.value
     unlisted.filter { it.info.loginable }.forEach { d ->

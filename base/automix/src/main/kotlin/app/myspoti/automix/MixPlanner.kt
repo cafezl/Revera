@@ -590,20 +590,24 @@ object MixPlanner {
     internal fun vocalOverlap(a: TrackAnalysis, a0: Double, a1: Double, b: TrackAnalysis, b0: Double, b1: Double): Double {
         if (a1 <= a0 || b1 <= b0 || a.bars == 0 || b.bars == 0) return 0.0
         val speed = (b1 - b0) / (a1 - a0)
+        val invSpan = 1.0 / (a1 - a0)
         var t = a0
+        var ia = a.barAt(t + 1e-6)
+        var ib = b.barAt(b0 + 1e-6)
         var overlap = 0.0; var weight = 0.0
         while (t < a1 - 1e-6) {
-            val ia = a.barAt(t + 1e-6); val ib = b.barAt(b0 + (t - a0) * speed + 1e-6)
             if (ia < 0 || ib < 0) return 0.0
             val to = minOf(a1, a.barEnd(ia), a0 + (b.barEnd(ib) - b0) / speed)
             if (to <= t + 1e-7) break
-            val x = ((t + to) * 0.5 - a0) / (a1 - a0)
+            val x = ((t + to) * 0.5 - a0) * invSpan
             val audible = 4 * x * (1 - x)
             val w = (to - t) * audible
-            val va = a.barVocalRisk.getOrElse(ia) { 0f }.toDouble().coerceIn(0.0, 1.0)
-            val vb = b.barVocalRisk.getOrElse(ib) { 0f }.toDouble().coerceIn(0.0, 1.0)
+            val va = a.riskAt(ia).toDouble().coerceIn(0.0, 1.0)
+            val vb = b.riskAt(ib).toDouble().coerceIn(0.0, 1.0)
             overlap += va * vb * w; weight += w
             t = to
+            ia = a.barFrom(ia, t + 1e-6)
+            ib = b.barFrom(ib, b0 + (t - a0) * speed + 1e-6)
         }
         return if (weight > 0) overlap / weight else 0.0
     }
@@ -620,15 +624,18 @@ object MixPlanner {
         val speed = (b1 - b0) / (a1 - a0)
         val lo = a0 + (a1 - a0) * 0.15; val hi = a0 + (a1 - a0) * 0.85
         var t = lo; var run = 0.0; var top = 0.0; var total = 0.0
+        var ia = a.barAt(t + 1e-6)
+        var ib = b.barAt(b0 + (t - a0) * speed + 1e-6)
         while (t < hi - 1e-6) {
-            val ia = a.barAt(t + 1e-6); val ib = b.barAt(b0 + (t - a0) * speed + 1e-6)
             if (ia < 0 || ib < 0) break
             val to = minOf(hi, a.barEnd(ia), a0 + (b.barEnd(ib) - b0) / speed)
             if (to <= t + 1e-7) break
-            if (a.barVocalRisk.getOrElse(ia) { 0f } >= VOICE && b.barVocalRisk.getOrElse(ib) { 0f } >= VOICE) {
+            if (a.riskAt(ia) >= VOICE && b.riskAt(ib) >= VOICE) {
                 run += to - t; total += to - t; top = max(top, run)
             } else run = 0.0
             t = to
+            ia = a.barFrom(ia, t + 1e-6)
+            ib = b.barFrom(ib, b0 + (t - a0) * speed + 1e-6)
         }
         return CoVocal(top, total)
     }

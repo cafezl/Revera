@@ -12,8 +12,13 @@ internal object RustAudioTransport {
 
     private external fun fetchNative(url: String, headers: String, start: Long, end: Long): ByteArray
 
-    suspend fun fetch(url: String, headers: Map<String, String>, range: LongRange): ByteArray =
+    suspend fun fetch(url: String, headers: Map<String, String>, range: LongRange): ByteArray {
+        val headersJson = if (headers.isEmpty()) "{}" else JSONObject(headers).toString()
+        return fetch(url, headersJson, range)
+    }
+
+    suspend fun fetch(url: String, headersJson: String, range: LongRange): ByteArray =
         withContext(Dispatchers.IO) {
-            fetchNative(url, JSONObject(headers).toString(), range.first, range.last)
+            fetchNative(url, headersJson, range.first, range.last)
         }
 }

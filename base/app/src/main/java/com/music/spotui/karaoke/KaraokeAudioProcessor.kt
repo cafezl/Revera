@@ -52,17 +52,19 @@ class KaraokeAudioProcessor : BaseAudioProcessor() {
         }
 
         val midGain = 1f - amount
-        while (inputBuffer.remaining() >= 4) {
-            val l = inputBuffer.short / 32768f
-            val r = inputBuffer.short / 32768f
+        val alpha = lpAlpha
+        var state = lpState
+        val frames = remaining ushr 2
+        for (i in 0 until frames) {
+            val lRaw = inputBuffer.short.toInt()
+            val rRaw = inputBuffer.short.toInt()
 
-            val mid = (l + r) * 0.5f
-            val side = (l - r) * 0.5f
+            val mid = (lRaw + rRaw) * INV_65536
+            val side = (lRaw - rRaw) * INV_65536
 
             // Preserve low-end punch (<180 Hz) in the center channel.
-            lpState += lpAlpha * (mid - lpState)
-            val midHigh = mid - lpState
-            val processedMid = lpState + midHigh * midGain
+            state += alpha * (mid - state)
+            val processedMid = state + (mid - state) * midGain
 
             val outL = (processedMid + side).coerceIn(-1f, 1f)
             val outR = (processedMid - side).coerceIn(-1f, 1f)
@@ -70,6 +72,7 @@ class KaraokeAudioProcessor : BaseAudioProcessor() {
             out.putShort((outL * 32767f).toInt().toShort())
             out.putShort((outR * 32767f).toInt().toShort())
         }
+        lpState = state
         out.flip()
     }
 
@@ -79,5 +82,9 @@ class KaraokeAudioProcessor : BaseAudioProcessor() {
 
     override fun onReset() {
         lpState = 0f
+    }
+
+    private companion object {
+        const val INV_65536 = 1f / 65536f
     }
 }

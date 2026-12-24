@@ -18,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.util.Arrays
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -42,6 +43,13 @@ internal class CdnItem(val media: PlayableMedia, private val http: Http, private
     /** File size from the seektable, or [C.LENGTH_UNSET] without one. */
     val length: Long = if (media.segments.isEmpty()) C.LENGTH_UNSET.toLong() else bounds.last()
 
+    private val hosts: Array<String> = Array(media.cdnUrls.size) {
+        media.cdnUrls[it].substringAfter("://").substringBefore('/')
+    }
+    private val cdnHeadersJson: String by lazy {
+        if (media.cdnHeaders.isEmpty()) "{}" else org.json.JSONObject(media.cdnHeaders).toString()
+    }
+
     // Keep the single bounded response, not separate copies. Init and in-fragment seeks can reuse it.
     private val prefixEnd = if (length == C.LENGTH_UNSET.toLong()) 0L else bounds[minOf(2, bounds.lastIndex)]
         .takeIf { it in 1L..MAX_PREFETCH_BYTES } ?: 0L
@@ -59,7 +67,8 @@ internal class CdnItem(val media: PlayableMedia, private val http: Http, private
     /** The chunk holding [position]: the init chunk or one segment, as an inclusive range. */
     fun chunkAt(position: Long): LongRange {
         if (length == C.LENGTH_UNSET.toLong()) return position..Long.MAX_VALUE
-        val i = bounds.indexOfLast { it <= position }.coerceIn(0, bounds.size - 2)
+        val idx = Arrays.binarySearch(bounds, position)
+        val i = (if (idx >= 0) idx else -idx - 2).coerceIn(0, bounds.size - 2)
         return bounds[i] until bounds[i + 1]
     }
 
@@ -74,23 +83,38 @@ internal class CdnItem(val media: PlayableMedia, private val http: Http, private
     fun prefixAt(position: Long): ByteArray? = readyPrefix?.takeIf { position in 0L until it.size.toLong() }
     fun mayPrefetch(position: Long) = position in 0L until prefixEnd
     fun peekInit(): ByteArray? = readyPrefix?.let { it.copyOf(minOf(media.firstSegmentOffset, it.size.toLong()).toInt()) }
+    fun widevinePsshFromPrefix(): ByteArray? = readyPrefix?.let {
+        widevinePssh(it, minOf(media.firstSegmentOffset, it.size.toLong()).toInt())
+    }
 
     /** One range from the CDN, trying the storage-resolve URLs in order from the last good one. */
     suspend fun fetch(range: LongRange, prefetch: Boolean = false): ByteArray {
         val urls = media.cdnUrls
+        val n = urls.size
         val now = System.currentTimeMillis()
-        val ordered = (0 until urls.size)
-            .map { (urlIndex + it) % urls.size }
-            .sortedBy { idx ->
-                val h = urls[idx].substringAfter("://").substringBefore('/')
-                val until = hostPenalties[h] ?: 0L
-                if (until > now) 1 else 0
+        val ordered = IntArray(n)
+        val startIdx = urlIndex
+        if (n <= 1 || hostPenalties.isEmpty()) {
+            for (k in 0 until n) ordered[k] = (startIdx + k) % n
+        } else {
+            var good = 0
+            for (k in 0 until n) {
+                val idx = (startIdx + k) % n
+                if ((hostPenalties[hosts[idx]] ?: 0L) <= now) ordered[good++] = idx
             }
+            if (good < n) {
+                var bad = good
+                for (k in 0 until n) {
+                    val idx = (startIdx + k) % n
+                    if ((hostPenalties[hosts[idx]] ?: 0L) > now) ordered[bad++] = idx
+                }
+            }
+        }
+        val rangeHeader = if (range.last == Long.MAX_VALUE) "bytes=${range.first}-" else "bytes=${range.first}-${range.last}"
         var last: Exception? = null
         for (i in ordered) {
             val url = urls[i]
-            val host = url.substringAfter("://").substringBefore('/')
-            val rangeHeader = if (range.last == Long.MAX_VALUE) "bytes=${range.first}-" else "bytes=${range.first}-${range.last}"
+            val host = hosts[i]
             val t0 = System.currentTimeMillis()
             val useRust = RustAudioTransport.available && range.last != Long.MAX_VALUE && now >= rustCooldownUntil
             var usedRust = false
@@ -99,7 +123,7 @@ internal class CdnItem(val media: PlayableMedia, private val http: Http, private
                     try {
                         usedRust = true
                         kotlinx.coroutines.withTimeout(RUST_TIMEOUT_MS) {
-                            RustAudioTransport.fetch(url, media.cdnHeaders, range)
+                            RustAudioTransport.fetch(url, cdnHeadersJson, range)
                         }
                     } catch (e: Exception) {
                         if (e is InterruptedException) throw e
@@ -115,7 +139,7 @@ internal class CdnItem(val media: PlayableMedia, private val http: Http, private
                 val ms = System.currentTimeMillis() - t0
                 val via = if (usedRust) "rust cdn" else "cdn"
                 log("$via $rangeHeader -> ${body.size} B in $ms ms ($host${if (prefetch) ", preload" else ""})")
-                if (ms > SLOW_HOST_MS && urls.size > 1) {
+                if (ms > SLOW_HOST_MS && n > 1) {
                     hostPenalties[host] = System.currentTimeMillis() + PENALTY_MS
                 } else {
                     hostPenalties.remove(host)
@@ -141,8 +165,16 @@ internal class CdnItem(val media: PlayableMedia, private val http: Http, private
 
     private suspend fun fetchViaHttp(url: String, rangeHeader: String): ByteArray =
         kotlinx.coroutines.withTimeout(HTTP_TIMEOUT_MS) {
-            val res = http.request(HttpRequest("GET", url, media.cdnHeaders + ("range" to rangeHeader)))
-            if (res.status !in listOf(200, 206)) throw IOException("CDN HTTP ${res.status}")
+            val headers = if (media.cdnHeaders.isEmpty()) {
+                java.util.Collections.singletonMap("range", rangeHeader)
+            } else {
+                LinkedHashMap<String, String>(media.cdnHeaders.size + 1).apply {
+                    putAll(media.cdnHeaders)
+                    put("range", rangeHeader)
+                }
+            }
+            val res = http.request(HttpRequest("GET", url, headers))
+            if (res.status != 200 && res.status != 206) throw IOException("CDN HTTP ${res.status}")
             res.body
         }
 
@@ -175,7 +207,7 @@ internal class CdnItem(val media: PlayableMedia, private val http: Http, private
 internal class SegmentDataSource(private val items: (Uri) -> CdnItem?) : BaseDataSource(true) {
     private var item: CdnItem? = null
     private var spec: DataSpec? = null
-    private var buffer = ByteArray(0)
+    private var buffer = EMPTY_BYTES
     private var bufferAt = 0
     private var position = 0L
     private var remaining = 0L
@@ -240,7 +272,7 @@ internal class SegmentDataSource(private val items: (Uri) -> CdnItem?) : BaseDat
         if (spec != null) {
             spec = null
             item = null
-            buffer = ByteArray(0)
+            buffer = EMPTY_BYTES
             transferEnded()
         }
     }
@@ -251,28 +283,41 @@ internal class SegmentDataSource(private val items: (Uri) -> CdnItem?) : BaseDat
 
     private companion object {
         const val PREFETCH_HANDOFF_MS = 150L
+        val EMPTY_BYTES = ByteArray(0)
     }
 }
 
+private const val MP4_BOX_MOOV = 0x6d6f6f76
+private const val MP4_BOX_PSSH = 0x70737368
+private val WIDEVINE_SYSTEM_ID = byteArrayOf(
+    0xed.toByte(), 0xef.toByte(), 0x8b.toByte(), 0xa9.toByte(),
+    0x79, 0xd6.toByte(), 0x4a, 0xce.toByte(),
+    0xa3.toByte(), 0xc8.toByte(), 0x27, 0xdc.toByte(),
+    0xd5.toByte(), 0x1d, 0x21, 0xed.toByte(),
+)
+
 /** The Widevine `pssh` box of an MP4 init chunk (moov's child), or null. */
-internal fun widevinePssh(init: ByteArray): ByteArray? {
-    fun u32(at: Int) = ((init[at].toLong() and 0xff) shl 24) or ((init[at + 1].toLong() and 0xff) shl 16) or
-        ((init[at + 2].toLong() and 0xff) shl 8) or (init[at + 3].toLong() and 0xff)
-    fun type(at: Int) = String(init, at + 4, 4, Charsets.ISO_8859_1)
-    val systemId = byteArrayOf(0xed.toByte(), 0xef.toByte(), 0x8b.toByte(), 0xa9.toByte(), 0x79, 0xd6.toByte(), 0x4a, 0xce.toByte(),
-        0xa3.toByte(), 0xc8.toByte(), 0x27, 0xdc.toByte(), 0xd5.toByte(), 0x1d, 0x21, 0xed.toByte())
+internal fun widevinePssh(init: ByteArray, limit: Int = init.size): ByteArray? {
+    fun u32(at: Int): Int = ((init[at].toInt() and 0xff) shl 24) or ((init[at + 1].toInt() and 0xff) shl 16) or
+        ((init[at + 2].toInt() and 0xff) shl 8) or (init[at + 3].toInt() and 0xff)
+    fun matchesWidevineId(at: Int): Boolean {
+        for (i in 0 until 16) {
+            if (init[at + i] != WIDEVINE_SYSTEM_ID[i]) return false
+        }
+        return true
+    }
     fun scan(from: Int, to: Int): ByteArray? {
         var at = from
         while (at + 8 <= to) {
-            val size = u32(at).toInt()
-            if (size < 8 || at + size > to) return null
-            when (type(at)) {
-                "moov" -> scan(at + 8, at + size)?.let { return it }
-                "pssh" -> if (size >= 28 && init.copyOfRange(at + 12, at + 28).contentEquals(systemId)) return init.copyOfRange(at, at + size)
+            val size = u32(at)
+            if (size < 8 || size > to - at) return null
+            when (u32(at + 4)) {
+                MP4_BOX_MOOV -> scan(at + 8, at + size)?.let { return it }
+                MP4_BOX_PSSH -> if (size >= 28 && matchesWidevineId(at + 12)) return init.copyOfRange(at, at + size)
             }
             at += size
         }
         return null
     }
-    return scan(0, init.size)
+    return scan(0, minOf(limit, init.size))
 }

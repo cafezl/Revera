@@ -152,6 +152,8 @@ data class AudioStream(
     companion object {
         private const val MAX_MANIFEST = 1024 * 1024
         private const val MAX_SOURCE = 80
+        private val WHITESPACE = Regex("\\s+")
+        private val CODEC = Regex("[a-z0-9.+-]{1,16}")
 
         /**
          * `{ url | manifest, headers?, mimeType?, durationMs?, expiresInMs?, bitDepth?, sampleRate?, codec?, source?, recordingId? }`;
@@ -162,7 +164,7 @@ data class AudioStream(
             fun long(k: String) = (o[k] as? JsonPrimitive)?.let { p -> p.longOrNull ?: p.contentOrNull?.toDoubleOrNull()?.toLong() }
             val mime = (o["mimeType"] as? JsonPrimitive)?.contentOrNull
             val duration = (o["durationMs"] as? JsonPrimitive)?.longOrNull
-            val source = (o["source"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.replace(Regex("\\s+"), " ")?.trim()
+            val source = (o["source"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.replace(WHITESPACE, " ")?.trim()
                 ?.take(MAX_SOURCE)?.ifBlank { null }
             val recordingId = (o["recordingId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
                 ?.takeIf { it.length in 1..128 && it.none { c -> c.isWhitespace() || c.isISOControl() } }
@@ -171,7 +173,7 @@ data class AudioStream(
                 expiresInMs = long("expiresInMs")?.coerceAtLeast(0),
                 bitDepth = long("bitDepth")?.toInt()?.takeIf { it in 8..32 },
                 sampleRate = long("sampleRate")?.toInt()?.takeIf { it in 8_000..768_000 },
-                codec = (o["codec"] as? JsonPrimitive)?.contentOrNull?.lowercase()?.takeIf { it.matches(Regex("[a-z0-9.+-]{1,16}")) },
+                codec = (o["codec"] as? JsonPrimitive)?.contentOrNull?.lowercase()?.takeIf { CODEC.matches(it) },
             )
             val manifest = (o["manifest"] as? JsonPrimitive)?.contentOrNull
             if (manifest != null) {
@@ -218,15 +220,8 @@ internal fun checkUrl(hook: String, url: String) {
     if (ExtensionRuntime.isPrivate(host)) throw ExtensionException("$hook: $host is a local address")
 }
 
-/**
- * Parses an MPEG-DASH MPD XML document (with XXE/DOCTYPE disabled) and extracts all URLs that
- * must be validated: `<BaseURL>` elements plus `initialization`, `media`, and `sourceURL` attributes.
- */
-internal fun extractMpdUrls(mpd: String): List<String> {
-    if (mpd.contains("<!DOCTYPE", ignoreCase = true) || mpd.contains("<!ENTITY", ignoreCase = true)) {
-        throw ExtensionException("manifest: DOCTYPE and ENTITY declarations are not allowed")
-    }
-    val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
+private val MPD_FACTORY: javax.xml.parsers.DocumentBuilderFactory by lazy {
+    javax.xml.parsers.DocumentBuilderFactory.newInstance().apply {
         isNamespaceAware = false
         isXIncludeAware = false
         isExpandEntityReferences = false
@@ -235,8 +230,18 @@ internal fun extractMpdUrls(mpd: String): List<String> {
         runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
     }
+}
+
+/**
+ * Parses an MPEG-DASH MPD XML document (with XXE/DOCTYPE disabled) and extracts all URLs that
+ * must be validated: `<BaseURL>` elements plus `initialization`, `media`, and `sourceURL` attributes.
+ */
+internal fun extractMpdUrls(mpd: String): List<String> {
+    if (mpd.contains("<!DOCTYPE", ignoreCase = true) || mpd.contains("<!ENTITY", ignoreCase = true)) {
+        throw ExtensionException("manifest: DOCTYPE and ENTITY declarations are not allowed")
+    }
     val doc = runCatching {
-        factory.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(mpd)))
+        MPD_FACTORY.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(mpd)))
     }.getOrElse { throw ExtensionException("manifest: not a valid MPEG-DASH XML", it) }
     val root = doc.documentElement
     if (root == null || root.tagName.substringAfter(':') != "MPD") {

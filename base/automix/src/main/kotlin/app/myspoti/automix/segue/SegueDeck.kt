@@ -89,10 +89,13 @@ class SegueDeck(
     /** The source frames of [from]..[from]+[n], from [atUs] on, replaced by the loop in force: the first pass of a slice is recorded and heard as it is. */
     private fun loop(x: FloatArray, from: Int, n: Int, atUs: Double) {
         val first = loops.first()
+        val loopCount = loops.size
         for (i in 0 until n) {
             val posUs = atUs + i * 1e6 / sampleRate
             if (posUs < first.atUs) continue
-            val active = loops.last { it.atUs <= posUs }
+            var idx = loopCount - 1
+            while (idx > 0 && loops[idx].atUs > posUs) idx--
+            val active = loops[idx]
             val off = Math.round((posUs - active.atUs) * sampleRate / 1e6)
             val length = frames(active.units.toLong())
             val k = (from + i) * channels
@@ -302,24 +305,32 @@ class SegueDeck(
     private class Delay(size: Int) {
         private val line = DoubleArray(size); private var i = 0
         fun run(x: Double, feedback: Double): Double {
-            val out = line[i]; line[i] = x + out * feedback; i = (i + 1) % line.size
+            val out = line[i]
+            line[i] = x + out * feedback
+            val next = i + 1
+            i = if (next == line.size) 0 else next
             return out
         }
     }
 
     private class Room(t: SegueTuning, rate: Int) {
-        private val combs = t.roomCombUs.map { Delay(max(1, (it * rate / 1_000_000).toInt())) }
-        private val passes = t.roomAllPassUs.map { DoubleArray(max(1, (it * rate / 1_000_000).toInt())) }
+        private val combs = Array(t.roomCombUs.size) { Delay(max(1, (t.roomCombUs[it] * rate / 1_000_000).toInt())) }
+        private val passes = Array(t.roomAllPassUs.size) { DoubleArray(max(1, (t.roomAllPassUs[it] * rate / 1_000_000).toInt())) }
         private val at = IntArray(passes.size)
         private val feedback = t.roomCombFeedback; private val pass = t.roomAllPassGain
         private val scale = 1.0 / max(1, combs.size)
         fun run(x: Double): Double {
-            var y = combs.sumOf { it.run(x, feedback) } * scale
+            var sum = 0.0
+            for (j in combs.indices) sum += combs[j].run(x, feedback)
+            var y = sum * scale
             for (j in passes.indices) {
-                val line = passes[j]; val d = line[at[j]]
+                val line = passes[j]
+                val idx = at[j]
+                val d = line[idx]
                 val out = d - pass * y
-                line[at[j]] = y + pass * out
-                at[j] = (at[j] + 1) % line.size
+                line[idx] = y + pass * out
+                val next = idx + 1
+                at[j] = if (next == line.size) 0 else next
                 y = out
             }
             return y

@@ -40,8 +40,8 @@ class StandbyPlayerController(
         val preparedAtMs: Long,
     )
 
-    private var active: PreparedStandby? = null
-    private var lastOfferMs: Long = 0L
+    @Volatile private var active: PreparedStandby? = null
+    @Volatile private var lastOfferMs: Long = 0L
     private val lastTrackOfferMs = ConcurrentHashMap<String, Long>()
 
     fun shouldPrepareNow(remainingMs: Long, trackId: String): Boolean {
@@ -133,6 +133,13 @@ class StandbyPlayerController(
 
         return try {
             lastOfferMs = now
+            if (lastTrackOfferMs.size >= MAX_TRACK_HISTORY) {
+                val cutoff = now - perTrackIntervalMs
+                val it = lastTrackOfferMs.entries.iterator()
+                while (it.hasNext()) {
+                    if (it.next().value <= cutoff) it.remove()
+                }
+            }
             lastTrackOfferMs[trackId] = now
             configure(player)
             active = standby
@@ -148,5 +155,6 @@ class StandbyPlayerController(
         const val DEFAULT_WINDOW_MS = 45_000L
         const val DEFAULT_MIN_INTERVAL_MS = 20_000L
         const val DEFAULT_TRACK_INTERVAL_MS = 25_000L
+        private const val MAX_TRACK_HISTORY = 64
     }
 }

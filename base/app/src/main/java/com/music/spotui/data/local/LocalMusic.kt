@@ -93,11 +93,13 @@ object LocalMusic {
         val selection = "(${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 30000)" +
             " OR (${MediaStore.Audio.Media.DURATION} >= 20000" +
             " AND $pathColumn IS NOT NULL AND $notSystem)"
+        val albumArtBaseUri = Uri.parse("content://media/external/audio/albumart")
         context.contentResolver.query(
             collection, projection,
             selection,
             null, "${MediaStore.Audio.Media.TITLE} COLLATE NOCASE ASC",
         )?.use { c ->
+            out.ensureCapacity(c.count.coerceAtLeast(0))
             val iId = c.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
             val iTitle = c.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
             val iArtist = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
@@ -112,6 +114,7 @@ object LocalMusic {
             val iYear = c.getColumnIndex(MediaStore.Audio.Media.YEAR)
             while (c.moveToNext()) {
                 val id = c.getLong(iId)
+                val albumId = c.getLong(iAlbumId)
                 val artist = c.getString(iArtist)?.takeIf { it != MediaStore.UNKNOWN_STRING }.orEmpty()
                 out += LocalTrack(
                     id = id,
@@ -119,11 +122,11 @@ object LocalMusic {
                     title = c.getString(iTitle).orEmpty(),
                     artist = artist,
                     album = c.getString(iAlbum).orEmpty(),
-                    albumId = c.getLong(iAlbumId),
+                    albumId = albumId,
                     albumArtist = if (iAlbumArtist >= 0) c.getString(iAlbumArtist).orEmpty() else "",
                     year = if (iYear >= 0) c.getInt(iYear).takeIf { it > 0 } else null,
                     durationMs = c.getLong(iDur),
-                    artUri = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), c.getLong(iAlbumId)),
+                    artUri = ContentUris.withAppendedId(albumArtBaseUri, albumId),
                     folder = mediaFolder(c.getString(iPath), storageRoot),
                     trackNo = if (iTrack >= 0 && !c.isNull(iTrack)) c.getInt(iTrack).coerceAtLeast(0) else 0,
                     speech = (iPodcast >= 0 && c.getInt(iPodcast) != 0) || (iBook >= 0 && c.getInt(iBook) != 0),

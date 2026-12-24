@@ -57,6 +57,10 @@ object Zeroconf {
     const val VERSION = "2.7.1"
 
     private val SAFE_CPATH = Regex("^[A-Za-z0-9/._-]*$")
+    private val HEADER_END = "\r\n\r\n".toByteArray(Charsets.ISO_8859_1)
+    private val CHUNK_END = "\r\n0\r\n".toByteArray(Charsets.ISO_8859_1)
+    private val CRLF = "\r\n".toByteArray(Charsets.ISO_8859_1)
+    private val HEX = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
 
     /** The `CPath` of the service's TXT record as a path ("" and "/" both mean the root). Rejects control chars, whitespace, query/fragment. */
     fun path(cpath: String?): String {
@@ -103,8 +107,16 @@ object Zeroconf {
         return head.toByteArray(Charsets.UTF_8) + body
     }
 
-    fun sha1Hex(text: String): String =
-        java.security.MessageDigest.getInstance("SHA-1").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    fun sha1Hex(text: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-1").digest(text.toByteArray(Charsets.UTF_8))
+        val chars = CharArray(digest.size shl 1)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            chars[i shl 1] = HEX[v ushr 4]
+            chars[(i shl 1) + 1] = HEX[v and 0x0F]
+        }
+        return String(chars)
+    }
 
     fun form(vararg fields: Pair<String, String>): String =
         fields.joinToString("&") { (k, v) -> URLEncoder.encode(k, "UTF-8") + "=" + URLEncoder.encode(v, "UTF-8") }
@@ -170,44 +182,51 @@ object Zeroconf {
     }
 
     /** The status and the body of an HTTP/1.1 answer read to its end (chunked included), or null when it is not one. */
-    fun parseResponse(raw: ByteArray): Pair<Int, String>? {
-        val end = indexOf(raw, "\r\n\r\n".toByteArray(), 0)
+    fun parseResponse(raw: ByteArray): Pair<Int, String>? = parseResponse(raw, raw.size)
+
+    internal fun parseResponse(raw: ByteArray, length: Int): Pair<Int, String>? {
+        val end = indexOf(raw, length, HEADER_END, 0)
         if (end < 0) return null
         val head = String(raw, 0, end, Charsets.ISO_8859_1).split("\r\n")
         val status = head.firstOrNull()?.split(' ')?.getOrNull(1)?.toIntOrNull() ?: return null
         val chunked = head.any { it.startsWith("Transfer-Encoding:", true) && it.contains("chunked", true) }
-        val bytes = if (chunked) dechunk(raw, end + 4) else raw.copyOfRange(end + 4, raw.size)
-        return status to String(bytes, Charsets.UTF_8)
+        val bodyStart = end + 4
+        val body = if (chunked) {
+            String(dechunk(raw, bodyStart, length), Charsets.UTF_8)
+        } else {
+            String(raw, bodyStart, (length - bodyStart).coerceAtLeast(0), Charsets.UTF_8)
+        }
+        return status to body
     }
 
     /** [raw] holds a whole answer already (the device may keep the connection open after it, whatever `Connection: close` says). */
     fun complete(raw: ByteArray): Boolean {
-        val end = indexOf(raw, "\r\n\r\n".toByteArray(), 0)
+        val end = indexOf(raw, raw.size, HEADER_END, 0)
         if (end < 0) return false
         val head = String(raw, 0, end, Charsets.ISO_8859_1).split("\r\n")
         if (head.any { it.startsWith("Transfer-Encoding:", true) && it.contains("chunked", true) })
-            return indexOf(raw, "\r\n0\r\n".toByteArray(), end) >= 0 || (raw.size >= end + 7 && raw[end + 4] == '0'.code.toByte())
+            return indexOf(raw, raw.size, CHUNK_END, end) >= 0 || (raw.size >= end + 7 && raw[end + 4] == '0'.code.toByte())
         val length = head.firstNotNullOfOrNull { l -> l.takeIf { it.startsWith("Content-Length:", true) }?.substringAfter(':')?.trim()?.toIntOrNull() } ?: return false
         return raw.size - (end + 4) >= length
     }
 
-    private fun dechunk(raw: ByteArray, from: Int): ByteArray {
+    private fun dechunk(raw: ByteArray, from: Int, length: Int): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         var at = from
-        while (at < raw.size) {
-            val eol = indexOf(raw, "\r\n".toByteArray(), at)
+        while (at < length) {
+            val eol = indexOf(raw, length, CRLF, at)
             if (eol < 0) break
             val size = String(raw, at, eol - at, Charsets.ISO_8859_1).substringBefore(';').trim().toIntOrNull(16) ?: break
             if (size == 0) break
             val start = eol + 2
-            out.write(raw, start, minOf(size, raw.size - start))
+            out.write(raw, start, minOf(size, length - start))
             at = start + size + 2
         }
         return out.toByteArray()
     }
 
-    private fun indexOf(a: ByteArray, pattern: ByteArray, from: Int): Int {
-        outer@ for (i in from..a.size - pattern.size) {
+    private fun indexOf(a: ByteArray, length: Int, pattern: ByteArray, from: Int): Int {
+        outer@ for (i in from..length - pattern.size) {
             for (k in pattern.indices) if (a[i + k] != pattern[k]) continue@outer
             return i
         }

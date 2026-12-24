@@ -62,7 +62,7 @@ class OpenLyrics(private val fetch: Fetch) {
                     .filter { (it["isBackground"] as? JsonPrimitive)?.contentOrNull != "true" }
                     .map { w -> val t = w.long("time") ?: 0; TimedWord(t, t + (w.long("duration") ?: 0), w.str("text").orEmpty()) }
                     .takeIf { it.isNotEmpty() }
-                val text = (words?.joinToString("") { it.text } ?: l.str("text").orEmpty()).replace(Regex("\\s+"), " ").trim()
+                val text = (words?.joinToString("") { it.text } ?: l.str("text").orEmpty()).replace(WHITESPACE, " ").trim()
                 if (text.isEmpty()) null else TimedLine(l.long("time") ?: 0, text, words)
             }
             if (lines.isEmpty()) continue
@@ -104,7 +104,9 @@ class OpenLyrics(private val fetch: Fetch) {
         private val LYRICS_PLUS = listOf("https://lyricsplus.binimum.org", "https://lyricsplus.prjktla.my.id")
         private fun String.q() = java.net.URLEncoder.encode(this, "UTF-8")
 
-        private fun key(s: String) = s.lowercase().replace(Regex("""\s*[(\[].*?[)\]]"""), "").filter { it.isLetterOrDigit() }
+        private val WHITESPACE = Regex("\\s+")
+        private val ASIDE = Regex("""\s*[(\[].*?[)\]]""")
+        private fun key(s: String) = s.lowercase().replace(ASIDE, "").filter { it.isLetterOrDigit() }
         /** The same title or artist, give or take its asides ("(Remastered)") and punctuation. */
         internal fun same(a: String, b: String): Boolean { val x = key(a); val y = key(b); return x.isNotEmpty() && (x == y || x.startsWith(y) || y.startsWith(x)) }
 
@@ -118,7 +120,7 @@ class OpenLyrics(private val fetch: Fetch) {
                 val start = m.groupValues[1].toLong()
                 TimedWord(start, start + m.groupValues[2].toLong(), m.groupValues[3])
             }.filter { it.text.isNotEmpty() }.toList()
-            val text = words.joinToString("") { it.text }.replace(Regex("\\s+"), " ").trim()
+            val text = words.joinToString("") { it.text }.replace(WHITESPACE, " ").trim()
             if (text.isEmpty() || text.contains(" : ")) null else TimedLine(head.groupValues[1].toLong(), text, words)
         }.toList()
 
@@ -162,7 +164,7 @@ class OpenLyrics(private val fetch: Fetch) {
                             words[words.lastIndex] = words.last().let { it.copy(text = it.text + n.textContent) }
                     }
                 }
-                val text = words.joinToString("") { it.text }.replace(Regex("\\s+"), " ").trim()
+                val text = words.joinToString("") { it.text }.replace(WHITESPACE, " ").trim()
                 val start = clock(p.getAttribute("begin"))
                 if (text.isEmpty() || start < 0) null else TimedLine(start, text, words.filter { it.startMs >= 0 }.takeIf { it.isNotEmpty() })
             }.takeIf { it.isNotEmpty() }

@@ -30,6 +30,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -77,7 +78,7 @@ import com.music.spotui.ui.theme.headerTint
 @Composable
 fun LiveRadioScreen(navController: NavController) {
     val state = rememberLiveRadioState()
-    val favorites = RadioFavoritesStore.list()
+    val favorites by remember { derivedStateOf { RadioFavoritesStore.list() } }
     val listState = rememberLazyListState()
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
@@ -85,18 +86,23 @@ fun LiveRadioScreen(navController: NavController) {
     var moving by remember { mutableStateOf(false) }
     val reordering = moving && favorites.size > 1 && state.browsing
     val drag = rememberRadioFavoriteDrag(listState) { "fav-$it" }
-    drag.ids = favorites.map { it.stationUuid }
+    val favoriteIds = remember(favorites) { favorites.map { it.stationUuid } }
+    drag.ids = favoriteIds
     LaunchedEffect(favorites, reordering) { drag.settle() }
-    val shownFavorites = drag.order?.takeIf { reordering }?.mapNotNull { id -> favorites.firstOrNull { it.stationUuid == id } } ?: favorites
+    val favoritesById = remember(favorites) { favorites.associateBy { it.stationUuid } }
+    val shownFavorites = if (reordering) drag.order?.mapNotNull { favoritesById[it] } ?: favorites else favorites
+    val headerTop = headerTint(Color(0xFF1C6E7A), 0f)
+    val pageFade = com.music.spotui.ui.theme.PageFade
+    val headerBrush = remember(headerTop, pageFade) { Brush.verticalGradient(listOf(headerTop, pageFade)) }
 
     Box(Modifier.fillMaxSize().background(com.music.spotui.ui.theme.PageFill)) {
         PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = { state.refresh() }, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(
             bottom = com.music.spotui.ui.components.bottomBarsSpace())) {
-            item {
+            item(key = "radio:header") {
                 Column(
                     Modifier.fillMaxWidth()
-                        .background(Brush.verticalGradient(listOf(headerTint(Color(0xFF1C6E7A), 0f), com.music.spotui.ui.theme.PageFade)))
+                        .background(headerBrush)
                         .statusBarsPadding().padding(horizontal = 16.dp),
                 ) {
                     Spacer(Modifier.height(56.dp))
@@ -140,10 +146,10 @@ fun LiveRadioScreen(navController: NavController) {
                         handle = if (reordering) drag.handle(s.stationUuid) else null,
                     )
                 }
-                item { Spacer(Modifier.height(8.dp)) }
+                item(key = "fav-spacer") { Spacer(Modifier.height(8.dp)) }
             }
 
-            if (state.genres.isNotEmpty()) item {
+            if (state.genres.isNotEmpty()) item(key = "radio:genres") {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
@@ -161,7 +167,7 @@ fun LiveRadioScreen(navController: NavController) {
                 }
             }
 
-            item {
+            item(key = "radio:section") {
                 SectionTitle(
                     when {
                         state.query.isNotBlank() -> stringResource(R.string.live_radio_search_results)
@@ -172,18 +178,18 @@ fun LiveRadioScreen(navController: NavController) {
             }
 
             // Said even over the curated picks: what follows them is missing.
-            if (state.error) item {
+            if (state.error) item(key = "radio:error") {
                 Text(stringResource(R.string.live_radio_error), color = AppMuted, fontSize = 14.sp, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 16.dp))
             }
             val results = state.results
             when {
-                state.loading && results == null -> item {
+                state.loading && results == null -> item(key = "radio:loading") {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = AppAccent)
                     }
                 }
-                results?.isEmpty() == true && !state.error && state.unplayable == 0 -> item {
+                results?.isEmpty() == true && !state.error && state.unplayable == 0 -> item(key = "radio:empty") {
                     Text(stringResource(R.string.live_radio_no_results), color = AppMuted, fontSize = 14.sp,
                         modifier = Modifier.fillMaxWidth().padding(32.dp), textAlign = TextAlign.Center)
                 }
@@ -191,7 +197,7 @@ fun LiveRadioScreen(navController: NavController) {
                     StationRow(s)
                 }
             }
-            if (state.unplayable > 0) item {
+            if (state.unplayable > 0) item(key = "radio:unplayable") {
                 Text(pluralStringResource(R.plurals.lib_radio_unplayable, state.unplayable, state.unplayable), color = AppMuted,
                     fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 16.dp))
             }
@@ -234,11 +240,14 @@ private fun SectionTitle(text: String) {
 private fun StationRow(station: RadioStation, rowModifier: Modifier = Modifier, handle: Modifier? = null) {
     // The station currently loaded in LocalPlayer (playing or paused on), by its synthetic song
     // id — the same signal the mini player, full player and notification already show.
-    val currentId by com.music.spotui.di.Graph.currentSongState.songId
-    val current = currentId == RadioPlayer.songIdFor(station)
+    val stationSongId = remember(station.stationUuid) { RadioPlayer.songIdFor(station) }
+    val current by remember(stationSongId) { derivedStateOf { com.music.spotui.di.Graph.currentSongState.songId.value == stationSongId } }
     // Bars only while it is actually playing (not merely loaded/paused), same as any other row.
-    val playing = current && com.music.spotui.di.Graph.currentSongState.playingState.value
-    val fav = RadioFavoritesStore.favorites.containsKey(station.stationUuid)
+    val playing by remember(stationSongId) {
+        derivedStateOf { current && com.music.spotui.di.Graph.currentSongState.playingState.value }
+    }
+    val fav by remember(station.stationUuid) { derivedStateOf { RadioFavoritesStore.favorites.containsKey(station.stationUuid) } }
+    val subtitle = remember(station) { stationSubtitle(station) }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = rowModifier.fillMaxWidth().pressable(0.97f) { RadioPlayer.play(station) }
@@ -255,7 +264,6 @@ private fun StationRow(station: RadioStation, rowModifier: Modifier = Modifier, 
         }
         Column(Modifier.padding(start = 12.dp).weight(1f)) {
             Text(station.name, color = if (current) AppAccent else AppText, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val subtitle = stationSubtitle(station)
             if (subtitle.isNotBlank()) Text(subtitle, color = AppMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (handle != null) Icon(

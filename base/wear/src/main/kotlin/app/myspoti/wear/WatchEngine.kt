@@ -11,6 +11,7 @@ import app.myspoti.engine.android.Media3DrmPlayer
 import app.myspoti.engine.android.OkHttpWebSockets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +30,7 @@ object WatchEngine : app.myspoti.spotify.sync.MirrorEngine {
     private val lock = Mutex()
     private var engine: NativeEngine? = null
     private var player: Media3DrmPlayer? = null
+    private var engineJobs: List<Job> = emptyList()
 
     private val _now = MutableStateFlow<NativeEngine.Now?>(null)
     /** The song the watch plays and where it is; null with nothing loaded. */
@@ -66,8 +68,8 @@ object WatchEngine : app.myspoti.spotify.sync.MirrorEngine {
         val e = NativeEngine(http, link, OkHttpWebSockets(), p, AndroidEnvironment, link.config(), scope)
         // A pause the player made itself (the headphones gone, another sound) is told to the account.
         p.onPlayerPause = { scope.launch { runCatching { e.pause() } } }
-        scope.launch { e.now.collect { n -> _now.value = n; WatchPlaybackService.follow(app, n?.playing == true) } }
-        scope.launch {
+        val nowJob = scope.launch { e.now.collect { n -> _now.value = n; WatchPlaybackService.follow(app, n?.playing == true) } }
+        val eventsJob = scope.launch {
             e.events.collect { ev ->
                 if (ev is EngineEvent.Failure) { Log.w(TAG, "native: $ev"); if (ev.message.startsWith("player:")) _error.value = ev.message }
                 // The dealer closed: no command reaches the watch; the next use starts the engine again.
@@ -77,9 +79,14 @@ object WatchEngine : app.myspoti.spotify.sync.MirrorEngine {
         try {
             e.start()
         } catch (t: Throwable) {
+            nowJob.cancel(); eventsJob.cancel()
+            runCatching { e.close() }
+            runCatching { p.release() }
+            player = null
             startFailedAt = System.currentTimeMillis()
             throw t
         }
+        engineJobs = listOf(nowJob, eventsJob)
         engine = e
         _current.value = e
         e
@@ -90,6 +97,7 @@ object WatchEngine : app.myspoti.spotify.sync.MirrorEngine {
             lock.withLock {
                 if (engine !== e) return@withLock
                 Log.w(TAG, "native: the dealer closed, the engine leaves the account")
+                engineJobs.forEach { it.cancel() }; engineJobs = emptyList()
                 runCatching { e.close() }
                 engine = null; _current.value = null; _now.value = null
             }
@@ -114,6 +122,7 @@ object WatchEngine : app.myspoti.spotify.sync.MirrorEngine {
     fun stop() {
         scope.launch {
             lock.withLock {
+                engineJobs.forEach { it.cancel() }; engineJobs = emptyList()
                 engine?.let { runCatching { it.close() } }
                 player?.release()
                 engine = null; player = null; _now.value = null; _current.value = null
@@ -128,8 +137,11 @@ class WatchPlaybackService : android.app.Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_PAUSE) { WatchEngine.pause(); WatchLocal.pause(); return START_NOT_STICKY }
-        val manager = getSystemService(android.app.NotificationManager::class.java)
-        manager.createNotificationChannel(android.app.NotificationChannel(CHANNEL, getString(R.string.wear_playing_channel), android.app.NotificationManager.IMPORTANCE_LOW))
+        if (!channelCreated) {
+            val manager = getSystemService(android.app.NotificationManager::class.java)
+            manager.createNotificationChannel(android.app.NotificationChannel(CHANNEL, getString(R.string.wear_playing_channel), android.app.NotificationManager.IMPORTANCE_LOW))
+            channelCreated = true
+        }
         val local = WatchLocal.now.value
         val engine = WatchEngine.now.value
         val open = android.app.PendingIntent.getActivity(this, 0, Intent(this, WatchActivity::class.java), android.app.PendingIntent.FLAG_IMMUTABLE)
@@ -141,16 +153,45 @@ class WatchPlaybackService : android.app.Service() {
         return START_NOT_STICKY
     }
 
+    override fun onDestroy() {
+        running = false
+        lastTitle = null
+        lastArtists = null
+        super.onDestroy()
+    }
+
     companion object {
         private const val CHANNEL = "playback"
         const val ACTION_PAUSE = "app.myspoti.wear.PAUSE"
+        @Volatile private var channelCreated = false
+        @Volatile private var running = false
+        @Volatile private var lastTitle: String? = null
+        @Volatile private var lastArtists: String? = null
 
         /** Foreground while [playing]; gone a moment after it stops, with the engine's device. */
         fun follow(context: Context, playing: Boolean) {
-            val intent = Intent(context, WatchPlaybackService::class.java)
+            val local = WatchLocal.now.value
+            val engine = WatchEngine.now.value
             // Either player playing keeps it: the extensions' one or the account's.
-            val any = playing || WatchLocal.now.value?.playing == true || WatchEngine.now.value?.playing == true
-            if (any) runCatching { context.startForegroundService(intent) } else context.stopService(intent)
+            val any = playing || local?.playing == true || engine?.playing == true
+            if (any) {
+                val title = local?.name ?: engine?.name
+                val artists = local?.artists ?: engine?.artists.orEmpty()
+                if (running && title == lastTitle && artists == lastArtists) return
+                running = true
+                lastTitle = title
+                lastArtists = artists
+                val intent = Intent(context, WatchPlaybackService::class.java)
+                if (runCatching { context.startForegroundService(intent) }.isFailure) {
+                    running = false; lastTitle = null; lastArtists = null
+                }
+            } else {
+                if (!running) return
+                running = false
+                lastTitle = null
+                lastArtists = null
+                context.stopService(Intent(context, WatchPlaybackService::class.java))
+            }
         }
     }
 }

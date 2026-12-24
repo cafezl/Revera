@@ -12,7 +12,7 @@ object HookBudgets {
     /** An audio-source hook call. */
     const val AUDIO = 15_000L
     /** A download-source hook call (an extension may try several places). */
-    const val DOWNLOAD = 30_000L
+    const val DOWNLOAD = 60_000L
     /** A block, tap or page-message hook call: the screen waits for it. */
     const val BLOCKS = 3_000L
     /** Its web page. */

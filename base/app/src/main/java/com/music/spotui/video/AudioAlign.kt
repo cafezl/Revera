@@ -322,6 +322,18 @@ object AudioAlign {
     }
 
     private val featureFftPlan: FftPlan by lazy { FftPlan(N) }
+    private val hannWindow: DoubleArray by lazy {
+        DoubleArray(N) { 0.5 - 0.5 * cos(2 * PI * it / (N - 1)) }
+    }
+    private val binOfBand: IntArray by lazy {
+        val edges = DoubleArray(BANDS + 1) { 80.0 * Math.pow(5000.0 / 80.0, it.toDouble() / BANDS) }
+        IntArray(N / 2 + 1) { b ->
+            val f = b.toDouble() * SR / N
+            var band = -1
+            for (i in 0 until BANDS) if (f >= edges[i] && f < edges[i + 1]) { band = i; break }
+            band
+        }
+    }
 
     // ── Features ──
 
@@ -329,34 +341,42 @@ object AudioAlign {
     fun features(x: FloatArray): Array<DoubleArray> {
         val nf = if (x.size < N) 0 else 1 + (x.size - N) / HOP
         if (nf == 0) return emptyArray()
-        val win = DoubleArray(N) { 0.5 - 0.5 * cos(2 * PI * it / (N - 1)) }
-        val edges = DoubleArray(BANDS + 1) { 80.0 * Math.pow(5000.0 / 80.0, it.toDouble() / BANDS) }
-        val binOf = IntArray(N / 2 + 1) { b ->
-            val f = b.toDouble() * SR / N
-            var band = -1
-            for (i in 0 until BANDS) if (f >= edges[i] && f < edges[i + 1]) { band = i; break }
-            band
-        }
+        val win = hannWindow
+        val binOf = binOfBand
         val out = Array(nf) { DoubleArray(BANDS) }
         val re = DoubleArray(N); val im = DoubleArray(N)
         val prev = DoubleArray(BANDS)
+        val e = DoubleArray(BANDS)
         for (fr in 0 until nf) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException("Audio feature extraction interrupted")
             val off = fr * HOP
             for (i in 0 until N) { re[i] = x[off + i] * win[i]; im[i] = 0.0 }
             featureFftPlan.transform(re, im, false)
-            val e = DoubleArray(BANDS)
+            java.util.Arrays.fill(e, 0.0)
             for (b in 0..N / 2) { val band = binOf[b]; if (band >= 0) e[band] += re[b] * re[b] + im[b] * im[b] }
+            val row = out[fr]
             for (k in 0 until BANDS) {
                 val v = ln(1 + e[k] * 1e3)
-                out[fr][k] = if (fr == 0) 0.0 else v - prev[k]
+                row[k] = if (fr == 0) 0.0 else v - prev[k]
                 prev[k] = v
             }
         }
-        for (k in 0 until BANDS) {
-            var m = 0.0; for (f in out) m += f[k]; m /= max(1, nf)
-            var s = 0.0; for (f in out) s += (f[k] - m) * (f[k] - m); s = sqrt(s / max(1, nf)) + 1e-6
-            for (f in out) f[k] = (f[k] - m) / s
+        val mean = DoubleArray(BANDS)
+        for (f in out) {
+            for (k in 0 until BANDS) mean[k] += f[k]
+        }
+        val invNf = 1.0 / max(1, nf)
+        for (k in 0 until BANDS) mean[k] *= invNf
+        val variance = DoubleArray(BANDS)
+        for (f in out) {
+            for (k in 0 until BANDS) {
+                val d = f[k] - mean[k]
+                variance[k] += d * d
+            }
+        }
+        val invStd = DoubleArray(BANDS) { k -> 1.0 / (sqrt(variance[k] * invNf) + 1e-6) }
+        for (f in out) {
+            for (k in 0 until BANDS) f[k] = (f[k] - mean[k]) * invStd[k]
         }
         return out
     }
@@ -395,6 +415,7 @@ object AudioAlign {
         val candsOut = arrayOfNulls<List<Cand>>(starts.size)
         val nextWindow = java.util.concurrent.atomic.AtomicInteger(0)
         val scoreLen = m - w + 1
+        val invVideoNorm = DoubleArray(scoreLen) { i -> 1.0 / (sqrt(max(0.0, cum[i + w] - cum[i])) + 1e-6) }
         val minDist = 1.0 / FRAME_S
         (0 until min(workers, starts.size)).map {
             async(Dispatchers.Default) {
@@ -435,8 +456,9 @@ object AudioAlign {
                         }
                     }
                     plan.transform(accRe, accIm, true)
+                    val invWn = 1.0 / wn
                     for (i in 0 until scoreLen) {
-                        score[i] = accRe[i] / ((sqrt(max(0.0, cum[i + w] - cum[i])) + 1e-6) * wn)
+                        score[i] = accRe[i] * invVideoNorm[i] * invWn
                     }
                     // Top 5 peaks, at least 1 s apart (linear scan, no boxed Ints or full sort).
                     val picked = ArrayList<Cand>(5)

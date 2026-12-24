@@ -65,6 +65,10 @@ object CastPlayback {
     private var serverMoved = false
     /** The generation whose status polling runs. */
     private var polling = -1
+    private val volumeLock = Any()
+    private var pendingVolume: Double = Double.NaN
+    private var volumeScheduled = false
+    private val RECONNECT_DELAYS_S = longArrayOf(1, 2, 4, 8)
 
     // ── Read from the main thread ──
     /** Each start and end makes a new generation: what an older one left running stops. */
@@ -155,8 +159,28 @@ object CastPlayback {
     }
 
     fun setVolume(level: Float) {
-        volume.floatValue = level.coerceIn(0f, 1f)
-        worker.execute { if (phase == Phase.READY) send(CastProtocol.NS_RECEIVER, CastProtocol.setVolume(++requestId, level.toDouble()), CastProtocol.RECEIVER) }
+        val clamped = level.coerceIn(0f, 1f)
+        volume.floatValue = clamped
+        val schedule = synchronized(volumeLock) {
+            pendingVolume = clamped.toDouble()
+            if (volumeScheduled) false else {
+                volumeScheduled = true
+                true
+            }
+        }
+        if (schedule) {
+            worker.schedule({
+                val toSend = synchronized(volumeLock) {
+                    volumeScheduled = false
+                    val v = pendingVolume
+                    pendingVolume = Double.NaN
+                    v
+                }
+                if (!toSend.isNaN() && phase == Phase.READY) {
+                    send(CastProtocol.NS_RECEIVER, CastProtocol.setVolume(++requestId, toSend), CastProtocol.RECEIVER)
+                }
+            }, 80, TimeUnit.MILLISECONDS)
+        }
     }
 
     fun position(): Long = if (playerState == "PLAYING") posMs + (now() - posAt) else posMs
@@ -393,12 +417,13 @@ object CastPlayback {
     }
 
     private fun poll(gen: Int) {
+        val delaySec = if (playerState == "PAUSED") 15L else 5L
         worker.schedule({
             if (gen != generation) return@schedule
             if (phase == Phase.READY && mediaSessionId >= 0 && playerState != "IDLE")
                 send(CastProtocol.NS_MEDIA, CastProtocol.type("GET_STATUS").put("mediaSessionId", mediaSessionId).put("requestId", ++requestId))
             poll(gen)
-        }, 5, TimeUnit.SECONDS)
+        }, delaySec, TimeUnit.SECONDS)
     }
 
     /** The connection dropped (Wi-Fi, device restart): connected again, at most 4 tries over about 15 s. */
@@ -417,7 +442,7 @@ object CastPlayback {
             main.post { if (gen == generation) { toast(app.myspoti.engine.R.string.cast_lost); stop(back = true) } }
             return
         }
-        val delay = longArrayOf(1, 2, 4, 8)[reconnects - 1]
+        val delay = RECONNECT_DELAYS_S[reconnects - 1]
         log("connecting again in $delay s (try $reconnects)")
         worker.schedule({ if (gen == generation) connect(gen, d, Phase.RECONNECTING) }, delay, TimeUnit.SECONDS)
     }
@@ -452,6 +477,7 @@ object CastPlayback {
         mediaSessionId = -1; loadRequest = -1; finishedFor = -1
         reconnects = 0; failures = 0
         directFailed.clear()
+        synchronized(volumeLock) { pendingVolume = Double.NaN }
         playerState = "IDLE"
     }
 

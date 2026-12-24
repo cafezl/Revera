@@ -17,6 +17,21 @@ import kotlinx.serialization.json.putJsonObject
  * reported about it is derived from player events: [msPlayed] only grows while the player says
  * audio is playing.
  */
+internal fun bestImageUrl(images: List<Picture>): String? {
+    var bestUrl: String? = null
+    var bestDist = Int.MAX_VALUE
+    for (i in images.indices) {
+        val img = images[i]
+        val url = img.url ?: continue
+        val dist = kotlin.math.abs((img.width ?: 0) - 300)
+        if (dist < bestDist) {
+            bestDist = dist
+            bestUrl = url
+        }
+    }
+    return bestUrl
+}
+
 internal class Playback(
     val stateId: String,
     val track: SmTrack,
@@ -28,6 +43,10 @@ internal class Playback(
     val loadWallMs: Long,
     val resolveLatencyMs: Long,
 ) {
+    // Precomputed once per track so player-event Now snapshots avoid repeated list/string allocations.
+    val artists: String = track.metadata.authors.mapNotNull { it.name }.joinToString(", ")
+    val imageUrl: String? = bestImageUrl(track.metadata.images)
+    val authors: List<Pair<String, String>> = track.metadata.authors.mapNotNull { a -> a.name?.let { (a.uri ?: "") to it } }
     @Volatile var decoderFailed = false
     var lastPosition = startPosition
     var durationMs = track.metadata.duration
@@ -157,7 +176,7 @@ internal object Reports {
         put("ms_seek_rebuffer_longest", m.seekRebufferingMs)
         put("ms_stall_rebuffer", m.stalledMs)
         put("ms_stall_rebuffer_longest", m.maxStalledMs)
-        putJsonObject("ms_played_per_surface") {}
+        put("ms_played_per_surface", EmptyJsonObject)
         put("ms_played_visible", 0)
         put("n_stalls", m.stalls)
         put("n_rendition_upgrade", 0)
@@ -188,7 +207,7 @@ internal object Reports {
         put("total_bytes", m.totalBytes)
         put("strategy", strategy)
         putJsonObject("ms_played_per_audio_format") { put(audioFormatKey(p), p.msPlayed) }
-        putJsonObject("ms_played_per_video_format") {}
+        put("ms_played_per_video_format", EmptyJsonObject)
     }
 
     /** `playback_stats` of the `track_data_finalized` state PUT (a different shape from melody's). */
@@ -227,10 +246,10 @@ internal object Reports {
         put("resolution_max", 0)
         put("resolution_min", 0)
         put("strategy", strategy)
-        putJsonObject("ms_played_per_surface") {}
+        put("ms_played_per_surface", EmptyJsonObject)
         put("ms_played_visible", 0)
         putJsonObject("ms_played_per_audio_format") { put(audioFormatKey(p), p.msPlayed) }
-        putJsonObject("ms_played_per_video_format") {}
+        put("ms_played_per_video_format", EmptyJsonObject)
     }
 
     fun connectCommand(type: String, commandId: String, ackMs: Long, latencyMs: Long, clientId: String, deviceId: String, status: Int): JsonObject = buildJsonObject {
@@ -257,13 +276,13 @@ internal object Reports {
  * when they appear (NATIVE-PLAYBACK.md section 8).
  */
 internal class Timeline(private val env: Environment) {
-    private val pending = ArrayList<JsonObject>()
+    private var pending = ArrayList<JsonObject>()
     private var firstOfSession = true
     var lastFlushMs = 0L
 
     fun isEmpty() = pending.isEmpty()
 
-    private fun add(p: Playback, et: Int, ps: JsonObject = JsonObject(emptyMap()), ms: JsonObject = JsonObject(emptyMap()), extra: JsonObjectBuilder.() -> Unit = {}) {
+    private fun add(p: Playback, et: Int, ps: JsonObject = EmptyJsonObject, ms: JsonObject = EmptyJsonObject, extra: JsonObjectBuilder.() -> Unit = {}) {
         val now = env.nowMs()
         pending += buildJsonObject {
             put("sn", p.timelineSn++)
@@ -340,15 +359,19 @@ internal class Timeline(private val env: Environment) {
     /** The batch message, or null when nothing is waiting. */
     fun drain(): JsonObject? {
         if (pending.isEmpty()) return null
-        val events = JsonArray(pending.toList())
-        pending.clear()
+        val drained = pending
+        pending = ArrayList()
         lastFlushMs = env.nowMs()
         return buildJsonObject {
-            put("events", events)
-            putJsonObject("context") {
-                putJsonObject("device") { put("manufacturer", "spotify"); put("model", "web_player"); put("type", "computer") }
-                putJsonObject("os") { put("name", ""); put("version", "") }
-            }
+            put("events", JsonArray(drained))
+            put("context", TIMELINE_CONTEXT)
+        }
+    }
+
+    companion object {
+        private val TIMELINE_CONTEXT = buildJsonObject {
+            putJsonObject("device") { put("manufacturer", "spotify"); put("model", "web_player"); put("type", "computer") }
+            putJsonObject("os") { put("name", ""); put("version", "") }
         }
     }
 }

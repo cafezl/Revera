@@ -23,13 +23,17 @@ class YtmQueueRecommendations(private val api: InnerTube) {
     }
 
     companion object {
+        private val PARSE_KEYS = setOf("playlistPanelVideoRenderer", "chipCloudChipRenderer")
+        private val WATCH_KEYS = setOf("playlistId", "params", "videoId", "index", "playlistSetVideoId")
+
         internal fun parse(uri: String, answer: JsonElement): Page {
-            val tracks = YtmParse.deep(answer, "playlistPanelVideoRenderer").mapNotNull { row ->
+            val found = YtmParse.deepMulti(answer, PARSE_KEYS)
+            val tracks = found["playlistPanelVideoRenderer"].orEmpty().mapNotNull { row ->
                 row["videoId"]?.jsonPrimitive?.contentOrNull?.let { id ->
-                    YtmParse.watchNextTrack(id, buildJsonObject { put("playlistPanelVideoRenderer", row) })
+                    YtmParse.watchNextTrackFromRenderer(id, row)
                 }
             }.distinctBy { it.uri }
-            val filters = YtmParse.deep(answer, "chipCloudChipRenderer").mapNotNull { chip ->
+            val filters = found["chipCloudChipRenderer"].orEmpty().mapNotNull { chip ->
                 val command = (chip["navigationEndpoint"] as? JsonObject)?.get("queueUpdateCommand") as? JsonObject
                     ?: return@mapNotNull null
                 val watch = ((command["fetchContentsCommand"] as? JsonObject)?.get("watchEndpoint") as? JsonObject)
@@ -40,7 +44,7 @@ class YtmQueueRecommendations(private val api: InnerTube) {
                     ?: return@mapNotNull null
                 val params = watch["params"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 // Keep the watch request, not the unrelated client logging / UI commands.
-                val payload = JsonObject(watch.filterKeys { it in setOf("playlistId", "params", "videoId", "index", "playlistSetVideoId") })
+                val payload = JsonObject(watch.filterKeys { it in WATCH_KEYS })
                 Filter("$playlist|$params", title, chip["isSelected"]?.jsonPrimitive?.booleanOrNull == true, uri, payload)
             }.distinctBy { it.id }
             return Page(tracks, filters)

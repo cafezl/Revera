@@ -95,13 +95,23 @@ object YouTubeSource {
 
     data class Hit(val url: String, val name: String, val uploader: String, val durationSec: Long)
 
+    private val combiningMarksRegex = Regex("""\p{M}+""")
+    private val bracketsRegex = Regex("""\(.*?\)|\[.*?]""")
+    private val normNoiseRegex = Regex("""\b(?:feat|ft)\.?(?=\s|$)|\b(?:official|music|video|audio|clip|lyrics?)\b""")
+    private val elidedRegex = Regex("""(?<=\p{L})['’](?=\p{L})""")
+    private val titleNoiseRegex = Regex("""\(.*?\)|\[.*?]|\b(?:feat|ft)\.?\s+.*""")
+    private val nonWordRegex = Regex("""[^\p{L}\p{N}]+""")
+    private val videoTypeRegex = Regex("""\"musicVideoType\":\"(MUSIC_VIDEO_TYPE_\w+)\"""")
+    private val looksLikeClipRegex = Regex("""(?i)\b(clip|official (music )?video|music video|vid[eé]o officielle|vid[eé]oclip|videoclip|official visualizer)\b""")
+    private val channelSuffixRegex = Regex("""\s*-\s*topic$|(?<=.)vevo$""")
+
     // "$" read as "s" in names: "Bu$hi" is the channel "BUSHI", "A$AP" is "ASAP".
     private fun folded(s: String) = java.text.Normalizer.normalize(s.replace('$', 's'), java.text.Normalizer.Form.NFD)
-        .replace(Regex("""\p{M}+"""), "").lowercase(Locale.ROOT)
+        .replace(combiningMarksRegex, "").lowercase(Locale.ROOT)
 
     private fun norm(s: String) = folded(s)
-        .replace(Regex("""\(.*?\)|\[.*?]"""), " ")
-        .replace(Regex("""\b(?:feat|ft)\.?(?=\s|$)|\b(?:official|music|video|audio|clip|lyrics?)\b"""), " ")
+        .replace(bracketsRegex, " ")
+        .replace(normNoiseRegex, " ")
         .filter { it.isLetterOrDigit() }
 
     private fun search(query: String, filter: String): List<Hit> {
@@ -122,7 +132,7 @@ object YouTubeSource {
     /** Plain YouTube videos for [query] (a podcast episode's upload, for SponsorBlock); blocking, call off the main thread. */
     fun searchVideos(query: String): List<Hit> = search(query, YoutubeSearchQueryHandlerFactory.VIDEOS)
 
-    private fun elided(s: String) = s.replace(Regex("""(?<=\p{L})['’](?=\p{L})"""), "")
+    private fun elided(s: String) = s.replace(elidedRegex, "")
 
     /** The YouTube Music "song" of the track (Topic / art track), duration within 3 s. */
     fun findSong(title: String, artist: String, durationMs: Long): Hit? {
@@ -141,10 +151,10 @@ object YouTubeSource {
     private fun titleMatches(candidate: String, title: String): Boolean {
         // An elided word stays one word ("J'SAVAIS" is "jsavais", not "savais", which
         // "Si tu savais" also holds).
-        val words = elided(folded(title)).replace(Regex("""\(.*?\)|\[.*?]|\b(?:feat|ft)\.?\s+.*"""), " ")
-            .split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length > 1 }
+        val words = elided(folded(title)).replace(titleNoiseRegex, " ")
+            .split(nonWordRegex).filter { it.length > 1 }
         if (words.isEmpty()) return norm(candidate).contains(norm(title))
-        val candidateWords = elided(folded(candidate)).split(Regex("""[^\p{L}\p{N}]+""")).toSet()
+        val candidateWords = elided(folded(candidate)).split(nonWordRegex).toSet()
         return words.count { it in candidateWords } >= (words.size * 0.6).coerceAtLeast(1.0)
     }
 
@@ -209,7 +219,7 @@ object YouTubeSource {
             val i = text.indexOf("\"videoId\":\"$id\"")
             if (i < 0) throw Undecidable()
             // Preserve the existing OMV/ATV/UGC classification; unknown responses are never cached.
-            Regex("""\"musicVideoType\":\"(MUSIC_VIDEO_TYPE_\w+)\"""")
+            videoTypeRegex
                 .find(text.substring(i, minOf(text.length, i + 3000)))?.groupValues?.get(1) ?: throw Undecidable()
         }
     }
@@ -239,32 +249,31 @@ object YouTubeSource {
             val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: throw Undecidable()
             try {
                 val w = fs.frameWidth; val h = fs.frameHeight
-                val frames = ArrayList<IntArray>()
+                val framePixels = w * h
+                var prev = IntArray(framePixels)
+                var curr = IntArray(framePixels)
+                var frameCount = 0
+                var maxChanged = 0.0
                 for (y in 0 until fs.framesPerPageY) for (x in 0 until fs.framesPerPageX) {
                     checkInterrupted()
                     if (y * fs.framesPerPageX + x >= inSheet) continue
                     if ((x + 1) * w > bmp.width || (y + 1) * h > bmp.height) continue
-                    val px = IntArray(w * h)
-                    bmp.getPixels(px, 0, w, x * w, y * h, w, h)
-                    frames.add(px)
-                }
-                if (frames.size < 12) throw Undecidable()
-                // Share of pixels that clearly change between neighbouring thumbnails. A still
-                // cover only shows JPEG noise (max ~0.3 %); real clips, even dark ones, change
-                // far more (measured: 19–77 % at their cuts).
-                var maxChanged = 0.0
-                for (f in 1 until frames.size) {
-                    checkInterrupted()
-                    val a = frames[f - 1]; val b = frames[f]
-                    var changed = 0
-                    for (p in a.indices) {
-                        val la = (a[p] shr 16 and 255) + (a[p] shr 8 and 255) + (a[p] and 255)
-                        val lb = (b[p] shr 16 and 255) + (b[p] shr 8 and 255) + (b[p] and 255)
-                        if (kotlin.math.abs(la - lb) > 90) changed++
+                    bmp.getPixels(curr, 0, w, x * w, y * h, w, h)
+                    if (frameCount > 0) {
+                        var changed = 0
+                        for (p in 0 until framePixels) {
+                            val pa = prev[p]; val pb = curr[p]
+                            val la = (pa shr 16 and 255) + (pa shr 8 and 255) + (pa and 255)
+                            val lb = (pb shr 16 and 255) + (pb shr 8 and 255) + (pb and 255)
+                            if (kotlin.math.abs(la - lb) > 90) changed++
+                        }
+                        maxChanged = maxOf(maxChanged, changed.toDouble() / framePixels)
                     }
-                    maxChanged = maxOf(maxChanged, changed.toDouble() / a.size)
+                    val tmp = prev; prev = curr; curr = tmp
+                    frameCount++
                 }
-                Log.i(TAG, "storyboard ${info.name}: ${frames.size} frames ${w}x$h (sheet ${bmp.width}x${bmp.height}), max changed ${"%.1f".format(maxChanged * 100)} %")
+                if (frameCount < 12) throw Undecidable()
+                Log.i(TAG, "storyboard ${info.name}: $frameCount frames ${w}x$h (sheet ${bmp.width}x${bmp.height}), max changed ${"%.1f".format(maxChanged * 100)} %")
                 maxChanged < 0.02
             } finally { bmp.recycle() }
         }
@@ -294,12 +303,11 @@ object YouTubeSource {
     }
 
     /** A title that says it is a clip (official / music video / clip officiel…). */
-    fun looksLikeClip(name: String): Boolean =
-        Regex("""(?i)\b(clip|official (music )?video|music video|vid[eé]o officielle|vid[eé]oclip|videoclip|official visualizer)\b""").containsMatchIn(name)
+    fun looksLikeClip(name: String): Boolean = looksLikeClipRegex.containsMatchIn(name)
 
     fun sameArtist(h: Hit, artist: String): Boolean {
         val a = norm(artist.substringBefore(",").trim())
-        val channel = folded(h.uploader).replace(Regex("""\s*-\s*topic$|(?<=.)vevo$"""), "")
+        val channel = folded(h.uploader).replace(channelSuffixRegex, "")
         val u = norm(channel)
         return a.isNotEmpty() && u == a
     }

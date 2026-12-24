@@ -166,28 +166,58 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
             val block = min(left, GLIDE_FRAMES)
             val framesToProcess = if (remainingGlide > 0) min(block, remainingGlide) else block
             val n = prepare(target?.fixedBands ?: coefficientMode)
-            repeat(framesToProcess) {
+            val ch = channels
+            val isFloat = float
+            val pScale = preampScale
+            val rel = release
+            val hFrames = holdFrames
+            var lim = limiterGain
+            var hLeft = holdLeft
+            val localFrame = frame
+            val localActive = active
+            val localState = state
+            val localA1 = a1
+            val localA2 = a2
+            val localA3 = a3
+            val localM0 = m0
+            val localM1 = m1
+            val localM2 = m2
+            val holdThreshold = CEILING * HOLD_NEAR
+            for (f in 0 until framesToProcess) {
                 var peak = 0.0
-                for (c in 0 until channels) {
-                    var s = if (float) inputBuffer.float.toDouble() else inputBuffer.short * (1.0 / 32768.0)
-                    for (k in 0 until n) s = section(active[k], c, s)
-                    s *= preampScale
-                    frame[c] = s
-                    if (abs(s) > peak) peak = abs(s)
+                for (c in 0 until ch) {
+                    var s = if (isFloat) inputBuffer.float.toDouble() else inputBuffer.short * (1.0 / 32768.0)
+                    val chBase = c * slots
+                    for (k in 0 until n) {
+                        val idx = localActive[k]
+                        val j = (chBase + idx) shl 1
+                        val ic1 = localState[j]
+                        val ic2 = localState[j + 1]
+                        val v3 = s - ic2
+                        val v1 = localA1[idx] * ic1 + localA2[idx] * v3
+                        val v2 = ic2 + localA2[idx] * ic1 + localA3[idx] * v3
+                        localState[j] = 2.0 * v1 - ic1
+                        localState[j + 1] = 2.0 * v2 - ic2
+                        s = localM0[idx] * s + localM1[idx] * v1 + localM2[idx] * v2
+                    }
+                    s *= pScale
+                    localFrame[c] = s
+                    val absS = abs(s)
+                    if (absS > peak) peak = absS
                 }
-                // The limiter: down at once to what keeps this frame under the ceiling, held while
-                // the peaks stay near it (a crest after another is turned down, not flattened), then
-                // back up slowly.
                 val need = if (peak > CEILING) CEILING / peak else 1.0
-                if (peak * limiterGain > CEILING * HOLD_NEAR) holdLeft = holdFrames
-                else if (holdLeft > 0) holdLeft--
-                else limiterGain += (1.0 - limiterGain) * release
-                limiterGain = min(need, limiterGain)
-                for (c in 0 until channels) {
-                    val s = frame[c] * limiterGain
-                    if (float) out.putFloat(s.toFloat()) else out.putShort((s * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())
+                if (peak * lim > holdThreshold) hLeft = hFrames
+                else if (hLeft > 0) hLeft--
+                else lim += (1.0 - lim) * rel
+                lim = min(need, lim)
+                if (isFloat) {
+                    for (c in 0 until ch) out.putFloat((localFrame[c] * lim).toFloat())
+                } else {
+                    for (c in 0 until ch) out.putShort((localFrame[c] * lim * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort())
                 }
             }
+            limiterGain = lim
+            holdLeft = hLeft
             flushDenormals(n)
             if (remainingGlide > 0) {
                 val step = framesToProcess.toFloat() / remainingGlide
@@ -252,18 +282,6 @@ class EqualizerProcessor(private val source: () -> EqTuning? = { Equalizer.curre
         }
         val d = 1.0 / (1.0 + g * (g + k))
         a1[i] = d; a2[i] = g * d; a3[i] = g * g * d
-    }
-
-    private fun section(i: Int, c: Int, x: Double): Double {
-        val j = (c * slots + i) * 2
-        val ic1 = state[j]
-        val ic2 = state[j + 1]
-        val v3 = x - ic2
-        val v1 = a1[i] * ic1 + a2[i] * v3
-        val v2 = ic2 + a2[i] * ic1 + a3[i] * v3
-        state[j] = 2.0 * v1 - ic1
-        state[j + 1] = 2.0 * v2 - ic2
-        return m0[i] * x + m1[i] * v1 + m2[i] * v2
     }
 
     private fun flushDenormals(n: Int) {

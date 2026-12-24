@@ -33,16 +33,20 @@ object AudioOffloadPolicy {
             state.playbackSpeed == 1.0f &&
             state.pitch == 1.0f
 
+    private val enabledPreferences: AudioOffloadPreferences by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
+            .setIsGaplessSupportRequired(true)
+            .setIsSpeedChangeSupportRequired(false)
+            .build()
+    }
+
+    private val disabledPreferences: AudioOffloadPreferences by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+            .build()
+    }
+
     fun toPreferences(state: State): AudioOffloadPreferences =
-        if (canOffload(state)) {
-            AudioOffloadPreferences.Builder()
-                .setAudioOffloadMode(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
-                .setIsGaplessSupportRequired(true)
-                .setIsSpeedChangeSupportRequired(false)
-                .build()
-        } else {
-            AudioOffloadPreferences.Builder()
-                .setAudioOffloadMode(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
-                .build()
-        }
+        if (canOffload(state)) enabledPreferences else disabledPreferences
 }

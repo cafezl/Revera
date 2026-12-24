@@ -44,7 +44,20 @@ internal class PlayerChannel(private val name: String, private val onMessage: (S
 
     /** A fresh secret for the page that starts now; the previous one stops working. */
     fun newPage() {
-        token = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        val bytes = ByteArray(16)
+        RANDOM.nextBytes(bytes)
+        val out = CharArray(32)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xff
+            out[i * 2] = HEX_CHARS[v ushr 4]
+            out[i * 2 + 1] = HEX_CHARS[v and 0x0f]
+        }
+        token = String(out)
+    }
+
+    companion object {
+        private val RANDOM = java.security.SecureRandom()
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
     }
 
     /** The script that installs the wrapper in the top document with the current secret; harmless twice. */

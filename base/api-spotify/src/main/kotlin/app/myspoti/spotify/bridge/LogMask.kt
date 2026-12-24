@@ -24,12 +24,12 @@ object LogMask {
     /** [text] with its secrets replaced by "(hidden)". */
     fun redact(text: String): String {
         var out = text
-        if (out.contains('"')) out = jsonValue.replace(out) { "${it.groupValues[1]}\"$HIDDEN\"" }
-        out = headerValue.replace(out) { "${it.groupValues[1]}${it.groupValues[2]}$HIDDEN" }
-        out = queryValue.replace(out) { "${it.groupValues[1]}$HIDDEN" }
+        if ('"' in out) out = jsonValue.replace(out) { "${it.groupValues[1]}\"$HIDDEN\"" }
+        if (':' in out || '=' in out) out = headerValue.replace(out) { "${it.groupValues[1]}${it.groupValues[2]}$HIDDEN" }
+        if ('=' in out && ('?' in out || '&' in out || ';' in out)) out = queryValue.replace(out) { "${it.groupValues[1]}$HIDDEN" }
         out = bearer.replace(out) { "${it.groupValues[1]} $HIDDEN" }
-        if (out.contains('@')) out = address.replace(out, "(e-mail hidden)")
-        return blob.replace(out, "(long value hidden)")
+        if ('@' in out) out = address.replace(out, "(e-mail hidden)")
+        return if (out.length >= 120) blob.replace(out, "(long value hidden)") else out
     }
 
     /** [text] redacted, then cut to [max] characters with the number cut. */

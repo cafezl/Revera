@@ -283,7 +283,7 @@ class SpotifyHttp(
             .header("user-agent", browserUserAgent ?: USER_AGENT)
         // Bytes keep the content type exactly as given (OkHttp appends a charset to String bodies,
         // which some Spotify endpoints reject with 400).
-        builder.method(method, body?.toByteArray()?.toRequestBody(contentType.toMediaType()) ?: if (method == "GET" || method == "DELETE") null else ByteArray(0).toRequestBody(null))
+        builder.method(method, body?.toByteArray()?.toRequestBody(mediaTypeFor(contentType)) ?: if (method == "GET" || method == "DELETE") null else EMPTY_BODY)
         val call = http.newCall(builder.build())
         // A read is given up with its caller (a timeout, a song skipped): a blocking execute ignores
         // the coroutine's cancellation, and a caller's 3 s timeout then lasted the client's 10 s
@@ -348,8 +348,8 @@ class SpotifyHttp(
         builder.header("accept", "application/json").header("accept-language", language)
             .header("user-agent", browserUserAgent ?: USER_AGENT)
         extra.forEach { (k, v) -> if (!k.equals("content-type", true)) builder.header(k, v) }
-        val payload = body?.toRequestBody(contentType.toMediaType())
-            ?: if (m == "GET" || m == "HEAD" || m == "DELETE") null else ByteArray(0).toRequestBody(null)
+        val payload = body?.toRequestBody(mediaTypeFor(contentType))
+            ?: if (m == "GET" || m == "HEAD" || m == "DELETE") null else EMPTY_BODY
         builder.method(m, payload)
         val result = withContext(Dispatchers.IO) {
             http.newCall(builder.build()).execute().use { r ->
@@ -378,7 +378,7 @@ class SpotifyHttp(
             .header("origin", "https://open.spotify.com")
             .header("referer", "https://open.spotify.com/")
             .header("user-agent", browserUserAgent ?: USER_AGENT)
-            .method(method, body?.toRequestBody("application/x-protobuf".toMediaType()) ?: if (method == "GET" || method == "DELETE") null else ByteArray(0).toRequestBody(null))
+            .method(method, body?.toRequestBody(PROTO_MEDIA_TYPE) ?: if (method == "GET" || method == "DELETE") null else EMPTY_BODY)
             .build()
         val result = withContext(Dispatchers.IO) { http.newCall(request).execute().use { it.code to it.body.bytes() } }
         if (result.first == 401) lock.withLock { web = null }
@@ -436,7 +436,7 @@ class SpotifyHttp(
         val request = Request.Builder()
             .url("https://clienttoken.spotify.com/v1/clienttoken")
             // Bytes, not a String: OkHttp would append "; charset=utf-8", which this endpoint rejects with 400.
-            .post(body.toString().toByteArray().toRequestBody("application/json".toMediaType()))
+            .post(body.toString().toByteArray().toRequestBody(PLAIN_JSON_MEDIA_TYPE))
             .header("accept", "application/json")
             .header("user-agent", browserUserAgent ?: USER_AGENT)
             .build()
@@ -484,15 +484,28 @@ class SpotifyHttp(
         const val JSON_TYPE = "application/json;charset=UTF-8"
         const val USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
+
+        private val JSON_MEDIA_TYPE = JSON_TYPE.toMediaType()
+        private val PLAIN_JSON_MEDIA_TYPE = "application/json".toMediaType()
+        private val PROTO_MEDIA_TYPE = "application/x-protobuf".toMediaType()
+        private val EMPTY_BODY = ByteArray(0).toRequestBody(null)
+
+        private fun mediaTypeFor(type: String) = when (type) {
+            JSON_TYPE -> JSON_MEDIA_TYPE
+            "application/json" -> PLAIN_JSON_MEDIA_TYPE
+            else -> type.toMediaType()
+        }
     }
 }
+
+private val MUTATION_RE =
+    Regex("^(add|remove|move|update|delete|set|Set|create|follow|unfollow|pin|unpin|edit|save|ban|unban|clear)[A-Z]")
 
 /**
  * Operations that change something: not replayed when their outcome is unknown, and any error fails them.
  * A few of the Web Player's own are capitalised (`SetItemsStateInWhatsNewFeed`).
  */
-fun isMutation(name: String): Boolean =
-    Regex("^(add|remove|move|update|delete|set|Set|create|follow|unfollow|pin|unpin|edit|save|ban|unban|clear)[A-Z]").containsMatchIn(name)
+fun isMutation(name: String): Boolean = MUTATION_RE.containsMatchIn(name)
 
 /**
  * Throws when [response] reports a failure: errors without data for a read, any error or

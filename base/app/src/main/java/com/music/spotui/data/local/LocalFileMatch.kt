@@ -42,8 +42,30 @@ object LocalFileMatch {
     /** [songs] with their local-file rows switched to the matching device files, where there are. */
     fun resolve(songs: List<SongsModel>, files: List<LocalTrack>): List<SongsModel> {
         if (files.isEmpty() || songs.none { it.isUnmatchedLocal }) return songs
+        val byTitle = HashMap<String, MutableList<Pair<LocalTrack, String>>>(files.size)
+        for (file in files) {
+            val t = norm(file.title)
+            if (t.isNotEmpty()) byTitle.getOrPut(t) { ArrayList(2) }.add(file to norm(file.artist))
+        }
         return songs.map { s ->
-            if (!s.isUnmatchedLocal) s else find(s, files)?.let { f ->
+            if (!s.isUnmatchedLocal) return@map s
+            val candidates = byTitle[norm(s.title)] ?: return@map s
+            val artist = norm(s.singer)
+            var best: LocalTrack? = null
+            var bestDiff = Long.MAX_VALUE
+            for ((file, fileArtist) in candidates) {
+                if (artist.isNotEmpty() && fileArtist.isNotEmpty() && fileArtist !in artist && artist !in fileArtist) continue
+                val diff = if (s.durationMs > 0 && file.durationMs > 0) {
+                    val d = kotlin.math.abs(file.durationMs - s.durationMs)
+                    if (d > TOLERANCE_MS) continue
+                    d
+                } else 0L
+                if (best == null || diff < bestDiff) {
+                    best = file
+                    bestDiff = diff
+                }
+            }
+            best?.let { f ->
                 s.copy(
                     id = (key(f).hashCode() and 0x7fffffff),
                     url = key(f),

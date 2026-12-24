@@ -148,21 +148,31 @@ object MelFrontend {
         cancelled: () -> Boolean,
     ) {
         val re = DoubleArray(FFT_N); val im = DoubleArray(FFT_N); val mag = DoubleArray(FFT_N / 2 + 1)
+        val halfFft = FFT_N / 2
+        val inv32 = 1.0 / 32.0
         for (idx in 0 until chunkFrames) {
             val t = startFrame + idx
             if (t !in 0 until totalFrames) continue
             if (idx and 63 == 0 && cancelled()) throw InterruptedException("analysis cancelled")
-            for (i in 0 until FFT_N) {
-                var at = t * HOP + i - FFT_N / 2
-                while (at < 0 || at >= n) at = if (at < 0) -at else 2 * n - 2 - at
-                re[i] = mono[from + at] * window[i]; im[i] = 0.0
+            val frameStart = t * HOP - halfFft
+            if (frameStart >= 0 && frameStart + FFT_N <= n) {
+                val srcBase = from + frameStart
+                for (i in 0 until FFT_N) re[i] = mono[srcBase + i] * window[i]
+            } else {
+                for (i in 0 until FFT_N) {
+                    var at = frameStart + i
+                    while (at < 0 || at >= n) at = if (at < 0) -at else 2 * n - 2 - at
+                    re[i] = mono[from + at] * window[i]
+                }
             }
+            java.util.Arrays.fill(im, 0.0)
             fft.transform(re, im)
-            for (k in 0..FFT_N / 2) mag[k] = sqrt(re[k] * re[k] + im[k] * im[k]) / 32.0
+            for (k in 0..halfFft) mag[k] = sqrt(re[k] * re[k] + im[k] * im[k]) * inv32
             val base = idx * MELS
             for (m in 0 until MELS) {
                 var s = 0.0
-                for (k in first[m] until last[m]) s += mag[k] * filters[m][k]
+                val fm = filters[m]
+                for (k in first[m] until last[m]) s += mag[k] * fm[k]
                 flat[base + m] = Math.log1p(1000 * s).toFloat()
             }
         }
@@ -170,19 +180,30 @@ object MelFrontend {
 
     private fun slice(mono: FloatArray, from: Int, n: Int, out: Array<FloatArray>, t0: Int, t1: Int, cancelled: () -> Boolean) {
         val re = DoubleArray(FFT_N); val im = DoubleArray(FFT_N); val mag = DoubleArray(FFT_N / 2 + 1)
+        val halfFft = FFT_N / 2
+        val inv32 = 1.0 / 32.0
         for (t in t0 until t1) {
             if (t and 63 == 0 && cancelled()) throw InterruptedException("analysis cancelled")
-            for (i in 0 until FFT_N) {
-                var at = t * HOP + i - FFT_N / 2
-                while (at < 0 || at >= n) at = if (at < 0) -at else 2 * n - 2 - at
-                re[i] = mono[from + at] * window[i]; im[i] = 0.0
+            val frameStart = t * HOP - halfFft
+            if (frameStart >= 0 && frameStart + FFT_N <= n) {
+                val srcBase = from + frameStart
+                for (i in 0 until FFT_N) re[i] = mono[srcBase + i] * window[i]
+            } else {
+                for (i in 0 until FFT_N) {
+                    var at = frameStart + i
+                    while (at < 0 || at >= n) at = if (at < 0) -at else 2 * n - 2 - at
+                    re[i] = mono[from + at] * window[i]
+                }
             }
+            java.util.Arrays.fill(im, 0.0)
             fft.transform(re, im)
-            for (k in 0..FFT_N / 2) mag[k] = sqrt(re[k] * re[k] + im[k] * im[k]) / 32.0
+            for (k in 0..halfFft) mag[k] = sqrt(re[k] * re[k] + im[k] * im[k]) * inv32
+            val row = out[t]
             for (m in 0 until MELS) {
                 var s = 0.0
-                for (k in first[m] until last[m]) s += mag[k] * filters[m][k]
-                out[t][m] = Math.log1p(1000 * s).toFloat()
+                val fm = filters[m]
+                for (k in first[m] until last[m]) s += mag[k] * fm[k]
+                row[m] = Math.log1p(1000 * s).toFloat()
             }
         }
     }

@@ -68,16 +68,25 @@ object BeatTracker {
         val maxLag = min((FPS * 60 / MIN_BPM).toInt() + 1, (to - from) / 6)
         if (maxLag <= minLag + 2) return FPS * 60 / 120
         // Autocorrelation of the envelope less its mean (else every lag shares a large constant).
+        val len = to - from
         var mean = 0.0
         for (i in from until to) mean += env[i]
-        mean /= (to - from)
-        val e = DoubleArray(to - from) { env[from + it] - mean }
-        val acf = DoubleArray(4 * maxLag + 2)
-        for (lag in 0 until acf.size) {
-            var s = 0.0
-            for (i in 0 until e.size - lag) s += e[i] * e[i + lag]
-            acf[lag] = s / (e.size - lag).coerceAtLeast(1)
+        mean /= len
+        val acfLen = 4 * maxLag + 2
+        var fftSize = 2
+        while (fftSize < len + acfLen) fftSize = fftSize shl 1
+        val re = DoubleArray(fftSize)
+        val im = DoubleArray(fftSize)
+        for (i in 0 until len) re[i] = env[from + i] - mean
+        val fft = Fft(fftSize)
+        fft.transform(re, im)
+        for (k in 0 until fftSize) {
+            re[k] = re[k] * re[k] + im[k] * im[k]
+            im[k] = 0.0
         }
+        fft.transform(re, im)
+        val invN = 1.0 / fftSize
+        val acf = DoubleArray(acfLen) { lag -> (re[lag] * invN) / (len - lag).coerceAtLeast(1) }
         fun at(l: Double): Double { val i = l.toInt(); val f = l - i; return if (i + 1 >= acf.size) 0.0 else acf[i] * (1 - f) + acf[i + 1] * f }
         // Peak around a lag (onsets jitter by a frame or so).
         fun peak(l: Double): Double = maxOf(at(l - 1), at(l), at(l + 1))
@@ -105,21 +114,38 @@ object BeatTracker {
      */
     fun fit(env: FloatArray, from: Int, to: Int, period0: Double): Grid? {
         if (to - from < period0 * 8) return null
-        val s = smooth(env, 1.5)
+        return fitSmoothed(smooth(env, 1.5), from, to, period0)
+    }
+
+    internal fun fitSmoothed(s: FloatArray, from: Int, to: Int, period0: Double): Grid? {
+        if (to - from < period0 * 8) return null
         // Coarse: period within ±3 %, phase in half frames.
         var bestP = period0; var bestPhase = 0.0; var bestScore = Double.NEGATIVE_INFINITY
+        val pEnd = period0 * 1.03
+        val pStep = period0 * 0.0005
+        val fast = from >= 0 && to <= s.size
         var p = period0 * 0.97
-        while (p <= period0 * 1.03) {
+        while (p <= pEnd) {
             var ph = 0.0
             while (ph < p) {
                 var sum = 0.0; var cnt = 0
                 var t = from + ph
-                while (t < to - 1) { sum += interp(s, t); cnt++; t += p }
+                if (fast) {
+                    while (t < to - 1) {
+                        val idx = t.toInt()
+                        val f = t - idx
+                        sum += s[idx] * (1.0 - f) + s[idx + 1] * f
+                        cnt++
+                        t += p
+                    }
+                } else {
+                    while (t < to - 1) { sum += interp(s, t); cnt++; t += p }
+                }
                 val score = sum / max(1, cnt)
                 if (score > bestScore) { bestScore = score; bestP = p; bestPhase = from + ph }
                 ph += 0.5
             }
-            p += period0 * 0.0005
+            p += pStep
         }
         // Fine: least squares on the peaks next to each beat.
         var first = bestPhase; var per = bestP
@@ -127,15 +153,19 @@ object BeatTracker {
         val count = floor((to - 1 - first) / per).toInt() + 1
         if (count < 8) return null
         val peakT = DoubleArray(count); val peakW = DoubleArray(count)
+        val sLast = s.size - 1
         repeat(3) { pass ->
             val win = per * (if (pass == 0) 0.15 else 0.1)
             for (k in 0 until count) {
                 val c = first + k * per
                 val lo = max(from, floor(c - win).toInt()); val hi = min(to - 2, (c + win).toInt() + 1)
                 var at = -1; var v = 0f
-                for (i in lo..hi) if (s[i] > v && s[i] >= s.getOrElse(i - 1) { 0f } && s[i] >= s.getOrElse(i + 1) { 0f }) { v = s[i]; at = i }
+                for (i in lo..hi) {
+                    val si = s[i]
+                    if (si > v && si >= (if (i > 0) s[i - 1] else 0f) && si >= (if (i < sLast) s[i + 1] else 0f)) { v = si; at = i }
+                }
                 if (at < 0 || v <= 0f) { peakW[k] = 0.0; continue }
-                val y0 = s.getOrElse(at - 1) { v }; val y2 = s.getOrElse(at + 1) { v }
+                val y0 = if (at > 0) s[at - 1] else v; val y2 = if (at < sLast) s[at + 1] else v
                 val den = y0 - 2 * v + y2
                 peakT[k] = at + if (den != 0f) (0.5 * (y0 - y2) / den).coerceIn(-0.5, 0.5) else 0.0
                 peakW[k] = v.toDouble()
@@ -187,27 +217,37 @@ object BeatTracker {
         override fun toString() = String.format("%.2f/%.0fms/%d", steadiness, driftMs, beats)
     }
 
-    fun quality(env: FloatArray, grid: Grid, fromSec: Double, toSec: Double): Quality {
-        val s = smooth(env, 1.5)
+    fun quality(env: FloatArray, grid: Grid, fromSec: Double, toSec: Double): Quality =
+        qualitySmoothed(smooth(env, 1.5), grid, fromSec, toSec)
+
+    internal fun qualitySmoothed(s: FloatArray, grid: Grid, fromSec: Double, toSec: Double): Quality {
         val per = grid.period * FPS
         val k0 = Math.ceil(grid.index(fromSec)).toInt().coerceAtLeast(0)
         val k1 = floor(grid.index(toSec)).toInt().coerceAtMost(grid.count - 1)
         if (k1 - k0 < 8) return Quality(0.0, 999.0, max(0, k1 - k0 + 1))
         val count = k1 - k0 + 1
         val res = DoubleArray(count) { Double.NaN }; val w = DoubleArray(count)
+        val validRes = DoubleArray(count)
+        var validCount = 0
         val win = per * 0.12
+        val sLast = s.size - 1
         for (i in 0 until count) {
             val c = grid.beat(k0 + i) * FPS
             val lo = max(0, floor(c - win).toInt()); val hi = min(s.size - 2, (c + win).toInt() + 1)
             var at = -1; var v = 0f
-            for (j in lo..hi) if (s[j] > v && s[j] >= s.getOrElse(j - 1) { 0f } && s[j] >= s.getOrElse(j + 1) { 0f }) { v = s[j]; at = j }
+            for (j in lo..hi) {
+                val sj = s[j]
+                if (sj > v && sj >= (if (j > 0) s[j - 1] else 0f) && sj >= (if (j < sLast) s[j + 1] else 0f)) { v = sj; at = j }
+            }
             if (at < 0) continue
-            res[i] = at - c; w[i] = v.toDouble()
+            val r = at - c
+            res[i] = r; w[i] = v.toDouble()
+            validRes[validCount++] = r
         }
-        val valid = (0 until count).filter { !res[it].isNaN() }
-        if (valid.size < 8) return Quality(0.0, 999.0, count)
-        val offset = valid.map { res[it] }.sorted()[valid.size / 2]
-        for (i in valid) res[i] -= offset
+        if (validCount < 8) return Quality(0.0, 999.0, count)
+        java.util.Arrays.sort(validRes, 0, validCount)
+        val offset = validRes[validCount / 2]
+        for (i in 0 until count) if (!res[i].isNaN()) res[i] -= offset
         val tol = min(per * 0.05, 0.035 * FPS)
         var all = 0.0; var on = 0.0
         for (i in 0 until count) { val wi = max(w[i], 0.2); all += wi; if (!res[i].isNaN() && abs(res[i]) <= tol) on += wi }
@@ -231,13 +271,16 @@ object BeatTracker {
         val s = smooth(env, 1.5)
         val score = DoubleArray(n); val back = IntArray(n) { -1 }
         val lo = (period * 0.5).roundToInt(); val hi = (period * 2).roundToInt()
+        val penalties = DoubleArray(hi - lo + 1) {
+            val r = ln((lo + it) / period)
+            -tightness * r * r
+        }
         for (i in 0 until n) {
             var best = 0.0; var arg = -1
             for (d in lo..hi) {
                 val j = i - d
                 if (j < 0) break
-                val pen = ln(d / period).let { -tightness * it * it }
-                val v = score[j] + pen
+                val v = score[j] + penalties[d - lo]
                 if (arg < 0 || v > best) { best = v; arg = j }
             }
             score[i] = s[i] + if (arg >= 0) max(best, 0.0) else 0.0
@@ -254,14 +297,36 @@ object BeatTracker {
     }
 
     internal fun smooth(x: FloatArray, sigma: Double): FloatArray {
+        val n = x.size
+        if (n == 0) return FloatArray(0)
         val r = (sigma * 3).toInt()
         val k = DoubleArray(2 * r + 1) { exp(-0.5 * ((it - r) / sigma).let { v -> v * v }) }
         val ks = k.sum()
-        return FloatArray(x.size) { i ->
+        for (j in k.indices) k[j] /= ks
+        val out = FloatArray(n)
+        val leftEnd = min(r, n)
+        for (i in 0 until leftEnd) {
             var s = 0.0
-            for (j in -r..r) s += k[j + r] * x.getOrElse(i + j) { 0f }
-            (s / ks).toFloat()
+            val jMin = max(-r, -i)
+            val jMax = min(r, n - 1 - i)
+            for (j in jMin..jMax) s += k[j + r] * x[i + j]
+            out[i] = s.toFloat()
         }
+        val midEnd = max(leftEnd, n - r)
+        for (i in leftEnd until midEnd) {
+            var s = 0.0
+            val base = i - r
+            for (j in 0 until k.size) s += k[j] * x[base + j]
+            out[i] = s.toFloat()
+        }
+        for (i in midEnd until n) {
+            var s = 0.0
+            val jMin = max(-r, -i)
+            val jMax = min(r, n - 1 - i)
+            for (j in jMin..jMax) s += k[j + r] * x[i + j]
+            out[i] = s.toFloat()
+        }
+        return out
     }
 
     internal fun interp(x: FloatArray, t: Double): Double {

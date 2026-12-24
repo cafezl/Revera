@@ -4,7 +4,7 @@ import android.content.Context
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
+import java.util.LinkedHashMap
 
 /**
  * Disk-backed JSON snapshot cache for instant Home / Library / Search cold starts.
@@ -25,14 +25,21 @@ class FeedSnapshotCache(
     )
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val memory = ConcurrentHashMap<String, Entry>()
+    private val memoryLock = Any()
+    private val memory = object : LinkedHashMap<String, Entry>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean =
+            size > MAX_MEMORY_ENTRIES
+    }
 
     init {
         rootDir.mkdirs()
     }
 
     fun get(key: String, maxAgeMs: Long = Long.MAX_VALUE): Entry? {
-        val entry = memory[key] ?: readFromDisk(key)?.also { memory[key] = it } ?: return null
+        val cached = synchronized(memoryLock) { memory[key] }
+        val entry = cached ?: readFromDisk(key)?.also { loaded ->
+            synchronized(memoryLock) { memory[key] = loaded }
+        } ?: return null
         if (maxAgeMs != Long.MAX_VALUE && clockMs() - entry.savedAtMs > maxAgeMs) return null
         return entry
     }
@@ -44,24 +51,25 @@ class FeedSnapshotCache(
 
     fun put(key: String, payloadJson: String) {
         val entry = Entry(key = key, savedAtMs = clockMs(), payloadJson = payloadJson)
-        memory[key] = entry
+        synchronized(memoryLock) { memory[key] = entry }
+        val encoded = json.encodeToString(entry)
         val target = fileFor(key)
         val tmp = File(rootDir, "${target.name}.tmp")
         rootDir.mkdirs()
-        tmp.writeText(json.encodeToString(entry))
+        tmp.writeText(encoded)
         if (!tmp.renameTo(target)) {
-            target.writeText(json.encodeToString(entry))
+            target.writeText(encoded)
             tmp.delete()
         }
     }
 
     fun remove(key: String) {
-        memory.remove(key)
+        synchronized(memoryLock) { memory.remove(key) }
         fileFor(key).delete()
     }
 
     fun clear() {
-        memory.clear()
+        synchronized(memoryLock) { memory.clear() }
         rootDir.listFiles()?.forEach { it.delete() }
     }
 
@@ -74,13 +82,15 @@ class FeedSnapshotCache(
     }
 
     private fun fileFor(key: String): File {
-        val safe = key.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)
+        val safe = key.replace(SAFE_KEY_REGEX, "_").take(80)
         val hash = key.hashCode().toUInt().toString(16)
         return File(rootDir, "${safe}_$hash.json")
     }
 
     companion object {
         const val DEFAULT_TTL_MS = 30L * 60L * 1000L
+        private const val MAX_MEMORY_ENTRIES = 32
+        private val SAFE_KEY_REGEX = Regex("[^a-zA-Z0-9._-]")
 
         fun fromContext(context: Context): FeedSnapshotCache =
             FeedSnapshotCache(File(context.noBackupFilesDir, "feed_snapshots"))

@@ -33,6 +33,7 @@ import com.music.spotui.ui.screens.shareDiagnosticReport
 import com.music.spotui.ui.theme.AppAccent
 import com.music.spotui.ui.theme.AppSans
 import com.music.spotui.ui.theme.AppText
+import kotlinx.coroutines.launch
 
 /**
  * A failed sign-in had no way to a diagnostic report: the export lives in the settings, which
@@ -41,9 +42,13 @@ import com.music.spotui.ui.theme.AppText
  */
 fun sendLoginReport(context: android.content.Context) {
     MyspotiRuntime.host.noteLoginPage {
-        val file = runCatching { DiagnosticReport.export(context) }.getOrNull()
-        if (file != null) shareDiagnosticReport(context, file)
-        else android.widget.Toast.makeText(context, context.getString(R.string.diagnostic_export_failed), android.widget.Toast.LENGTH_SHORT).show()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            val file = runCatching { DiagnosticReport.export(context) }.getOrNull()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                if (file != null) shareDiagnosticReport(context, file)
+                else android.widget.Toast.makeText(context, context.getString(R.string.diagnostic_export_failed), android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 }
 

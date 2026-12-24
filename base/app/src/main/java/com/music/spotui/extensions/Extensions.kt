@@ -591,7 +591,19 @@ object Extensions {
     }
 
     /** Moves [id] (an extension, or [ACCOUNT_SOURCE]) up (negative [delta]) or down in the order the source [action] asks in. */
-    fun moveSource(action: Action, id: String, delta: Int) = update { r -> r.move(action.key, savedLine(r, action), id, delta) }
+    fun moveSource(action: Action, id: String, delta: Int) {
+        update { r -> r.move(action.key, savedLine(r, action), id, delta) }
+        if (action == Action.LYRICS_PROVIDE) {
+            scope.launch { com.music.spotui.data.api.LyricsApi.sourcesChanged(keepFound = false) }
+        }
+    }
+
+    /** User-configured lyrics provider order, mapped to LyricsApi source IDs (built-in short names and ext:<id>). */
+    fun lyricsOrder(): List<String> = _registry.value.let { r ->
+        savedLine(r, Action.LYRICS_PROVIDE).map { id ->
+            if (BuiltinExtensions.contains(id)) id.removePrefix("app.revera.builtin.lyrics.") else "ext:$id"
+        }
+    }
 
     private val _sessionSource = MutableStateFlow<String?>(null)
 
@@ -1089,7 +1101,8 @@ object Extensions {
         }
         // The same song as a download asks with: its ISRC, which an extension matches recordings by.
         val withIsrc = withIsrc(track)
-        val noIsrcCold = withIsrc.isrc.isNullOrBlank() && !app.myspoti.host.android.MyspotiRuntime.api.ready.value
+        val noIsrcCold = com.music.spotui.data.preferences.SpotifyAudioSourcePref.on &&
+            withIsrc.isrc.isNullOrBlank() && !app.myspoti.host.android.MyspotiRuntime.api.ready.value
         if (noIsrcCold && withIsrc.title.isBlank()) {
             attempts.update(attempt) { it.copy(fallback = "Spotify: no ISRC yet (Spotify not ready)") }
             return null
@@ -1197,19 +1210,23 @@ object Extensions {
 
     fun forgetAudioMiss(trackId: String) = misses.forget(trackId)
 
-    fun streamingPolicyChanged() = misses.clear()
+    fun streamingPolicyChanged() {
+        misses.clear()
+        refreshProvided()
+    }
 
     private val isrcs = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** [track] with its ISRC from Spotify's catalogue when it lacks one (kept; at most 3 s to ask). */
     private suspend fun withIsrc(track: TrackInfo): TrackInfo {
         if (!track.isrc.isNullOrBlank() || track.id.isBlank() || !track.uri.startsWith("spotify:track:")) return track
-        // Kept on disk: right after a relaunch Spotify's page is not ready for a second or two, the
-        // ISRC lookup failed, and an extension that matches by ISRC (the Tidal pool) said "not found"
-        // at once: the resume went to Spotify (reported, again and again). A song never seen waits
-        // for Spotify to be ready instead.
+        val cached = isrcs[track.id] ?: savedIsrc(track.id)?.also { isrcs[track.id] = it }
+        if (cached != null) return track.copy(isrc = cached)
+        if (!com.music.spotui.data.preferences.SpotifyAudioSourcePref.on && !app.myspoti.host.android.MyspotiRuntime.api.ready.value) {
+            return track
+        }
         val waitMs = if (app.myspoti.host.android.MyspotiRuntime.api.ready.value) ISRC_WAIT_MS else ISRC_COLD_WAIT_MS
-        val known = isrcs[track.id] ?: savedIsrc(track.id)?.also { isrcs[track.id] = it } ?: runCatching {
+        val known = runCatching {
             kotlinx.coroutines.withTimeout(waitMs) {
                 val api = app.myspoti.host.android.MyspotiRuntime.api
                 api.ready.first { it }

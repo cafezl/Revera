@@ -59,8 +59,12 @@ object ScreenCache {
     /** Keeps the [keep] most recent album pages on storage and deletes the others. */
     fun pruneAlbumPages(keep: Int) {
         io.launch {
-            dir.listFiles { f -> f.name.startsWith("album_page_") && f.name.endsWith(".json") }
-                ?.sortedByDescending { it.lastModified() }?.drop(keep)?.forEach { it.delete() }
+            val files = dir.listFiles { f -> f.name.startsWith("album_page_") && f.name.endsWith(".json") } ?: return@launch
+            if (files.size <= keep) return@launch
+            files.map { it to it.lastModified() }
+                .sortedByDescending { it.second }
+                .drop(keep)
+                .forEach { (f, _) -> f.delete() }
         }
     }
 
@@ -81,8 +85,12 @@ object ScreenCache {
     /** Keeps the [keep] most recent pages on storage and deletes the others. */
     fun prunePages(keep: Int) {
         io.launch {
-            dir.listFiles { f -> f.name.startsWith("page_") && f.name.endsWith(".json") }
-                ?.sortedByDescending { it.lastModified() }?.drop(keep)?.forEach { it.delete() }
+            val files = dir.listFiles { f -> f.name.startsWith("page_") && f.name.endsWith(".json") } ?: return@launch
+            if (files.size <= keep) return@launch
+            files.map { it to it.lastModified() }
+                .sortedByDescending { it.second }
+                .drop(keep)
+                .forEach { (f, _) -> f.delete() }
         }
     }
 

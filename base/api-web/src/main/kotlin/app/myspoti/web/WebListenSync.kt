@@ -328,8 +328,13 @@ class WebListenSync(
     }
 
     private fun recentUris(): List<String> {
+        if (recentPlays.isEmpty()) return emptyList()
         val since = clock() - RECENT_MS
-        return recentPlays.filter { it.second >= since }.map { it.first }
+        val out = ArrayList<String>(recentPlays.size)
+        for (entry in recentPlays) {
+            if (entry.second >= since) out.add(entry.first)
+        }
+        return out
     }
 
     override fun stop(reason: String, pauseRemote: Boolean): Boolean {
@@ -401,11 +406,11 @@ class WebListenSync(
         watchJob = scope.launch {
             while (true) {
                 delay(timing.watchMs)
+                val now = clock()
                 val w = want
                 val expects = running && w != null && !w.paused && landed && pageUsable() && !pendingStart && !stalled &&
-                    gaveUp != w.uri && failedUri != w.uri && clock() >= recoverUntil && host.local()?.audible == true
-                if (!watch.stalled(clock(), expects)) continue
-                val now = clock()
+                    gaveUp != w.uri && failedUri != w.uri && now >= recoverUntil && host.local()?.audible == true
+                if (!watch.stalled(now, expects)) continue
                 if (stallReloadAt > 0 && now - stallReloadAt < timing.pageReloadGapMs) continue
                 stallReloadAt = now
                 log("the page's playback stands still: loaded again, ${w?.uri} put back once it is ready")

@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,6 +106,15 @@ private fun CategoryGrid(entries: List<LibraryEntry>, navController: NavControll
         Box(modifier = Modifier.padding(20.dp, 40.dp)) { Snackbar(showMessage = stringResource(R.string.nothing_here)) }
         return
     }
+    val keys = remember(entries) {
+        val seen = HashMap<String, Int>(entries.size)
+        entries.map { entry ->
+            val base = entry.uri.ifBlank { entry.spotifyId.ifBlank { entry.name } }
+            val n = (seen[base] ?: 0) + 1
+            seen[base] = n
+            if (n == 1) base else "$base#$n"
+        }
+    }
     LazyVerticalGrid(
         columns = GridCells.Fixed(com.music.spotui.ui.components.windowSize().columns(2, 200.dp)),
         contentPadding = PaddingValues(12.dp, 8.dp, 12.dp, com.music.spotui.ui.components.bottomBarsSpace()),
@@ -112,7 +122,8 @@ private fun CategoryGrid(entries: List<LibraryEntry>, navController: NavControll
         verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        items(entries) { entry ->
+        items(entries.size, key = { keys[it] }, contentType = { "category_card" }) { idx ->
+            val entry = entries[idx]
             Column(
                 modifier = Modifier.pressable(0.96f, onPressHint = { if (entry.isPlaylist) ContextViewModel.prefetch("playlist", entry.spotifyId) }) {
                     navController.navigate(categoryEntryRoute(entry))

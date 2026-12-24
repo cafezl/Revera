@@ -47,14 +47,18 @@ object SponsorSkip {
     private val cache = object : LinkedHashMap<String, List<SponsorSegments.Segment>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SponsorSegments.Segment>>?) = size > CACHE_SIZE
     }
+    private val initialized = java.util.concurrent.atomic.AtomicBoolean(false)
     private var lookup: Job? = null
     private var lookupUri = ""
     private var failedAt = 0L
     private var trackerUri = ""
-    private var trackerKey = ""
+    private var trackerDuration = -1L
+    private var trackerCategories: Set<String> = emptySet()
+    private var trackerSegmentCount = -1
     private var tracker: SkipTracker? = null
 
     fun init() {
+        if (!initialized.compareAndSet(false, true)) return
         MyspotiRuntime.scope.launch(Dispatchers.Main) {
             while (true) {
                 // Off, or no episode playing: nothing to look at until that changes (it looked
@@ -80,13 +84,14 @@ object SponsorSkip {
         val categories = SponsorBlockPref.categories()
         // Rebuilt when the episode, its length (known after it starts) or the categories change;
         // the same episode keeps what it skipped.
-        val key = "$duration|${categories.sorted()}|${segments.size}"
-        if (uri != trackerUri || key != trackerKey) {
+        if (uri != trackerUri || duration != trackerDuration || categories != trackerCategories || segments.size != trackerSegmentCount) {
             val keep = uri == trackerUri
             val usable = SponsorSegments.usable(segments, duration, categories)
             tracker = if (keep && tracker?.segments == usable) tracker else SkipTracker(usable)
             trackerUri = uri
-            trackerKey = key
+            trackerDuration = duration
+            trackerCategories = categories.toSet()
+            trackerSegmentCount = segments.size
         }
         val t = tracker ?: return IDLE_MS
         if (t.segments.isEmpty() || !SongPlayer.isPlaying() || SongPlayer.isBuffering || SongPlayer.adPlaying) return IDLE_MS
@@ -145,13 +150,14 @@ object SponsorSkip {
             .build()
     }
 
+    private val categoriesParam: String = SponsorSegments.ALL_CATEGORIES.joinToString(",", "[", "]") { "\"$it\"" }
+
     /** One hash-prefix request; the entry of [id] in it (empty: none), or null when it failed. */
     private fun fetch(id: String, service: String): List<SponsorSegments.Segment>? {
-        val categories = SponsorSegments.ALL_CATEGORIES.joinToString(",", "[", "]") { "\"$it\"" }
         val url = okhttp3.HttpUrl.Builder().scheme("https").host(SERVER.removePrefix("https://"))
             .addPathSegments("api/skipSegments").addPathSegment(SponsorSegments.hashPrefix(id))
             .addQueryParameter("service", service)
-            .addQueryParameter("categories", categories)
+            .addQueryParameter("categories", categoriesParam)
             .addQueryParameter("actionTypes", "[\"skip\"]")
             .build()
         val request = Request.Builder().url(url).header("X-CLIENT-NAME", "Revera").build()
