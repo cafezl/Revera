@@ -898,7 +898,7 @@ private fun ContextHeader(
                 if (onSpotify || p.uri.startsWith("ytmusic:")) {
                     val ids = p.tracks.map(com.music.spotui.data.offline.OfflineSongKey::of).filter { it.isNotBlank() }.distinct()
                     val downloadedCount = ids.count {
-                        OfflineStore.isDownloaded(it) || OfflineStore.status[it] == OfflineStatus.Unavailable
+                        OfflineStore.isDownloaded(it) || OfflineStore.status[it] is OfflineStatus.Unavailable
                     }
                     val busy = ids.any {
                         val st = OfflineStore.status[it]

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,7 +67,9 @@ import com.music.spotui.data.offline.OfflineStore
 import com.music.spotui.di.LocalPlayer
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.components.DownloadBadge
+import com.music.spotui.ui.components.FailedDownloadActionChips
 import com.music.spotui.ui.components.animatedRow
+import com.music.spotui.ui.components.failureReasonText
 import com.music.spotui.ui.components.pressable
 import com.music.spotui.ui.theme.AppBackground
 
@@ -102,6 +105,14 @@ fun DownloadsScreen(navController: NavController) {
             waiting.count {
                 val s = OfflineStore.status[it.trackId]
                 s == OfflineStatus.Queued || s is OfflineStatus.Downloading
+            }
+        }
+    }
+    val failedCount by remember {
+        derivedStateOf {
+            waiting.count {
+                val s = OfflineStore.status[it.trackId]
+                s is OfflineStatus.Failed || s is OfflineStatus.Unavailable
             }
         }
     }
@@ -207,36 +218,62 @@ fun DownloadsScreen(navController: NavController) {
                         tint = AppText.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
                 }
             }
+            if (failedCount > 0) item(key = "retry_all_failed") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(8.dp)).background(com.music.spotui.ui.theme.AppAccent.copy(alpha = 0.14f))
+                        .pressable(0.98f) { OfflineDownloader.retryAllFailed() }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.downloads_retry_all_failed_title, failedCount), color = AppText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(stringResource(R.string.downloads_retry_all_failed_detail), color = AppMuted, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Icon(Icons.Default.Refresh, stringResource(R.string.downloads_retry_all_failed_title, failedCount),
+                        tint = com.music.spotui.ui.theme.AppAccent, modifier = Modifier.size(20.dp))
+                }
+            }
             // Songs still on their way (or that could not be downloaded).
             items(waiting, key = { "w:" + it.trackId }, contentType = { "waiting_row" }) { r ->
                 val status = OfflineStore.status[r.trackId]
-                val problem = status == OfflineStatus.Failed || status == OfflineStatus.Unavailable
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                val problem = status is OfflineStatus.Failed || status is OfflineStatus.Unavailable
+                Column(
                     modifier = animatedRow().fillMaxWidth()
-                        .pressable(0.97f) { if (status == OfflineStatus.Failed) OfflineDownloader.retry(r.trackId) }
+                        .pressable(0.97f) { if (problem) OfflineDownloader.retry(r.trackId) }
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
-                    GlideImage(
-                        model = r.coverUrl, contentDescription = null, contentScale = ContentScale.Crop,
-                        loading = placeholder(R.drawable.placeholder), failure = placeholder(R.drawable.placeholder),
-                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
-                    )
-                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
-                        Text(r.title, color = AppText.copy(alpha = 0.6f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val line = when (status) {
-                            OfflineStatus.Unavailable -> stringResource(R.string.download_unavailable)
-                            OfflineStatus.Failed -> (OfflineStore.qualityFailures[r.trackId]?.let { stringResource(R.string.download_quality_unavailable, stringResource(com.music.spotui.data.offline.DownloadQualityText.name(it))) }
-                                ?: OfflineStore.notAnswering[r.trackId]?.let { stringResource(R.string.download_source_not_answering, it) }
-                                ?: stringResource(R.string.download_badge_error_content_description)) + " · " + stringResource(R.string.download_retry)
-                            else -> stringResource(R.string.download_notification_downloading)
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        GlideImage(
+                            model = r.coverUrl, contentDescription = null, contentScale = ContentScale.Crop,
+                            loading = placeholder(R.drawable.placeholder), failure = placeholder(R.drawable.placeholder),
+                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
+                        )
+                        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                            Text(r.title, color = AppText.copy(alpha = 0.6f), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                failureReasonText(r.trackId, status),
+                                color = if (problem) AppDestructive else AppMuted,
+                                fontSize = 13.sp,
+                                maxLines = if (problem) 2 else 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        Text(line, color = if (problem) AppDestructive else AppMuted, fontSize = 13.sp, maxLines = if (problem) 2 else 1, overflow = TextOverflow.Ellipsis)
+                        DownloadBadge(status, size = 20.dp)
+                        Spacer(Modifier.width(16.dp))
+                        Icon(Icons.Default.Close, stringResource(R.string.download_cancel), tint = AppText.copy(alpha = 0.7f),
+                            modifier = Modifier.size(24.dp).pressable(0.96f) { OfflineDownloader.cancel(r.trackId) })
                     }
-                    DownloadBadge(status, size = 20.dp)
-                    Spacer(Modifier.width(16.dp))
-                    Icon(Icons.Default.Close, stringResource(R.string.download_cancel), tint = AppText.copy(alpha = 0.7f),
-                        modifier = Modifier.size(24.dp).pressable(0.96f) { OfflineDownloader.cancel(r.trackId) })
+                    if (problem) {
+                        FailedDownloadActionChips(
+                            request = r,
+                            status = status,
+                            navController = navController,
+                            context = context,
+                            modifier = Modifier.padding(start = 60.dp, top = 6.dp),
+                        )
+                    }
                 }
             }
             if (lists.isNotEmpty()) item(key = "lists_title", contentType = "section_title") { SectionTitle(stringResource(R.string.downloads_lists)) }

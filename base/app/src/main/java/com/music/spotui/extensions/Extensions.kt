@@ -92,7 +92,7 @@ object Extensions {
      * No download source had the song and one could not answer now, or was not asked: the song is
      * worth trying again. [sources]: the names of those sources, for the song's row.
      */
-    class NotAnswering(message: String, val sources: List<String> = emptyList()) : java.io.IOException(message)
+    class NotAnswering(message: String, val sources: List<String> = emptyList(), val sourceIds: List<String> = emptyList()) : java.io.IOException(message)
 
     // Every hook's time is in [HookBudgets], shared with the desktop runner (`myspoti-ext`).
     /** A lyrics hook call. */
@@ -956,7 +956,7 @@ object Extensions {
             if (silent.isNotEmpty()) {
                 val why = silent.joinToString("; ") { it.second }
                 AppLog.d("download: ${track.title} not found, not marked unavailable: $why")
-                throw NotAnswering(why, silent.map { (id, _) -> manifest(id)?.name ?: id }.distinct())
+                throw NotAnswering(why, silent.map { (id, _) -> manifest(id)?.name ?: id }.distinct(), silent.map { it.first }.distinct())
             }
         }
         return taken

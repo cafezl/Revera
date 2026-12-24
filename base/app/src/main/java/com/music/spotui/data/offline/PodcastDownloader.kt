@@ -230,11 +230,11 @@ object PodcastDownloader {
             } catch (e: Unavailable) {
                 Log.i(TAG, "${r.title}: ${e.message}")
                 toast(e.messageRes)
-                OfflineStatus.Unavailable
+                OfflineStatus.Unavailable(reason = e.message)
             } catch (t: Throwable) {
                 Log.w(TAG, "${r.title} failed", t)
                 toast(app.myspoti.engine.R.string.podcast_download_failed)
-                OfflineStatus.Failed
+                OfflineStatus.Failed(reason = t.message)
             }
             synchronized(pending) { pending.remove(r.trackId); savePending() }
             if (outcome != null) setStatus(r.trackId, outcome)
