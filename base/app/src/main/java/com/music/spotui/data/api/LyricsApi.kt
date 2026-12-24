@@ -235,7 +235,7 @@ object LyricsApi {
             runCatching { com.music.spotui.extensions.Extensions.lyricsSources() }.getOrDefault(emptyList())
                 .forEach { (id, name) -> add(Source("ext:$id", name)) }
         }
-        return if (order.isEmpty()) list else list.sortedBy { LyricsOrder.rank(it.id, order) }
+        return LyricsOrder.sortByOrder(list, order) { it.id }
     }
 
     /** The [Source.id] the shown [lyrics] came from, or null when it cannot tell (an extension's own provider name). */
@@ -546,10 +546,6 @@ object LyricsApi {
         val title = cleanTitle(track.title)
         val artist = track.artist.substringBefore(",").trim()
         val durationMs = track.durationMs
-        val spotifyRank = LyricsOrder.rank("spotify", order)
-        val amllRank = LyricsOrder.rank("amll", order)
-        val tier2Ids = listOf("betterlyrics", "lyricsplus", "lrcred", "kugou", "netease")
-        val tier2MinRank = tier2Ids.minOf { LyricsOrder.rank(it, order) }
 
         val spotify = async { fromSpotify(track) }
         val amll = if (track.trackId.isNotBlank()) {
@@ -560,7 +556,8 @@ object LyricsApi {
         val lines = if (sp == null) async {
             lineFallbacks(track)?.also { showEarly(track, it) }
         } else null
-        if (sp != null && sp.wordSynced && sp.uncapped && spotifyRank <= amllRank && spotifyRank <= tier2MinRank) {
+        val spUncappedWords = sp != null && sp.wordSynced && sp.uncapped
+        if (spUncappedWords && LyricsOrder.spotifyWinsWordEarly(order)) {
             if (LyricsExtras.hasBacks(sp) || amll == null) {
                 amll?.cancel()
                 return@coroutineScope sp
@@ -568,7 +565,7 @@ object LyricsApi {
             return@coroutineScope withBacks(sp, amll)
         }
         val amllWords = amll?.await()?.takeIf { it.wordSynced }
-        if (amllWords != null && amllRank <= tier2MinRank && (sp == null || !sp.wordSynced || !sp.uncapped || amllRank < spotifyRank)) {
+        if (amllWords != null && LyricsOrder.amllWinsWordEarly(order, spUncappedWords)) {
             val aligned = alignTo(amllWords, sp)?.copy(colors = sp?.colors)
             if (aligned != null) return@coroutineScope aligned
         }
@@ -587,12 +584,11 @@ object LyricsApi {
             "netease" to netease.await()?.takeIf { it.wordSynced },
             "kugou" to kugou.await()?.takeIf { it.wordSynced },
         )
-        val winner = (if (order.isEmpty()) candidates else candidates.sortedBy { LyricsOrder.rank(it.first, order) })
-            .firstNotNullOfOrNull { (id, found) -> found?.let { id to it } }
+        val winner = LyricsOrder.pickPreferred(candidates, order)
         when {
             winner != null && winner.first == "spotify" -> withBacks(winner.second, better, plus, red)
             winner != null -> alignTo(winner.second, sp)?.copy(colors = sp?.colors)?.let { withBacks(it, better, plus, red) } ?: sp
-            sp != null && (order.isEmpty() || spotifyRank <= LyricsOrder.rank("lrclib", order)) -> sp
+            sp != null && LyricsOrder.preferSpotifyOverLrclib(order) -> sp
             else -> lines?.await() ?: sp
         }
     }
@@ -648,8 +644,8 @@ object LyricsApi {
             val title = cleanTitle(track.title)
             val artist = track.artist.substringBefore(",").trim()
             val durationSec = (track.durationMs / 1000).toInt()
-            val netease = if (extraSources || LyricsOrder.rank("netease", order) < Int.MAX_VALUE) async { asking("netease", track) { fromNetEase(title, artist, durationSec) } } else null
-            val genius = if ((extraSources || LyricsOrder.rank("genius", order) < Int.MAX_VALUE) && geniusOn) async { asking("genius", track) { fromGenius(title, artist) } } else null
+            val netease = if (LyricsOrder.shouldQueryOptIn("netease", extraSources, order)) async { asking("netease", track) { fromNetEase(title, artist, durationSec) } } else null
+            val genius = if (LyricsOrder.shouldQueryOptIn("genius", extraSources, order) && geniusOn) async { asking("genius", track) { fromGenius(title, artist) } } else null
             val lrclib = asking("lrclib", track) {
                 val exact = async { lrclibGet(title, artist, track.album, durationSec) }
                 val fuzzy = async { lrclibSearch(true, title, artist, durationSec) }
@@ -657,9 +653,10 @@ object LyricsApi {
                     ?: lrclibSearch(false, title, artist, durationSec)
             }
             val ne = netease?.await()
-            val syncedCandidates = listOf("lrclib" to lrclib?.takeIf { it.synced }, "netease" to ne?.takeIf { it.synced })
-            val bestSynced = (if (order.isEmpty()) syncedCandidates else syncedCandidates.sortedBy { LyricsOrder.rank(it.first, order) })
-                .firstNotNullOfOrNull { (id, found) -> found?.let { id to it } }
+            val bestSynced = LyricsOrder.pickPreferred(
+                listOf("lrclib" to lrclib?.takeIf { it.synced }, "netease" to ne?.takeIf { it.synced }),
+                order,
+            )
             when {
                 bestSynced != null && bestSynced.first == "lrclib" -> LyricsExtras.carry(bestSynced.second, ne)
                 bestSynced != null -> bestSynced.second

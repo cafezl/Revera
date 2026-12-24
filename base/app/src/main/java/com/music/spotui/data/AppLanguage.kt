@@ -34,6 +34,10 @@ object AppLanguage {
         )
     }
 
+    internal fun resetCache() {
+        cachedTag = null
+    }
+
     /** The language's name in itself ("Français", "Deutsch"…). */
     fun nativeName(tag: String): String {
         val locale = Locale.forLanguageTag(tag)
