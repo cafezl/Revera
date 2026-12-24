@@ -1,0 +1,2 @@
+# Bundled extension sources are compared byte-for-byte against LF-packaged zips in BuiltinLyricsTest.
+base/builtin-extensions/** text eol=lf

@@ -674,4 +674,12 @@ object MixPlanner {
         val beats = max(16.0, abs(speed - 1) / 0.001)
         return if (abs(speed - 1) < 1e-4) 0.0 else (beats * period).let { (it * 10).roundToInt() / 10.0 }
     }
+
+    private fun TrackAnalysis.barFrom(i: Int, t: Double): Int {
+        var j = i
+        while (j + 1 < bars && barStarts[j + 1] <= t) j++
+        return j
+    }
+
+    private fun TrackAnalysis.riskAt(i: Int): Float = if (i < barVocalRisk.size) barVocalRisk[i] else 0f
 }
