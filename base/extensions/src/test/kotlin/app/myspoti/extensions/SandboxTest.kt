@@ -300,10 +300,10 @@ class SandboxTest {
         val threw = runtime("myspoti.provide('status', function () { throw new Error('server down'); });", m).use { ExtensionStatus.probe(it, 3_000) }
         assertTrue(threw.live)
         assertEquals("unknown", threw.state)
-        assertTrue(threw.detail!!, threw.detail!!.contains("server down"))
+        assertTrue(threw.detail!!, threw.detail.contains("server down"))
         val late = runtime("myspoti.provide('status', function () { while (true) {} });", m).use { ExtensionStatus.probe(it, 300) }
         assertEquals("unknown", late.state)
-        assertTrue(late.detail!!, late.detail!!.contains("longer than 300 ms"))
+        assertTrue(late.detail!!, late.detail.contains("longer than 300 ms"))
         assertEquals("unknown", runtime("myspoti.provide('status', function () { return 'yes'; });", m).use { ExtensionStatus.probe(it, 3_000) }.state)
         assertEquals("unknown", runtime("myspoti.provide('status', function () { return { detail: 'no live' }; });", m).use { ExtensionStatus.probe(it, 3_000) }.state)
         // Only an explicit live: false is inactive.

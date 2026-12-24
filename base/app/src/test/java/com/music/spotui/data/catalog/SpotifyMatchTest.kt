@@ -103,9 +103,8 @@ class SpotifyMatchTest {
         assertEquals(SpotifyMatch.Absent, SpotifyMatch.lookup(sourceTrack.uri, browsing, ProviderChain(listOf(spotify))))
     }
 
-    @Test(expected = CancellationException::class) fun cancelledCatalogLookupDoesNotBecomeAMissingRecording(): Unit = runBlocking {
+    @Test(expected = CancellationException::class) fun cancelledCatalogLookupDoesNotBecomeAMissingRecording(): Unit = runBlocking<Unit> {
         val deezer = Provider("deezer", Hit(sourceTrack)).apply { failure = CancellationException("new selection") }
         SpotifyMatch.lookup(sourceTrack.uri, ProviderChain(listOf(deezer)), ProviderChain(listOf(Provider("spotify", Hit(spotifyTrack)))))
-        Unit
     }
 }

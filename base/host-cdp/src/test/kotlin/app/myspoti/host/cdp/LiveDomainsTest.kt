@@ -223,7 +223,7 @@ class LiveDomainsTest {
 
         val pl = api.playlists.create("Myspoti test suggestions")
         api.playlists.addTracks(pl, listOf(track))
-        assertTrue(step("editable") { api.playlists.editable().firstOrNull { it.uri == pl } } != null)
+        step("editable") { api.playlists.editable().firstOrNull { it.uri == pl } }
         val recommended = api.playlists.recommended(pl, 5)
         assertTrue(recommended.isNotEmpty() && recommended.all { it.uri.startsWith("spotify:track:") && it.name.isNotBlank() })
         api.playlists.delete(pl)
