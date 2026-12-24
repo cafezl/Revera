@@ -333,6 +333,8 @@ private class DrawBackdropNode(
                     if (padding != 0f) IntOffset(-padding.toInt(), -padding.toInt())
                     else IntOffset.Zero
                 drawRecordedBackdrop()
+            }.onFailure { err ->
+                BackdropSafeMode.recordRenderFailure("drawBackdrop", err)
             }
         }
     }
@@ -383,19 +385,23 @@ private class DrawBackdropNode(
         onDrawFront?.invoke(this)
 
         exportedBackdrop?.graphicsLayer?.let { layer ->
-            recordLayer(this@DrawBackdropNode, layer) {
-                // Inside the surface's own shape, as on screen: a lens lifted past the bar's edge
-                // would otherwise show the blur's padding as a square of glass around it.
-                val clip = exportClipCache.path(shapeProvider.shape.createOutline(size, layoutDirection, this@recordLayer))
-                clipPath(clip) {
-                    onDrawBehind?.invoke(this)
-                    drawRecordedBackdrop()
-                    onDrawSurface?.invoke(this)
-                    onDrawFront?.invoke(this)
+            runCatching {
+                recordLayer(this@DrawBackdropNode, layer) {
+                    // Inside the surface's own shape, as on screen: a lens lifted past the bar's edge
+                    // would otherwise show the blur's padding as a square of glass around it.
+                    val clip = exportClipCache.path(shapeProvider.shape.createOutline(size, layoutDirection, this@recordLayer))
+                    clipPath(clip) {
+                        onDrawBehind?.invoke(this)
+                        drawRecordedBackdrop()
+                        onDrawSurface?.invoke(this)
+                        onDrawFront?.invoke(this)
+                    }
                 }
+                // Signal readers (e.g. the lifted selection pill) to redraw over the newly recorded bar glass (#172).
+                exportedBackdrop?.signalChange()
+            }.onFailure { err ->
+                BackdropSafeMode.recordRenderFailure("exportBackdrop", err)
             }
-            // Signal readers (e.g. the lifted selection pill) to redraw over the newly recorded bar glass (#172).
-            exportedBackdrop?.signalChange()
         }
     }
 
@@ -435,11 +441,12 @@ private class DrawBackdropNode(
         if (!isRenderEffectSupported()) return
         if (effectScope.size.width <= 0f || effectScope.size.height <= 0f) return
 
-        val ok = runCatching { effectScope.apply(effects) }.isSuccess
-        if (ok) {
+        val result = runCatching { effectScope.apply(effects) }
+        if (result.isSuccess) {
             graphicsLayer?.renderEffect = effectScope.renderEffect
             padding = effectScope.padding
         } else {
+            result.exceptionOrNull()?.let { BackdropSafeMode.recordRenderFailure("backdropEffects", it) }
             graphicsLayer?.renderEffect = null
             padding = 0f
         }

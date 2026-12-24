@@ -44,11 +44,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -56,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -79,10 +82,16 @@ import androidx.lifecycle.repeatOnLifecycle
 import app.myspoti.engine.R
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
+import com.bumptech.glide.load.engine.DiskCacheStrategy
+import com.music.spotui.data.DataSaver
+import com.music.spotui.data.NetworkStatus
+import com.music.spotui.data.preferences.LiteGlassPref
 import com.music.spotui.pass.PassReceiveDialog
 import com.music.spotui.ui.immersive.Immersive
 import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.motion.ImmersiveMotion
+import com.music.spotui.ui.immersive.shell.backdrop.BackdropSafeMode
+import com.music.spotui.ui.immersive.shell.backdrop.evaluateLiteGlass
 import com.music.spotui.ui.look.DemoShelf
 import com.music.spotui.ui.look.DemoTile
 import com.music.spotui.ui.look.rememberReduceMotion
@@ -97,44 +106,6 @@ import kotlin.math.sin
 
 private val PillShape = RoundedCornerShape(percent = 50)
 private val TileShape = RoundedCornerShape(8.dp)
-
-/**
- * Cover art of well-known albums for the welcome wall, from Apple's public artwork CDN (the iTunes
- * Search API's artworkUrl) and Spotify's image CDN. Loaded at 300 px through Glide; a drawn DemoTile
- * shows while it loads or when there is no network.
- */
-private val WelcomeCovers = listOf(
-    "Music122/v4/67/b5/01/67b501d5-362e-797e-7dbd-942b9e273084/22UM1IM24801.rgb.jpg", // Taylor Swift, Midnights
-    "Music125/v4/2b/b9/fe/2bb9fef5-d7f3-8345-25a9-db0e79fde4e4/20UMGIM11048.rgb.jpg", // The Weeknd, After Hours
-    "Music211/v4/92/9f/69/929f69f1-9977-3a44-d674-11f70c852d1b/24UMGIM36186.rgb.jpg", // Billie Eilish, Hit Me Hard and Soft
-    "Music221/v4/54/28/14/54281424-eece-0935-299d-fdd2ab403f92/24UM1IM28978.rgb.jpg", // Kendrick Lamar, GNX
-    "Music122/v4/62/93/13/6293132e-20ff-67ab-3d1f-96bb6797a6ba/196589564955.jpg", // SZA, SOS
-    "Music126/v4/2a/19/fb/2a19fb85-2f70-9e44-f2a9-82abe679b88e/886449990061.jpg", // Harry Styles, Harry's House
-    "Music116/v4/9e/0d/17/9e0d17e0-c068-fbd9-fd85-610cc87c86aa/23UMGIM71511.rgb.jpg", // Olivia Rodrigo, GUTS
-    "Music126/v4/7d/4f/94/7d4f9468-56e1-3a2d-7186-c8088170ef58/196871341899.jpg", // Travis Scott, UTOPIA
-    "Music221/v4/a1/1c/ca/a11ccab6-7d4c-e041-d028-998bcebeb709/24UMGIM61704.rgb.jpg", // Sabrina Carpenter, Short n' Sweet
-    "Music112/v4/2e/88/88/2e8888ad-a0cf-eece-70a7-1ff81377a3ab/24UMGIM00198.rgb.jpg", // Ariana Grande, eternal sunshine
-    "Music221/v4/b6/ef/ee/b6efeefa-fc99-37d1-ad21-0d769b2a4958/196872796971.jpg", // Tyler, The Creator, CHROMAKOPIA
-    "Music211/v4/69/9c/b5/699cb5d6-115c-ff73-9d26-e57ea4350d72/887828031795.png", // Arctic Monkeys, AM
-    "Music115/v4/e8/43/5f/e8435ffa-b6b9-b171-40ab-4ff3959ab661/886443919266.jpg", // Daft Punk, Random Access Memories
-    "Music126/v4/9c/da/90/9cda90c9-df1a-078b-319c-bdf2801e8d1f/16UMGIM03373.rgb.jpg", // Rihanna, ANTI
-    "Music128/v4/39/25/2d/39252d65-2d50-b991-0962-f7a98a761271/00602517483507.rgb.jpg", // Kanye West, Graduation
-    "Music112/v4/fe/ba/43/feba43be-99e8-ad8c-9fad-1bfdea7a4e98/196589344267.jpg", // Beyonce, RENAISSANCE
-    "Music126/v4/42/a0/c5/42a0c5e6-6b98-f1f9-7d6b-6d6c61aba562/23UMGIM84225.rgb.jpg", // Chappell Roan, Midwest Princess
-    "Music211/v4/59/10/66/591066ea-3c85-3dfe-ef82-ffdbbcdfc8b9/12UMGIM00033.rgb.jpg", // Lana Del Rey, Born To Die
-    "Music116/v4/4f/4b/ee/4f4bee71-d197-67ab-2a42-913dc416df0d/886449138869.jpg", // Doja Cat, Planet Her
-    "Music115/v4/95/f5/87/95f587f7-21c3-d5f9-d81a-4350f9caa020/16UMGIM27643.rgb.jpg", // Drake, Views
-    "Music115/v4/6c/13/27/6c13279a-399b-2631-3cb2-6233a91d7a53/19UMGIM78325.rgb.jpg", // Post Malone, Hollywood's Bleeding
-    "Music125/v4/e3/47/a0/e347a0cc-87ce-5d05-d560-176c7d48f66e/075679904119.jpg", // Bruno Mars, 24K Magic
-    "Music128/v4/ea/ac/03/eaac03e5-8e9d-847e-d5b9-af7dee6a970b/00606949063221.rgb.jpg", // Eminem, The Marshall Mathers LP
-    "Music115/v4/5d/4d/f9/5d4df96a-e95e-2fe9-404a-5d570513762d/20UMGIM15390.rgb.jpg", // Lady Gaga, Chromatica
-    "Music113/v4/7b/73/1f/7b731f7c-6d49-7368-50f4-3e907bdf89ea/0.jpg", // Akim Apachev, Gulyaipole
-).map { "https://is1-ssl.mzstatic.com/image/thumb/$it/300x300bb.jpg" } +
-    // Separatist (Spotify track 2AbA0a53nHOdeLsYveGrap), 300 px from Spotify's image CDN.
-    "https://image-cdn-ak.spotifycdn.com/image/ab67616d00001e027eb2f4f27d2ccb4f950d7a19"
-
-/** Covers per column: one drift cycle. Three cycles are laid out so the wrap is never seen. */
-private const val COVERS_PER_COLUMN = 8
 
 @Composable
 fun WelcomeScreen(onLogin: () -> Unit) {
@@ -160,37 +131,51 @@ fun WelcomeScreen(onLogin: () -> Unit) {
     val page = Immersive.Page
 
     BoxWithConstraints(Modifier.fillMaxSize().background(page)) {
-        val wide = maxWidth >= 600.dp && maxWidth > maxHeight
-        val compact = maxHeight < 600.dp
+        val metrics = remember(maxWidth, maxHeight, tv) {
+            WelcomeLayout.screenMetrics(maxWidth.value, maxHeight.value, tv)
+        }
         val screenHeight = maxHeight
 
-        if (wide) {
+        if (metrics.splitHorizontal) {
             Row(Modifier.fillMaxSize()) {
                 CoverWall(
                     reduce = reduce,
                     page = page,
                     fadeToEnd = true,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    modifier = Modifier.weight(if (metrics.tightLandscape) 0.85f else 1f).fillMaxHeight(),
                 )
-                Box(
-                    contentAlignment = Alignment.Center,
+                BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .systemBarsPadding()
-                        .imePadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 40.dp, vertical = 24.dp),
+                        .imePadding(),
                 ) {
-                    WelcomeContent(
-                        parts = parts.map { it.value },
-                        reduce = reduce,
-                        compact = compact,
-                        tv = tv,
-                        choosesAccount = choosesAccount,
-                        onLogin = onLogin,
-                        onSignInWithDevice = { passing = true },
-                    )
+                    val paneHeight = maxHeight
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .heightIn(min = paneHeight)
+                            .padding(
+                                horizontal = metrics.contentHorizontalPaddingDp.dp,
+                                vertical = metrics.contentVerticalPaddingDp.dp,
+                            ),
+                    ) {
+                        WelcomeContent(
+                            parts = parts.map { it.value },
+                            reduce = reduce,
+                            compact = metrics.compact,
+                            tightLandscape = metrics.tightLandscape,
+                            tv = tv,
+                            dialogOpen = passing,
+                            choosesAccount = choosesAccount,
+                            onLogin = onLogin,
+                            onSignInWithDevice = { passing = true },
+                        )
+                    }
                 }
             }
         } else {
@@ -198,7 +183,7 @@ fun WelcomeScreen(onLogin: () -> Unit) {
                 reduce = reduce,
                 page = page,
                 fadeToEnd = false,
-                modifier = Modifier.fillMaxWidth().fillMaxHeight(if (compact) 0.5f else 0.62f),
+                modifier = Modifier.fillMaxWidth().fillMaxHeight(if (metrics.compact) 0.5f else 0.62f),
             )
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -209,13 +194,19 @@ fun WelcomeScreen(onLogin: () -> Unit) {
                     .heightIn(min = screenHeight)
                     .systemBarsPadding()
                     .imePadding()
-                    .padding(start = 24.dp, end = 24.dp, bottom = if (compact) 12.dp else 20.dp),
+                    .padding(
+                        start = metrics.contentHorizontalPaddingDp.dp,
+                        end = metrics.contentHorizontalPaddingDp.dp,
+                        bottom = if (metrics.compact) 12.dp else 20.dp,
+                    ),
             ) {
                 WelcomeContent(
                     parts = parts.map { it.value },
                     reduce = reduce,
-                    compact = compact,
+                    compact = metrics.compact,
+                    tightLandscape = false,
                     tv = tv,
+                    dialogOpen = passing,
                     choosesAccount = choosesAccount,
                     onLogin = onLogin,
                     onSignInWithDevice = { passing = true },
@@ -238,10 +229,27 @@ private fun CoverWall(
     fadeToEnd: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    var seconds by remember { mutableFloatStateOf(0f) }
+    val context = LocalContext.current
+    val lowRam = remember(context) { BackdropSafeMode.isLowRamDevice(context) }
+    val liteActive = evaluateLiteGlass(LiteGlassPref.mode, lowRam, BackdropSafeMode.tripped).active
+    val networkAvailable by NetworkStatus.available.collectAsState()
+    val dataSaver = DataSaver.active
+    val online = remember(context, networkAvailable, dataSaver) {
+        !dataSaver && (networkAvailable ?: NetworkStatus.isOnline(context))
+    }
+    val spec = remember(liteActive, reduce, online, dataSaver) {
+        WelcomeLayout.coverWallSpec(
+            isLowRamOrLite = liteActive,
+            reduceMotion = reduce,
+            isOnline = online,
+            dataSaverActive = dataSaver,
+        )
+    }
+
+    var seconds by rememberSaveable { mutableFloatStateOf(0f) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(reduce, lifecycle) {
-        if (reduce) return@LaunchedEffect
+    LaunchedEffect(spec.animate, lifecycle) {
+        if (!spec.animate) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var last = 0L
             while (isActive) {
@@ -255,12 +263,13 @@ private fun CoverWall(
 
     BoxWithConstraints(modifier.clipToBounds()) {
         val density = LocalDensity.current
-        val columns = 5
+        val columns = spec.columns
         val gap = 8.dp
         val span: Dp = if (maxWidth > maxHeight * 0.6f) maxWidth else maxHeight * 0.6f
-        val tile = span * 1.5f / columns - gap
+        val tile = span * 1.45f / columns - gap
         val stepPx = with(density) { (tile + gap).toPx() }
-        val cyclePx = stepPx * COVERS_PER_COLUMN
+        val cyclePx = stepPx * spec.coversPerColumn
+        val tilesPerColumn = spec.coversPerColumn * spec.cycles
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(gap),
@@ -278,20 +287,25 @@ private fun CoverWall(
                         .wrapContentHeight(unbounded = true)
                         .graphicsLayer {
                             // Read here so the drift only redraws the layer, never recomposes.
-                            val shift = (seconds * speedPx) % cyclePx
-                            translationY = if (up) -shift else shift - cyclePx
+                            translationY = WelcomeLayout.driftTranslationY(seconds, speedPx, cyclePx, moveUp = up)
                         },
                 ) {
-                    repeat(COVERS_PER_COLUMN * 3) { i ->
-                        val slot = (i + col * 3) % COVERS_PER_COLUMN
+                    repeat(tilesPerColumn) { i ->
+                        val slot = (i + col * 3) % spec.coversPerColumn
+                        val url = WelcomeLayout.covers[(col * spec.coversPerColumn + slot) % WelcomeLayout.covers.size]
                         Box(Modifier.size(tile).clip(TileShape)) {
-                            DemoTile(seed = slot % DemoShelf.size, modifier = Modifier.matchParentSize())
-                            GlideImage(
-                                model = WelcomeCovers[(col * COVERS_PER_COLUMN + slot) % WelcomeCovers.size],
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.matchParentSize(),
-                            )
+                            DemoTile(seed = (col * spec.coversPerColumn + slot) % DemoShelf.size, modifier = Modifier.matchParentSize())
+                            if (spec.loadNetworkCovers) {
+                                GlideImage(
+                                    model = url,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    requestBuilderTransform = {
+                                        it.override(spec.decodePx).diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
+                                    },
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                            }
                         }
                     }
                 }
@@ -321,7 +335,9 @@ private fun WelcomeContent(
     parts: List<Float>,
     reduce: Boolean,
     compact: Boolean,
+    tightLandscape: Boolean,
     tv: Boolean,
+    dialogOpen: Boolean,
     choosesAccount: Boolean,
     onLogin: () -> Unit,
     onSignInWithDevice: () -> Unit,
@@ -332,6 +348,16 @@ private fun WelcomeContent(
         translationY = if (reduce) 0f else (1f - progress) * 20.dp.toPx()
     }
 
+    val logoBox = when {
+        tightLandscape -> 38.dp
+        compact -> 44.dp
+        else -> 54.dp
+    }
+    val logoArt = when {
+        tightLandscape -> 66.dp
+        compact -> 76.dp
+        else -> 94.dp
+    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth().widthIn(max = 440.dp),
@@ -339,19 +365,21 @@ private fun WelcomeContent(
         // The launcher foreground carries the adaptive-icon safe zone: lay out only the mark itself.
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(if (compact) 44.dp else 54.dp).entrance(0),
+            modifier = Modifier.size(logoBox).entrance(0),
         ) {
             Image(
                 painter = painterResource(R.drawable.ic_launcher_foreground),
                 contentDescription = stringResource(R.string.brand_name),
-                modifier = Modifier.requiredSize(if (compact) 76.dp else 94.dp),
+                modifier = Modifier.requiredSize(logoArt),
             )
         }
-        Spacer(Modifier.height(if (compact) 14.dp else 20.dp))
-        Headline(compact = compact, reduce = reduce, modifier = Modifier.entrance(1))
-        Spacer(Modifier.height(if (compact) 20.dp else 32.dp))
+        Spacer(Modifier.height(if (tightLandscape) 10.dp else if (compact) 14.dp else 20.dp))
+        Headline(compact = compact, tightLandscape = tightLandscape, reduce = reduce, modifier = Modifier.entrance(1))
+        Spacer(Modifier.height(if (tightLandscape) 14.dp else if (compact) 20.dp else 32.dp))
         WelcomeActions(
             tv = tv,
+            tightLandscape = tightLandscape,
+            dialogOpen = dialogOpen,
             choosesAccount = choosesAccount,
             onLogin = onLogin,
             onSignInWithDevice = onSignInWithDevice,
@@ -361,7 +389,7 @@ private fun WelcomeContent(
 }
 
 @Composable
-private fun Headline(compact: Boolean, reduce: Boolean, modifier: Modifier = Modifier) {
+private fun Headline(compact: Boolean, tightLandscape: Boolean, reduce: Boolean, modifier: Modifier = Modifier) {
     val features = listOf(
         stringResource(R.string.welcome_rotate_lyrics),
         stringResource(R.string.welcome_rotate_sources),
@@ -383,8 +411,8 @@ private fun Headline(compact: Boolean, reduce: Boolean, modifier: Modifier = Mod
 
     val style = Immersive.LargeTitle.copy(
         color = Color.White,
-        fontSize = if (compact) 26.sp else 31.sp,
-        lineHeight = if (compact) 31.sp else 37.sp,
+        fontSize = if (tightLandscape) 22.sp else if (compact) 26.sp else 31.sp,
+        lineHeight = if (tightLandscape) 27.sp else if (compact) 31.sp else 37.sp,
         letterSpacing = (-0.6).sp,
         fontWeight = FontWeight.Bold,
     )
@@ -421,44 +449,65 @@ private fun Headline(compact: Boolean, reduce: Boolean, modifier: Modifier = Mod
 @Composable
 private fun WelcomeActions(
     tv: Boolean,
+    tightLandscape: Boolean,
+    dialogOpen: Boolean,
     choosesAccount: Boolean,
     onLogin: () -> Unit,
     onSignInWithDevice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val primaryFocus = remember { FocusRequester() }
+    val secondaryFocus = remember { FocusRequester() }
     var primaryFocused by remember { mutableStateOf(false) }
     var secondaryFocused by remember { mutableStateOf(false) }
 
-    // TV remotes need an initial focus target so pressing OK starts immediately.
-    if (tv) {
-        LaunchedEffect(Unit) {
-            delay(250)
-            runCatching { primaryFocus.requestFocus() }
-        }
+    // TV remotes need an initial focus target and focus restoration after closing PassReceiveDialog.
+    LaunchedEffect(tv, dialogOpen) {
+        if (!tv || dialogOpen) return@LaunchedEffect
+        delay(180)
+        runCatching { primaryFocus.requestFocus() }
     }
 
     val accent = AppAccent
     // Luminance 0.179 is the WCAG crossover: the ink keeps >= 4.5:1 on any accent the user picks.
     val ink = if (accent.luminance() >= 0.179f) Color.Black else Color.White
+    val pillMinHeight = if (tightLandscape) 46.dp else 52.dp
+    val pillVertPad = if (tightLandscape) 11.dp else 15.dp
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (tightLandscape) 8.dp else 12.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
+                .heightIn(min = pillMinHeight)
+                .graphicsLayer {
+                    val s = if (tv && primaryFocused) 1.03f else 1f
+                    scaleX = s
+                    scaleY = s
+                }
                 .focusRequester(primaryFocus)
+                .then(
+                    if (tv && !dialogOpen) {
+                        Modifier.focusProperties {
+                            down = secondaryFocus
+                            up = FocusRequester.Cancel
+                            left = FocusRequester.Cancel
+                            right = FocusRequester.Cancel
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
                 .onFocusChanged { primaryFocused = it.isFocused }
                 .immersiveClickable(onClick = onLogin)
                 .clip(PillShape)
                 .background(accent)
                 .then(if (primaryFocused) Modifier.border(2.5.dp, Color.White, PillShape) else Modifier)
-                .padding(horizontal = 24.dp, vertical = 15.dp),
+                .padding(horizontal = 24.dp, vertical = pillVertPad),
         ) {
             Text(
                 text = stringResource(if (choosesAccount) R.string.welcome_start else R.string.welcome_login),
@@ -471,7 +520,25 @@ private fun WelcomeActions(
             contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
+                .heightIn(min = pillMinHeight)
+                .graphicsLayer {
+                    val s = if (tv && secondaryFocused) 1.03f else 1f
+                    scaleX = s
+                    scaleY = s
+                }
+                .focusRequester(secondaryFocus)
+                .then(
+                    if (tv && !dialogOpen) {
+                        Modifier.focusProperties {
+                            up = primaryFocus
+                            down = FocusRequester.Cancel
+                            left = FocusRequester.Cancel
+                            right = FocusRequester.Cancel
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
                 .onFocusChanged { secondaryFocused = it.isFocused }
                 .immersiveClickable(onClick = onSignInWithDevice)
                 .clip(PillShape)
@@ -480,7 +547,7 @@ private fun WelcomeActions(
                     color = if (secondaryFocused) Color.White else Color.White.copy(alpha = 0.45f),
                     shape = PillShape,
                 )
-                .padding(horizontal = 24.dp, vertical = 14.dp),
+                .padding(horizontal = 24.dp, vertical = pillVertPad - 1.dp),
         ) {
             Text(
                 text = stringResource(R.string.pass_sign_in_with_device),

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.util.fastCoerceAtMost
+import com.music.spotui.ui.immersive.shell.backdrop.BackdropSafeMode
 import com.music.spotui.ui.immersive.shell.backdrop.RuntimeShaderCacheImpl
 import com.music.spotui.ui.immersive.shell.backdrop.internal.ShapeProvider
 import com.music.spotui.ui.immersive.shell.backdrop.internal.blur
@@ -202,24 +203,34 @@ internal class HighlightNode(
                         null
                     }
 
-                configurePaint(highlight)
+                val ok = runCatching {
+                    configurePaint(highlight)
 
-                highlightLayer.record(safeSize) {
-                    translate(1f, 1f) {
-                        val canvas = drawContext.canvas
-                        canvas.save()
-                        canvas.clipOutline(outline, clipPath)
-                        canvas.drawOutline(outline, paint)
-                        canvas.restore()
+                    highlightLayer.record(safeSize) {
+                        translate(1f, 1f) {
+                            val canvas = drawContext.canvas
+                            canvas.save()
+                            canvas.clipOutline(outline, clipPath)
+                            canvas.drawOutline(outline, paint)
+                            canvas.restore()
+                        }
                     }
-                }
+                }.onFailure { err ->
+                    recordCache.reset()
+                    BackdropSafeMode.recordRenderFailure("highlight", err)
+                }.isSuccess
+                if (!ok) return
             }
 
             highlightLayer.alpha = highlight.alpha
             highlightLayer.blendMode = highlight.style.blendMode
 
-            translate(-1f, -1f) {
-                drawLayer(highlightLayer)
+            runCatching {
+                translate(-1f, -1f) {
+                    drawLayer(highlightLayer)
+                }
+            }.onFailure { err ->
+                BackdropSafeMode.recordRenderFailure("highlightDraw", err)
             }
         }
     }

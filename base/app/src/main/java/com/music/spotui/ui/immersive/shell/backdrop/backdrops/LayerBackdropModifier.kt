@@ -24,6 +24,7 @@ import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
+import com.music.spotui.ui.immersive.shell.backdrop.BackdropSafeMode
 import com.music.spotui.ui.immersive.shell.backdrop.internal.recordLayer
 import kotlinx.coroutines.launch
 
@@ -114,8 +115,13 @@ private class LayerBackdropNode(
             if (layer != null) AppLog.d("glass: backdrop source drawn after release, drawing the page directly")
             return drawContent()
         }
-        recordLayer(this@LayerBackdropNode, layer) { backdrop.onDraw(this@draw) }
-        drawLayer(layer)
+        val drawn = runCatching {
+            recordLayer(this@LayerBackdropNode, layer) { backdrop.onDraw(this@draw) }
+            drawLayer(layer)
+        }.onFailure { err ->
+            BackdropSafeMode.recordRenderFailure("layerBackdrop", err)
+        }.isSuccess
+        if (!drawn) drawContent()
     }
 
     private val source = LayerBackdrop.Source()

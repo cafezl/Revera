@@ -12,6 +12,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -64,12 +65,24 @@ fun rememberImmersiveHazeState(): HazeState = remember { HazeState() }
  * the glass to refract, so a page that calls this gets both looks with nothing else to do. With
  * [LocalImmersiveFrostPage] provided it records the content there only: the frost reads that.
  */
+/** Lightweight single-pass translucent surface used when [LocalLiteGlass] bypasses live shaders. */
+internal val LiteGlassBrush: Brush = Brush.verticalGradient(
+    listOf(
+        Color(0xFF282830).copy(alpha = 0.90f),
+        Color(0xFF1A1A20).copy(alpha = 0.94f),
+    ),
+)
+
+/** Subtle rim border paired with [LiteGlassBrush] so floating controls stay legible over artwork. */
+internal val LiteGlassEdge: Color = Color.White.copy(alpha = 0.14f)
+
 @Composable
 fun Modifier.immersiveHazeSource(
     state: HazeState? = LocalImmersiveHaze.current,
     backdrop: LayerBackdrop? = LocalImmersiveBackdrop.current,
     frost: LayerBackdrop? = LocalImmersiveFrostPage.current,
 ): Modifier {
+    if (LocalLiteGlass.current) return this
     if (backdrop == null && frost != null) return this.layerBackdrop(frost)
     val hazed = if (state == null) this else this.hazeSource(state)
     return if (backdrop == null) hazed else hazed.layerBackdrop(backdrop)
@@ -88,6 +101,7 @@ internal fun Modifier.immersiveFrost(
     tint: Color = Immersive.GlassFill.copy(alpha = 0.55f),
     blur: Float = 24f,
 ): Modifier {
+    if (LocalLiteGlass.current) return this.background(LiteGlassBrush)
     val page = LocalImmersiveFrostPage.current
     if (page != null && state === LocalImmersiveHaze.current) return this.immersivePageFrost(page, tint, blur)
     return hazeFrost(state, tint, blur)
@@ -123,7 +137,8 @@ internal fun Modifier.immersiveGlassSurface(
     liquid: Boolean = true,
     interactionSource: androidx.compose.foundation.interaction.InteractionSource? = null,
 ): Modifier {
-    val page = LocalImmersiveBackdrop.current
+    val lite = LocalLiteGlass.current
+    val page = if (lite) null else LocalImmersiveBackdrop.current
     val press = rememberGlassPress(interactionSource)
     if (liquid && page != null && state != null && state === LocalImmersiveHaze.current) {
         // Not clipped here: the glass clips itself, and its shadow falls outside the shape.
@@ -138,6 +153,12 @@ internal fun Modifier.immersiveGlassSurface(
             },
         )
         .clip(shape)
-        .then(if (state != null) Modifier.immersiveFrost(state) else Modifier.background(Immersive.GlassFill))
-        .border(1.dp, Immersive.GlassEdge, shape)
+        .then(
+            when {
+                lite -> Modifier.background(LiteGlassBrush)
+                state != null -> Modifier.immersiveFrost(state)
+                else -> Modifier.background(Immersive.GlassFill)
+            },
+        )
+        .border(1.dp, if (lite) LiteGlassEdge else Immersive.GlassEdge, shape)
 }

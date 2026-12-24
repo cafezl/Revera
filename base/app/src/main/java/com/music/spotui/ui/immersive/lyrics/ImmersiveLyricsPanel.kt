@@ -841,6 +841,7 @@ private fun PanelRow(
         if (selected) Color.White.copy(alpha = 0.16f) else Color.Transparent,
         tween(180), label = "lyricPicked",
     )
+    val liteGlass = com.music.spotui.ui.immersive.shell.LocalLiteGlass.current
     val blurEffectCache = remember { BlurEffectCache() }
     val shape = Modifier
         .fillMaxWidth()
@@ -864,7 +865,7 @@ private fun PanelRow(
                     )
             }
             // What Modifier.blur does, with its radius read here instead of at composition.
-            renderEffect = blurEffectCache.get(blur.value.toPx())
+            renderEffect = if (liteGlass) null else blurEffectCache.get(blur.value.toPx())
         }
         .clip(RoundedCornerShape(10.dp))
         .background(pickedFill)
@@ -1256,6 +1257,7 @@ private fun GapRow(
         animationSpec = tween(durationMillis = if (isActive) 400 else 350, easing = LYRIC_EASING),
         label = "gapSwell",
     )
+    val liteGlass = com.music.spotui.ui.immersive.shell.LocalLiteGlass.current
     val gapBlurCache = remember { BlurEffectCache() }
     val instrumental = stringResource(R.string.immersive_lyrics_instrumental)
     Box(
@@ -1269,7 +1271,7 @@ private fun GapRow(
                 // Its own layer, outside the clip and the grow below: the dots blur at the full
                 // radius and the blur bleeds past the rounded rect, as a sung line's does.
                 .graphicsLayer {
-                    renderEffect = gapBlurCache.get(blur.value.toPx())
+                    renderEffect = if (liteGlass) null else gapBlurCache.get(blur.value.toPx())
                 }
                 .clip(RoundedCornerShape(10.dp))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {

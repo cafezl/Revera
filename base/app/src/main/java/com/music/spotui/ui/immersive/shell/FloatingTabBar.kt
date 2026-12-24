@@ -236,8 +236,8 @@ private fun ExpandedTabs(
     // (recorded below); without it, the plain lifted pill carries the whole motion.
     val page = LocalImmersiveBackdrop.current
     val glassPill = page != null
-    val barGlass = rememberLayerBackdrop()
-    val tabRow = rememberLayerBackdrop()
+    val barGlass = if (glassPill) rememberLayerBackdrop() else null
+    val tabRow = if (glassPill) rememberLayerBackdrop() else null
 
     var rowSize by remember { mutableStateOf(IntSize.Zero) }
     var lastHapticTab by remember { mutableIntStateOf(selectedTabIndex) }
@@ -298,7 +298,7 @@ private fun ExpandedTabs(
     // here, over the bar, rather than inside the bar's clip.
     Box(modifier = modifier) {
         // The bar's glass is exported only while the lifted selection pill needs it.
-        val exportGlass = glassPill && !pill.isFlat
+        val exportGlass = glassPill && barGlass != null && tabRow != null && !pill.isFlat
         CompositionLocalProvider(LocalGlassExport provides if (exportGlass) barGlass else null) {
         Box(
             modifier = Modifier
@@ -412,7 +412,7 @@ private fun ExpandedTabs(
                     center = { pillCenterInRow(pill.position) + Offset(padLeftPx, padTopPx) },
                     size = { pill.liveSize(restSize, liftedSize) },
                 )
-            if (page != null) {
+            if (page != null && barGlass != null && tabRow != null) {
                 GlassSelectionPill(
                     motion = pill,
                     fillColor = colors.indicatorColor,

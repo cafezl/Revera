@@ -399,7 +399,8 @@ private val HeaderShape = RoundedCornerShape(bottomStart = HeaderCorner, bottomE
  */
 @Composable
 internal fun ImmersiveTopGlass(visible: () -> Float, modifier: Modifier, hazeState: HazeState?) {
-    val page = LocalImmersiveBackdrop.current
+    val lite = LocalLiteGlass.current
+    val page = if (lite) null else LocalImmersiveBackdrop.current
     val reduce = rememberReduceMotion()
     val overscan = with(LocalDensity.current) { HeaderOverscan.roundToPx() }
     val shape = remember(overscan) { HeaderShape }
@@ -410,6 +411,7 @@ internal fun ImmersiveTopGlass(visible: () -> Float, modifier: Modifier, hazeSta
         }
     }
     val glass = when {
+        lite -> Modifier.background(Immersive.Page.copy(alpha = 0.94f), shape)
         page != null && hazeState != null && hazeState === LocalImmersiveHaze.current ->
             Modifier.immersiveLiquidGlass(shape, page, drawEnabled = drawEnabled)
         hazeState != null -> Modifier.clip(shape).immersiveFrost(hazeState, tint = Immersive.Page.copy(alpha = 0.55f))

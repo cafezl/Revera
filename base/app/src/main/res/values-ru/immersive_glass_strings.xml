@@ -4,5 +4,10 @@
     <string name="settings_liquid_glass_detail">Панели изгибаются и отражают страницу за ними, как стекло</string>
     <string name="settings_liquid_glass_unsupported">Требуется Android 12 или новее</string>
     <string name="settings_liquid_glass_reduced">Матовый эффект, пока телефон снижает размытие или анимации</string>
+    <string name="settings_liquid_glass_lite">Приостановлено, пока включено Лёгкое стекло</string>
+    <string name="settings_lite_glass_title">Лёгкое стекло (снижение нагрузки на GPU)</string>
+    <string name="settings_lite_glass_detail">Лёгкие полупрозрачные панели без живого размытия и шейдеров стекла</string>
+    <string name="settings_lite_glass_low_ram">Включено автоматически на устройстве с малым объёмом ОЗУ; выключите, чтобы попробовать полные эффекты</string>
+    <string name="settings_lite_glass_render_fallback">Включено автоматически после повторных ошибок шейдеров GPU; выключите для повторной попытки</string>
     <string name="immersive_expand_tab_bar">Показать все вкладки</string>
 </resources>
