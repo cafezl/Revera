@@ -1016,7 +1016,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
                             // Songs with no matching recording count as settled: the list can still be removed.
                             val downloadedCount = ids.count {
                                 com.music.spotui.data.offline.OfflineStore.isDownloaded(it) ||
-                                    com.music.spotui.data.offline.OfflineStore.status[it] == com.music.spotui.data.offline.OfflineStatus.Unavailable
+                                    com.music.spotui.data.offline.OfflineStore.status[it] is com.music.spotui.data.offline.OfflineStatus.Unavailable
                             }
                             val busy = ids.any {
                                 val st = com.music.spotui.data.offline.OfflineStore.status[it]

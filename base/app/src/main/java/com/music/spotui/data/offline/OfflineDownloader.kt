@@ -88,7 +88,8 @@ object OfflineDownloader {
         }
     }
 
-    private class Unavailable(message: String) : Exception(message)
+    private class Unavailable(message: String, val triedSources: List<TriedDownloadSource> = emptyList()) : Exception(message)
+    private class FetchFailed(message: String, val triedSources: List<TriedDownloadSource>, cause: Throwable? = null) : IOException(message, cause)
 
     /** Two AAC encodes at once at most: the CPU stays free for the rest of the app. */
     private val encodeSlots = kotlinx.coroutines.sync.Semaphore(2)
@@ -254,11 +255,22 @@ object OfflineDownloader {
         }
     }
 
-    /** Tries a failed song again. */
+    /** Tries a failed or unavailable song again. */
     fun retry(trackId: String) {
         val r = requests[trackId] ?: return
         enqueueAll(listOf(if (OfflineStore.qualityFailures.containsKey(trackId)) r.copy(quality = "") else r))
     }
+
+    /** Retries a failed or unavailable track using a specific [sourceId] via [redownload]. */
+    fun retryWithSource(trackId: String, sourceId: String) {
+        val r = requests[trackId] ?: return
+        redownload(DownloadFailureDiagnostics.requestToSong(r), if (OfflineStore.qualityFailures.containsKey(trackId)) null else com.music.spotui.data.preferences.DownloadQuality.saved(r.quality), sourceId)
+    }
+
+    /** Re-queues every failed or unavailable download currently listed in [requests]. */
+    fun retryAllFailed(): Int = DownloadFailureDiagnostics.retryableTrackIds(requests.keys.toList()) { OfflineStore.status[it] }
+        .mapNotNull { id -> requests[id]?.let { r -> if (OfflineStore.qualityFailures.containsKey(id)) r.copy(quality = "") else r } }
+        .also { if (it.isNotEmpty()) enqueueAll(it) }.size
 
     /** Removes the song: the file if downloaded, else its download. */
     fun remove(trackId: String) {
@@ -296,7 +308,7 @@ object OfflineDownloader {
 
     /** [by]: the download sources a failure waits for (Extensions.NotAnswering), shown on its row. */
     private suspend fun setStatus(id: String, s: OfflineStatus?, by: List<String> = emptyList()) = withContext(Dispatchers.Main) {
-        if (s != OfflineStatus.Failed) OfflineStore.qualityFailures.remove(id)
+        if (s !is OfflineStatus.Failed) OfflineStore.qualityFailures.remove(id)
         if (by.isEmpty()) OfflineStore.notAnswering.remove(id) else OfflineStore.notAnswering[id] = by.joinToString(", ")
         if (s == null) OfflineStore.status.remove(id) else OfflineStore.status[id] = s
         if (s !is OfflineStatus.Downloading) DownloadNotifier.changed()
@@ -328,21 +340,22 @@ object OfflineDownloader {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: QualityUnavailable) {
-                requiredQuality = e.quality
-                Log.i(TAG, "${r.title}: ${e.message}")
-                OfflineStatus.Failed
+                requiredQuality = e.quality; Log.i(TAG, "${r.title}: ${e.message}")
+                OfflineStatus.Failed(DownloadFailureDiagnostics.describeFailure(e.message, e.triedSources, requiredQuality = e.quality), e.triedSources)
             } catch (e: Unavailable) {
                 Log.i(TAG, "${r.title}: ${e.message}")
-                OfflineStatus.Unavailable
+                OfflineStatus.Unavailable(DownloadFailureDiagnostics.describeFailure(e.message, e.triedSources, isUnavailable = true), e.triedSources)
             } catch (e: com.music.spotui.extensions.Extensions.NotAnswering) {
-                // Failed, not unavailable: a source could not answer or was not asked (inactive, still starting),
-                // so a tap on the song tries it again.
-                Log.i(TAG, "${r.title}: download source not answering: ${e.message}")
-                by = e.sources
-                OfflineStatus.Failed
+                Log.i(TAG, "${r.title}: download source not answering: ${e.message}"); by = e.sources
+                val tried = DownloadFailureDiagnostics.triedSourcesOf(e.sourceIds, e.sources)
+                OfflineStatus.Failed(DownloadFailureDiagnostics.describeFailure(e.message, tried, notAnsweringSources = e.sources), tried)
+            } catch (e: FetchFailed) {
+                Log.w(TAG, "${r.title} failed: ${e.message}", e)
+                OfflineStatus.Failed(DownloadFailureDiagnostics.describeFailure(e.cause?.message ?: e.message, e.triedSources), e.triedSources)
             } catch (t: Throwable) {
                 Log.w(TAG, "${r.title} failed", t)
-                OfflineStatus.Failed
+                val tried = r.sourceId.takeIf { it.isNotBlank() }?.let { listOf(TriedDownloadSource(it, com.music.spotui.extensions.Extensions.manifest(it)?.name ?: it)) }.orEmpty()
+                OfflineStatus.Failed(DownloadFailureDiagnostics.describeFailure(t.message, tried), tried)
             }
             synchronized(pending) { pending.remove(r.trackId); savePending() }
             if (outcome != null) setStatus(r.trackId, outcome, by)
@@ -454,7 +467,7 @@ object OfflineDownloader {
         return if (ok) lyrics?.let(LyricsEmbedder::lrcText) else null
     }
 
-    private class QualityUnavailable(val quality: String) : IOException("no source delivered the required $quality quality")
+    private class QualityUnavailable(val quality: String, val triedSources: List<TriedDownloadSource> = emptyList()) : IOException("no source delivered the required $quality quality")
 
     private class Fetched(
         val provider: String,
@@ -494,13 +507,13 @@ object OfflineDownloader {
         val required = com.music.spotui.data.preferences.getDownloadQualityMode(Graph.app) == com.music.spotui.data.preferences.DownloadQualityMode.REQUIRE
         var qualityRejected = false
         val seen = mutableListOf<String>()
+        val triedMap = LinkedHashMap<String, String>()
         var tried = 0
-        // The last error of a file that could not be fetched (not refused or failed a check): the song is then
-        // a download that failed and can be tried again, not a recording that was not found.
         var fetchError: Exception? = null
         val preferredSource = r.sourceId.ifBlank {
             com.music.spotui.extensions.TrackSourceOverrides.downloadSourceOf(r.trackId).orEmpty()
         }.takeIf { it.isNotBlank() }
+        preferredSource?.let { triedMap[it] = com.music.spotui.extensions.Extensions.manifest(it)?.name ?: it }
         val fetched = com.music.spotui.extensions.Extensions.download(
             track, queryQuality(quality),
             fit = { files -> files.maxOf { downloadFit(quality, it) } },
@@ -508,6 +521,7 @@ object OfflineDownloader {
             graceMs = { best -> if (best >= BEST_FIT) GRACE_BEST_MS else GRACE_MS },
             preferredSourceId = preferredSource,
         ) { offers ->
+            offers.forEach { triedMap[it.extensionId] = it.name }
             seen += offers.map { it.name }
             val files = downloadOrder(quality, offers.map { it.files })
             Log.i(TAG, "${meta.title}: trying ${files.size} files from ${offers.joinToString { it.name }}")
@@ -525,10 +539,13 @@ object OfflineDownloader {
             com.music.spotui.extensions.Extensions.downloaded(fetched.extensionId, meta.title)
             return fetched
         }
-        if (seen.isEmpty()) throw Unavailable("no download source has this song")
-        fetchError?.let { throw IOException("none of the $tried files from ${seen.joinToString()} could be fetched: ${it.message}", it) }
-        if (required && qualityRejected) throw QualityUnavailable(quality.name)
-        throw Unavailable("none of the $tried files from ${seen.joinToString()} could be used")
+        val triedList = triedMap.ifEmpty {
+            com.music.spotui.extensions.Extensions.sources(app.myspoti.extensions.Action.DOWNLOAD_SOURCE).filter { it.enabled }.associate { it.id to it.name }
+        }.entries.map { (id, name) -> TriedDownloadSource(id, name) }
+        if (seen.isEmpty()) throw Unavailable("no download source has this song", triedList)
+        fetchError?.let { throw FetchFailed("none of the $tried files from ${seen.joinToString()} could be fetched: ${it.message}", triedList, it) }
+        if (required && qualityRejected) throw QualityUnavailable(quality.name, triedList)
+        throw Unavailable("none of the $tried files from ${seen.joinToString()} could be used", triedList)
     }
 
     /**

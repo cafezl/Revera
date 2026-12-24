@@ -101,6 +101,9 @@ data class OfflineTrack(
     }
 }
 
+/** One download-source extension attempted for a track download (id + display name). */
+data class TriedDownloadSource(val id: String, val name: String)
+
 /** Where a download stands, for the badges and buttons. */
 sealed interface OfflineStatus {
     data object Queued : OfflineStatus
@@ -108,9 +111,15 @@ sealed interface OfflineStatus {
     data class Downloading(val progress: Float) : OfflineStatus
     data object Done : OfflineStatus
     /** No recording that matches the Spotify track was found. */
-    data object Unavailable : OfflineStatus
-    /** Network or storage error: can be tried again. */
-    data object Failed : OfflineStatus
+    data class Unavailable(
+        val reason: String? = null,
+        val triedSources: List<TriedDownloadSource> = emptyList(),
+    ) : OfflineStatus
+    /** Network, provider, quality, or storage error: can be tried again. */
+    data class Failed(
+        val reason: String? = null,
+        val triedSources: List<TriedDownloadSource> = emptyList(),
+    ) : OfflineStatus
 }
 
 /**
