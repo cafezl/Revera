@@ -9,12 +9,13 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 
 /**
  * Clean-room client for the public LibriVox REST API.
  */
 class LibriVox(
-    private val client: OkHttpClient = OkHttpClient(),
+    private val client: OkHttpClient = defaultHttp,
 ) {
     @Serializable
     data class BooksResponse(
@@ -90,5 +91,11 @@ class LibriVox(
 
     private companion object {
         const val API_BASE = "https://librivox.org/api/feed/audiobooks/"
+        val defaultHttp: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
     }
 }

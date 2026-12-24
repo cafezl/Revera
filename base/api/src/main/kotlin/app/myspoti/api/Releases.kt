@@ -10,15 +10,19 @@ package app.myspoti.api
  */
 object Releases {
     fun newestFirst(popular: List<Album>, discography: List<Album>): List<Album> {
-        val best = LinkedHashMap<Uri, Album>()
-        for (a in discography + popular) {
+        val best = LinkedHashMap<Uri, Album>(discography.size + popular.size)
+        fun keepBest(a: Album) {
             val known = best[a.uri]
             if (known == null || a.releaseDate.orEmpty().length > known.releaseDate.orEmpty().length) best[a.uri] = a
         }
-        val rank = HashMap<Uri, Int>()
+        discography.forEach(::keepBest)
+        popular.forEach(::keepBest)
+        val rank = HashMap<Uri, Int>(discography.size)
         discography.forEachIndexed { i, a -> rank.putIfAbsent(a.uri, i) }
+        val years = HashMap<Uri, Int>(best.size)
+        for ((uri, album) in best) years[uri] = year(album)
         return best.values.sortedWith(
-            compareByDescending<Album> { year(it) }
+            compareByDescending<Album> { years[it.uri] ?: 0 }
                 .thenBy { rank[it.uri] ?: Int.MAX_VALUE }
                 .thenByDescending { it.releaseDate.orEmpty() },
         )

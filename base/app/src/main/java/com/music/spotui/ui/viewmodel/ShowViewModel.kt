@@ -15,10 +15,13 @@ import com.music.spotui.di.CurrentSongState
 import com.music.spotui.di.Graph
 import com.music.spotui.di.SongPlayer
 import com.music.spotui.ui.repository.AppRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * A show page (podcast) or a book page (audiobook): one flow for the header and the rows, plus
@@ -71,34 +74,46 @@ class ShowViewModel constructor(
     fun isNew(episode: SongsModel): Boolean = !isFinished(episode) && PodcastPrefs.releasedAfter(episode.releaseDate, previousOpened.value)
 
     private var showKey: String? = null
+    private var loadJob: Job? = null
+    private var finishedJob: Job? = null
 
     fun loadShow(showId: String) {
         if (showKey == showId) return
         showKey = showId
+        loadJob?.cancel()
+        finishedJob?.cancel()
         previousOpened.value = PodcastPrefs.lastOpened(showId)
         filter.value = PodcastPrefs.filter(showId)
-        viewModelScope.launch(Dispatchers.IO) {
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
             repository.provideShowPage(showId).collect { response ->
-                _page.value = response
-                // A failed page may be loaded again (Try again, or opening it anew).
+                if (response !is Response.Loading || _page.value !is Response.Loading) {
+                    _page.value = response
+                }
                 if (response is Response.Error) showKey = null
                 val loaded = (response as? Response.Success)?.data ?: return@collect
                 val uri = if (loaded.audiobook) "spotify:audiobook:${loaded.show.id}" else "spotify:show:${loaded.show.id}"
-                following.value = loaded.show.saved || SongPlayer.library[uri] == true
+                val isFollowed = loaded.show.saved || SongPlayer.library[uri] == true
+                withContext(Dispatchers.Main) { following.value = isFollowed }
                 if (!loaded.audiobook && loaded.items.isNotEmpty()) {
-                    PodcastPrefs.markOpened(showId, loaded.items.maxOf { it.releaseDate }, following.value)
+                    PodcastPrefs.markOpened(showId, loaded.items.maxOf { it.releaseDate }, isFollowed)
                 }
             }
         }
-        // The page's own "finished" marks are a separate set: read once, then the rows carry
-        // Spotify's playedState.
-        viewModelScope.launch(Dispatchers.IO) {
-            val marked = runCatching { api.finishedEpisodes() }.getOrDefault(emptySet())
-            if (marked.isEmpty()) return@launch
-            marked.forEach { uri ->
-                val id = uri.substringAfterLast(':')
-                finished[if (uri.startsWith("spotify:chapter:")) "chapter:$id" else "episode:$id"] = true
+        finishedJob = viewModelScope.launch(Dispatchers.IO) {
+            val marked = try {
+                api.finishedEpisodes()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptySet()
             }
+            if (marked.isEmpty()) return@launch
+            val updates = HashMap<String, Boolean>(marked.size)
+            for (uri in marked) {
+                val id = uri.substringAfterLast(':')
+                updates[if (uri.startsWith("spotify:chapter:")) "chapter:$id" else "episode:$id"] = true
+            }
+            withContext(Dispatchers.Main) { finished.putAll(updates) }
         }
     }
 
@@ -112,7 +127,7 @@ class ShowViewModel constructor(
             runCatching { api.setEpisodePlayed("spotify:${episode.url}", played) }
                 .onFailure {
                     // Spotify refused: back to what the row said, the row is the truth.
-                    kotlinx.coroutines.withContext(Dispatchers.Main) { finished.remove(episode.url) }
+                    withContext(Dispatchers.Main) { finished.remove(episode.url) }
                 }
         }
     }

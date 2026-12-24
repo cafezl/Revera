@@ -43,7 +43,10 @@ data class WhatsNewSections(val fresh: List<WhatsNewItem>, val earlier: List<Wha
  */
 fun whatsNewSections(items: List<WhatsNewItem>, nowMs: Long = System.currentTimeMillis()): WhatsNewSections {
     val split = items.indexOfFirst { !it.isFresh(nowMs) }.let { if (it < 0) items.size else it }
-    fun newestFirst(list: List<WhatsNewItem>) = list.sortedByDescending { isoMs(it.releaseDate) }
+    fun newestFirst(list: List<WhatsNewItem>): List<WhatsNewItem> {
+        if (list.size <= 1) return list
+        return list.map { it to isoMs(it.releaseDate) }.sortedByDescending { it.second }.map { it.first }
+    }
     return WhatsNewSections(newestFirst(items.take(split)), newestFirst(items.drop(split)))
 }
 
@@ -58,6 +61,9 @@ private const val FRESH_MS = 3_600_000L
 /** Epoch ms of an ISO date or date-time ("2026-10-31", "2026-10-31T00:00:00Z"); null when unreadable. */
 private fun isoMs(iso: String?): Long? {
     if (iso.isNullOrBlank()) return null
+    if (iso.length == 10 && iso[4] == '-' && iso[7] == '-') {
+        return runCatching { LocalDate.parse(iso).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }.getOrNull()
+    }
     return runCatching { OffsetDateTime.parse(iso).toInstant().toEpochMilli() }.getOrNull()
         ?: runCatching { Instant.parse(iso).toEpochMilli() }.getOrNull()
         ?: runCatching { LocalDate.parse(iso.take(10)).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }.getOrNull()

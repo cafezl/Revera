@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,7 +68,7 @@ import kotlinx.coroutines.flow.Flow
  */
 
 /** What plays, from the extensions ([source] set) or from the account. [atElapsedMs]: [positionMs]'s time on SystemClock.elapsedRealtime. */
-internal class WatchPlaying(
+internal data class WatchPlaying(
     val name: String, val artists: String, val playing: Boolean, val source: String?, val cover: String?,
     val positionMs: Long = 0L, val durationMs: Long = 0L, val atElapsedMs: Long = 0L, val buffering: Boolean = false,
 )
@@ -81,6 +82,7 @@ internal fun WatchTheme(content: @Composable () -> Unit) {
 }
 
 /** The volume as the player shows it: its level, the moments the level indicator shows, and its changes. */
+@Stable
 internal class WatchVolumeUi(
     val state: () -> VolumeUiState,
     val shown: Flow<Unit>?,
@@ -131,6 +133,7 @@ internal fun WatchPlayer(
 ) {
     // The crown turns the volume on the player page, the level shown at the edge meanwhile.
     val focus = remember { FocusRequester() }
+    val trackPosition = remember(playing) { playing.position() }
     LaunchedEffect(active) { if (active) runCatching { focus.requestFocus() } }
     ScreenScaffold(scrollIndicator = { VolumeLevelIndicator(volumeUiState = volume.state, displayIndicatorEvents = volume.shown) }) {
         PlayerScreen(
@@ -154,7 +157,7 @@ internal fun WatchPlayer(
                     seekToPreviousButtonEnabled = playing != null,
                     onSeekToNextButtonClick = onNext,
                     seekToNextButtonEnabled = playing != null,
-                    trackPositionUiModel = playing.position(),
+                    trackPositionUiModel = trackPosition,
                 )
             },
             buttons = {

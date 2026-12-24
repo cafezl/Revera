@@ -52,11 +52,12 @@
   // The player's media manifest of a song (file ids included): spotify.media(trackUri).
   if (spotify.player && spotify.player.media) spotify.media = spotify.player.media;
 
+  var info = parse(host.info());
   var myspoti = {
     apiVersion: 1,
     /** The language the app shows, as a BCP 47 tag ('fr', 'pt-BR'): asked at each read, so it follows a change of language. */
     get locale() { return String(host.locale()); },
-    extension: Object.freeze(parse(host.info())),
+    extension: Object.freeze(info),
 
     /**
      * Answers the app at one of its fixed points, unlocked by an action of the manifest:
@@ -131,7 +132,7 @@
     sources: Object.freeze({ race: function (hook, query, lanes) {
       return parse(host.sourceRace(String(hook),JSON.stringify(query),JSON.stringify(lanes)));
     } }),
-    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'raw.base64', 'results', 'download.transform', 'audio.transform', 'sources.race', 'settings.section', 'util.sleep', 'lyrics.romanize', 'artwork'].concat(parse(host.info()).mirror ? ['player.localMute'] : [], parse(host.info()).attest ? ['attest'] : [], parse(host.info()).lyricsCodecs ? ['lyrics.codecs'] : [])),
+    features: Object.freeze(['audio.manifest', 'audio.expires', 'audio.quality', 'audio.source', 'audio.ahead', 'http.all', 'status', 'raw.base64', 'results', 'download.transform', 'audio.transform', 'sources.race', 'settings.section', 'util.sleep', 'lyrics.romanize', 'artwork'].concat(info.mirror ? ['player.localMute'] : [], info.attest ? ['attest'] : [], info.lyricsCodecs ? ['lyrics.codecs'] : [])),
 
     /**
      * A sign-in page (webview.auth): open({ url, callback, hidden }) shows url in a web view of its

@@ -70,14 +70,14 @@ fun QueueScreen(navController: NavController) {
     var query by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
     val term = query.trim()
     fun matches(row: SongPlayer.QueueItem) = row.song.title.contains(term, ignoreCase = true) || row.song.singer.contains(term, ignoreCase = true)
-    val queued = remember(q.queued, term) { q.queued.filter(::matches) }
-    val upcoming = remember(q.nextUp, term) { q.nextUp.filter(::matches) }
+    val queued = remember(q.queued, term) { if (term.isEmpty()) q.queued else q.queued.filter(::matches) }
+    val upcoming = remember(q.nextUp, term) { if (term.isEmpty()) q.nextUp else q.nextUp.filter(::matches) }
+    val keys = remember(queued, upcoming) { queueKeys(queued, upcoming) }
     val context = androidx.compose.ui.platform.LocalContext.current
-    val saveableTrackIds = remember(q.current, q.queued, q.nextUp) {
-        (listOfNotNull(q.current?.let { com.music.spotui.ui.components.queueSaveKey(it) }) + q.queued.map { com.music.spotui.ui.components.queueSaveKey(it.song) } + q.nextUp.map { com.music.spotui.ui.components.queueSaveKey(it.song) })
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
+    val hasSaveableTracks = remember(q.current, q.queued, q.nextUp) {
+        (q.current?.let { com.music.spotui.ui.components.queueSaveKey(it).isNotBlank() } == true) ||
+            q.queued.any { com.music.spotui.ui.components.queueSaveKey(it.song).isNotBlank() } ||
+            q.nextUp.any { com.music.spotui.ui.components.queueSaveKey(it.song).isNotBlank() }
     }
     var saveDialogOpen by remember { androidx.compose.runtime.mutableStateOf(false) }
     var activeMood by remember { androidx.compose.runtime.mutableStateOf<com.music.spotui.ui.components.QueueMood?>(null) }
@@ -151,7 +151,7 @@ fun QueueScreen(navController: NavController) {
                         }
                     }
             )
-            if (saveableTrackIds.isNotEmpty()) {
+            if (hasSaveableTracks) {
                 Spacer(modifier = Modifier.width(12.dp))
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
@@ -208,31 +208,28 @@ fun QueueScreen(navController: NavController) {
                 .navigationBarsPadding()
         ) {
             q.current?.let {
-                item(key = "now") {
+                item(key = "now", contentType = "now_playing") {
                     QueueHeader(stringResource(R.string.default_notification_channel_name))
                     QueueRow(song = it, highlight = true, onClick = {})
                 }
             }
-            // Keyed by song and occurrence (as the Immersive queue): a row removed or played lets
-            // the ones under it slide up instead of every row after it being drawn anew.
-            val keys = queueKeys(queued + upcoming)
             if (queued.isNotEmpty()) {
-                item(key = "heading-queued") { QueueHeader(stringResource(R.string.next_in_queue), animatedRow()) }
-                itemsIndexed(queued, key = { i, _ -> keys[i] }) { _, item ->
+                item(key = "heading-queued", contentType = "header") { QueueHeader(stringResource(R.string.next_in_queue), animatedRow()) }
+                itemsIndexed(queued, key = { i, _ -> keys[i] }, contentType = { _, _ -> "queue_row" }) { _, item ->
                     Box(animatedRow()) {
                         SwipeRemove(item) { QueueRow(song = item.song, highlight = false, onClick = { SongPlayer.skipTo(item) }) }
                     }
                 }
             }
             if (upcoming.isNotEmpty()) {
-                item(key = "heading-next") { QueueHeader(q.nextUpLabel.ifBlank { stringResource(R.string.next_up) }, animatedRow()) }
-                itemsIndexed(upcoming, key = { i, _ -> keys[queued.size + i] }) { _, item ->
+                item(key = "heading-next", contentType = "header") { QueueHeader(q.nextUpLabel.ifBlank { stringResource(R.string.next_up) }, animatedRow()) }
+                itemsIndexed(upcoming, key = { i, _ -> keys[queued.size + i] }, contentType = { _, _ -> "queue_row" }) { _, item ->
                     Box(animatedRow()) {
                         SwipeRemove(item) { QueueRow(song = item.song, highlight = false, onClick = { SongPlayer.skipTo(item) }) }
                     }
                 }
             }
-            if (q.loadingMore || q.recommendationsFailed) item(key = "ytm-radio-status") {
+            if (q.loadingMore || q.recommendationsFailed) item(key = "ytm-radio-status", contentType = "status") {
                 com.music.spotui.ui.components.YtmRadioQueueStatus(q.loadingMore, Modifier.padding(16.dp))
             }
 
@@ -241,12 +238,20 @@ fun QueueScreen(navController: NavController) {
 }
 
 /** One key per row: the song's uri, with its occurrence after the first ("uri~2"), never twice the same. */
-private fun queueKeys(rows: List<SongPlayer.QueueItem>): List<String> {
-    val seen = HashMap<String, Int>()
-    return rows.map { item ->
-        val count = seen.merge(item.uri, 1, Int::plus)!!
-        if (count == 1) item.uri else "${item.uri}~$count"
+private fun queueKeys(first: List<SongPlayer.QueueItem>, second: List<SongPlayer.QueueItem>): List<String> {
+    val total = first.size + second.size
+    val seen = HashMap<String, Int>(total)
+    val out = ArrayList<String>(total)
+    fun add(rows: List<SongPlayer.QueueItem>) {
+        for (item in rows) {
+            val count = (seen[item.uri] ?: 0) + 1
+            seen[item.uri] = count
+            out.add(if (count == 1) item.uri else "${item.uri}~$count")
+        }
     }
+    add(first)
+    add(second)
+    return out
 }
 
 @Composable

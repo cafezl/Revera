@@ -118,6 +118,7 @@ object OfflineAccounts {
 
     /** Running downloads stop; the queues on disk are kept as they were, so they resume with their account. */
     private suspend fun stopDownloads(dir: File) {
+        withContext(Dispatchers.IO) { OfflineCollections.drainIo() }
         val queues = listOf(File(dir, "pending.json"), File(dir, "podcasts-pending.json"))
         val saved = withContext(Dispatchers.IO) { queues.map { f -> f to f.takeIf { it.isFile }?.readText() } }
         OfflineDownloader.forgetSession()

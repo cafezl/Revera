@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -27,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
@@ -34,6 +36,23 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+
+private val PressSpringSpec = spring<Float>(
+    dampingRatio = Spring.DampingRatioMediumBouncy,
+    stiffness = Spring.StiffnessMedium,
+)
+private val GlyphEnterSpec = scaleIn(
+    spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow),
+    initialScale = 0.6f,
+) + fadeIn(tween(120))
+private val GlyphExitSpec = scaleOut(tween(120), targetScale = 0.6f) + fadeOut(tween(90))
+private val LoadedFadeTweenSpec = tween<Float>(Motion.CONTENT_MS)
+private val LoadedFadeSnapSpec = snap<Float>()
+private val ArrivingRowFadeSpec = tween<Float>(Motion.CONTENT_MS)
+private val AnimatedRowPlacementSpec = spring<IntOffset>(
+    stiffness = Spring.StiffnessMediumLow,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
 
 /**
  * Official-app press feedback: the control shrinks a little under the finger and
@@ -86,12 +105,12 @@ fun Modifier.pressHint(onHint: () -> Unit): Modifier = composed {
 /** The shrink of [pressable], for a control whose clickable sits further down the chain. */
 fun Modifier.pressScale(source: MutableInteractionSource, pressedScale: Float = 0.9f): Modifier = composed {
     val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         if (pressed) pressedScale else 1f,
-        spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        PressSpringSpec,
         label = "press",
     )
-    graphicsLayer { scaleX = scale; scaleY = scale }
+    graphicsLayer { val s = scale.value; scaleX = s; scaleY = s }
 }
 
 /**
@@ -118,8 +137,7 @@ fun <T> GlyphSwap(target: T, modifier: Modifier = Modifier, content: @Composable
         modifier = modifier,
         transitionSpec = {
             if (reduce) EnterTransition.None togetherWith ExitTransition.None
-            else (scaleIn(spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMediumLow), initialScale = 0.6f) + fadeIn(tween(120))) togetherWith
-                (scaleOut(tween(120), targetScale = 0.6f) + fadeOut(tween(90)))
+            else GlyphEnterSpec togetherWith GlyphExitSpec
         },
         contentAlignment = Alignment.Center,
         label = "glyphSwap",
@@ -158,7 +176,7 @@ fun LoadedFade(loading: Boolean, modifier: Modifier = Modifier, content: @Compos
     androidx.compose.animation.Crossfade(
         targetState = loading,
         modifier = modifier,
-        animationSpec = if (reduce) androidx.compose.animation.core.snap() else tween(Motion.CONTENT_MS),
+        animationSpec = if (reduce) LoadedFadeSnapSpec else LoadedFadeTweenSpec,
         label = "loadedFade",
     ) { content(it) }
 }
@@ -172,7 +190,7 @@ fun LoadedFade(loading: Boolean, modifier: Modifier = Modifier, content: @Compos
 @Composable
 fun LazyItemScope.arrivingRow(): Modifier =
     if (com.music.spotui.ui.look.rememberReduceMotion()) Modifier
-    else Modifier.animateItem(fadeInSpec = tween(Motion.CONTENT_MS), placementSpec = null, fadeOutSpec = null)
+    else Modifier.animateItem(fadeInSpec = ArrivingRowFadeSpec, placementSpec = null, fadeOutSpec = null)
 
 /**
  * A placeholder row of a lazy list: it fades out as the real rows ([arrivingRow]) fade in over
@@ -181,7 +199,7 @@ fun LazyItemScope.arrivingRow(): Modifier =
 @Composable
 fun LazyItemScope.leavingPlaceholder(): Modifier =
     if (com.music.spotui.ui.look.rememberReduceMotion()) Modifier
-    else Modifier.animateItem(fadeInSpec = null, placementSpec = null, fadeOutSpec = tween(Motion.CONTENT_MS))
+    else Modifier.animateItem(fadeInSpec = null, placementSpec = null, fadeOutSpec = ArrivingRowFadeSpec)
 
 /**
  * A row of a lazy list that reorders or loses items: it slides to its new place, on the spring
@@ -191,8 +209,5 @@ fun LazyItemScope.leavingPlaceholder(): Modifier =
 @Composable
 fun LazyItemScope.animatedRow(): Modifier = Modifier.animateItem(
     fadeInSpec = null, fadeOutSpec = null,
-    placementSpec = if (com.music.spotui.ui.look.rememberReduceMotion()) null else spring(
-        stiffness = Spring.StiffnessMediumLow,
-        visibilityThreshold = androidx.compose.ui.unit.IntOffset.VisibilityThreshold,
-    ),
+    placementSpec = if (com.music.spotui.ui.look.rememberReduceMotion()) null else AnimatedRowPlacementSpec,
 )

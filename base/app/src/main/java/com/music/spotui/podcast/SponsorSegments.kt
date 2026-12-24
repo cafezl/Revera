@@ -41,9 +41,18 @@ internal object SponsorSegments {
     data class Segment(val startMs: Long, val endMs: Long, val category: String, val uuid: String, val videoDurationMs: Long = 0L)
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val hexChars = "0123456789abcdef".toCharArray()
 
-    fun sha256Hex(s: String): String =
-        MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    fun sha256Hex(s: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
+        val out = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            out[i * 2] = hexChars[v ushr 4]
+            out[i * 2 + 1] = hexChars[v and 0x0F]
+        }
+        return String(out)
+    }
 
     fun hashPrefix(id: String): String = sha256Hex(id).take(HASH_PREFIX)
 
@@ -119,8 +128,16 @@ internal class SkipTracker(val segments: List<SponsorSegments.Segment>) {
     }
 
     /** How long until the next segment not skipped yet starts (ms), or null when none is left ahead. */
-    fun untilNext(positionMs: Long): Long? =
-        segments.filter { key(it) !in done && it.endMs - END_MARGIN_MS > positionMs }.minOfOrNull { (it.startMs - positionMs).coerceAtLeast(0) }
+    fun untilNext(positionMs: Long): Long? {
+        var best = Long.MAX_VALUE
+        for (s in segments) {
+            if (s.endMs - END_MARGIN_MS > positionMs && key(s) !in done) {
+                val wait = (s.startMs - positionMs).coerceAtLeast(0)
+                if (wait < best) best = wait
+            }
+        }
+        return if (best == Long.MAX_VALUE) null else best
+    }
 
     private fun key(s: SponsorSegments.Segment) = s.uuid.ifEmpty { "${s.startMs}-${s.endMs}" }
 

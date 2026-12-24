@@ -141,6 +141,7 @@ import androidx.compose.ui.unit.Constraints
 import com.music.spotui.ui.immersive.components.ImmersiveButton
 import com.music.spotui.ui.immersive.components.immersiveClickable
 import com.music.spotui.ui.immersive.glass
+import com.music.spotui.ui.immersive.player.drawSweepBand
 import com.music.spotui.ui.components.shareLyricLines
 
 internal class BlurEffectCache {
@@ -1323,6 +1324,9 @@ private val SKELETON_BAR = 26.dp
 private val SKELETON_LEADING = 15.dp
 private val SKELETON_BLOCK_GAP = 35.dp
 private const val SKELETON_PERIOD_MS = 1_400
+private val SkeletonBarShape = RoundedCornerShape(4.dp)
+private val SkeletonBaseColor = Color.White.copy(alpha = 0.10f)
+private val SkeletonHighlightColor = Color.White.copy(alpha = 0.26f)
 
 @Composable
 private fun LyricsSkeleton(modifier: Modifier = Modifier) {
@@ -1345,23 +1349,27 @@ private fun LyricsSkeleton(modifier: Modifier = Modifier) {
                             Modifier
                                 .fillMaxWidth(fraction)
                                 .height(SKELETON_BAR)
-                                .clip(RoundedCornerShape(4.dp))
-                                // Read in the draw block, not the body: all any bar needs per
-                                // frame is a fresh gradient.
+                                .clip(SkeletonBarShape)
                                 .drawWithCache {
                                     val full = column.toPx()
                                     val band = full * 0.45f
-                                    val startX = -band + (sweep?.value ?: 0f) * (full + band * 2)
                                     val brush = Brush.horizontalGradient(
                                         colors = listOf(
-                                            Color.White.copy(alpha = 0.10f),
-                                            Color.White.copy(alpha = 0.26f),
-                                            Color.White.copy(alpha = 0.10f),
+                                            SkeletonBaseColor,
+                                            SkeletonHighlightColor,
+                                            SkeletonBaseColor,
                                         ),
-                                        startX = startX,
-                                        endX = startX + band,
+                                        startX = 0f,
+                                        endX = band,
                                     )
-                                    onDrawBehind { drawRect(brush) }
+                                    onDrawBehind {
+                                        val s = sweep
+                                        if (s == null) {
+                                            drawRect(SkeletonBaseColor)
+                                            return@onDrawBehind
+                                        }
+                                        drawSweepBand(brush, SkeletonBaseColor, startX = -band + s.value * (full + band * 2f), bandWidth = band)
+                                    }
                                 },
                         )
                     }

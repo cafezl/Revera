@@ -29,7 +29,7 @@ import java.util.Base64
 import kotlin.coroutines.resume
 
 /** A playlist (or Liked Songs) of the account, as the phone lists it for the watch. */
-class WatchList(val uri: String, val name: String, val subtitle: String)
+data class WatchList(val uri: String, val name: String, val subtitle: String)
 
 /**
  * The phone's app: asked over the Wearable Data Layer (the link between the user's own phone and
@@ -59,14 +59,24 @@ class PhoneLink(private val context: Context) : TokenSource {
 
     /** The phone over the Wi-Fi: at its last address, else where its announce says it is now. */
     private suspend fun askLan(path: String, body: String): String = withContext(Dispatchers.IO) {
-        val link = store.secret(LINK)?.let { Json.parseToJsonElement(it).jsonObject } ?: throw IllegalStateException("no Wi-Fi link yet")
-        val secret = Base64.getUrlDecoder().decode(link.text("secret"))
-        val port = link.text("port").toIntOrNull() ?: 0
-        fun at(host: String, p: Int) = PassLink.ask(host, p, secret, path, body).also { if (it.startsWith("error:")) throw IllegalStateException(it.removePrefix("error:").trim()) }
-        val last = link.text("host")
-        runCatching { if (last.isNotBlank() && PassInvite.isPrivate(last) && port > 0) return@withContext at(last, port) }
-        val found = find(link.text("id")) ?: throw IllegalStateException("the phone is not on this network")
-        store.putSecret(LINK, JsonObject(link + mapOf("host" to kotlinx.serialization.json.JsonPrimitive(found.first), "port" to kotlinx.serialization.json.JsonPrimitive(found.second.toString()))).toString())
+        val link = cachedLink ?: store.secret(LINK)?.let(::parseLanLink)?.also { cachedLink = it }
+            ?: throw IllegalStateException("no Wi-Fi link yet")
+        fun at(host: String, p: Int) = PassLink.ask(host, p, link.secret, path, body).also {
+            if (it.startsWith("error:")) throw IllegalStateException(it.removePrefix("error:").trim())
+        }
+        val last = link.host
+        runCatching { if (last.isNotBlank() && PassInvite.isPrivate(last) && link.port > 0) return@withContext at(last, link.port) }
+        val found = find(link.id) ?: throw IllegalStateException("the phone is not on this network")
+        val updatedRaw = JsonObject(
+            link.json + mapOf(
+                "host" to kotlinx.serialization.json.JsonPrimitive(found.first),
+                "port" to kotlinx.serialization.json.JsonPrimitive(found.second.toString()),
+            )
+        ).toString()
+        if (updatedRaw != link.rawJson) {
+            store.putSecret(LINK, updatedRaw)
+            cachedLink = parseLanLink(updatedRaw)
+        }
         at(found.first, found.second)
     }
 
@@ -123,17 +133,26 @@ class PhoneLink(private val context: Context) : TokenSource {
         val now = System.currentTimeMillis()
         if (!fresh) {
             cached?.takeIf { now < it.expires() - EARLY_MS }?.let { return it }
-            store.secret(SESSION_FILE)?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
-                ?.takeIf { now < it.expires() - EARLY_MS }?.let { cached = it; return it }
+            withContext(Dispatchers.IO) {
+                store.secret(SESSION_FILE)?.let { runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull() }
+            }?.takeIf { now < it.expires() - EARLY_MS }?.let { cached = it; return it }
         }
         val read = Json.parseToJsonElement(ask(SESSION, if (fresh) "fresh" else "")).jsonObject
-        // The Wi-Fi link's secret and where the phone is, kept apart from the session.
-        if (read.text("lanSecret").isNotBlank()) store.putSecret(LINK, JsonObject(mapOf(
-            "secret" to read["lanSecret"]!!, "port" to kotlinx.serialization.json.JsonPrimitive(read.text("lanPort")),
-            "id" to (read["lanId"] ?: kotlinx.serialization.json.JsonPrimitive("")), "host" to (read["lanHost"] ?: kotlinx.serialization.json.JsonPrimitive("")),
-        )).toString())
         val session = JsonObject(read.filterKeys { !it.startsWith("lan") })
-        store.putSecret(SESSION_FILE, session.toString())
+        withContext(Dispatchers.IO) {
+            // The Wi-Fi link's secret and where the phone is, kept apart from the session.
+            if (read.text("lanSecret").isNotBlank()) {
+                val lanRaw = JsonObject(mapOf(
+                    "secret" to read["lanSecret"]!!, "port" to kotlinx.serialization.json.JsonPrimitive(read.text("lanPort")),
+                    "id" to (read["lanId"] ?: kotlinx.serialization.json.JsonPrimitive("")), "host" to (read["lanHost"] ?: kotlinx.serialization.json.JsonPrimitive("")),
+                )).toString()
+                if (cachedLink?.rawJson != lanRaw) {
+                    store.putSecret(LINK, lanRaw)
+                    cachedLink = parseLanLink(lanRaw)
+                }
+            }
+            store.putSecret(SESSION_FILE, session.toString())
+        }
         cached = session
         session
     }
@@ -159,15 +178,15 @@ class PhoneLink(private val context: Context) : TokenSource {
     }
 
     /** The playlists, from the phone; the last ones read when it is not there. */
-    suspend fun library(): List<WatchList> {
+    suspend fun library(): List<WatchList> = withContext(Dispatchers.IO) {
         val text = runCatching { ask(LIBRARY).also { store.put("library", it) } }.getOrElse { e -> store.get("library") ?: throw e }
-        return Json.parseToJsonElement(text).jsonArray.map { e -> e.jsonObject.let { WatchList(it.text("uri"), it.text("name"), it.text("subtitle")) } }
+        Json.parseToJsonElement(text).jsonArray.map { e -> e.jsonObject.let { WatchList(it.text("uri"), it.text("name"), it.text("subtitle")) } }
     }
 
     /** The songs of the list [uri], from the phone; the last ones read when it is not there. */
-    suspend fun tracks(uri: String): List<WatchTrack> {
+    suspend fun tracks(uri: String): List<WatchTrack> = withContext(Dispatchers.IO) {
         val text = runCatching { ask(TRACKS, uri).also { store.put("tracks-$uri", it) } }.getOrElse { e -> store.get("tracks-$uri") ?: throw e }
-        return Json.parseToJsonElement(text).jsonArray.map { e ->
+        Json.parseToJsonElement(text).jsonArray.map { e ->
             val o = e.jsonObject
             WatchTrack(o.text("uri"), o.text("name"), o["artists"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(), o.text("album"),
                 o["durationMs"]?.jsonPrimitive?.long ?: 0L, o.text("cover").ifBlank { null })
@@ -194,6 +213,22 @@ class PhoneLink(private val context: Context) : TokenSource {
         } finally { client.close(channel) }
     }
 
+    private class LanLink(val json: JsonObject, val secret: ByteArray, val port: Int, val id: String, val host: String, val rawJson: String)
+
+    private fun parseLanLink(raw: String): LanLink? = runCatching {
+        val obj = Json.parseToJsonElement(raw).jsonObject
+        val secretText = obj.text("secret")
+        if (secretText.isBlank()) return@runCatching null
+        LanLink(
+            json = obj,
+            secret = Base64.getUrlDecoder().decode(secretText),
+            port = obj.text("port").toIntOrNull() ?: 0,
+            id = obj.text("id"),
+            host = obj.text("host"),
+            rawJson = raw,
+        )
+    }.getOrNull()
+
     companion object {
         const val SESSION = "/orpheon/session"
         const val LIBRARY = "/orpheon/library"
@@ -210,6 +245,7 @@ class PhoneLink(private val context: Context) : TokenSource {
         // One session for the whole app: the engine and the screens share it.
         private val lock = Mutex()
         @Volatile private var cached: JsonObject? = null
+        @Volatile private var cachedLink: LanLink? = null
         /**
          * The phone's "Count extension plays on your account" (Spotify chosen), as the last session
          * read said: the watch's own listen mirror ([WatchSync]) runs only with it.

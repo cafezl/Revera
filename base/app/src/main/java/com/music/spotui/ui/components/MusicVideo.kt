@@ -97,6 +97,10 @@ fun VideoSurface(modifier: Modifier = Modifier, active: Boolean = true, fitHeigh
 // The official AV button (layout animated_av_button): a black pill drawn over the
 // media (overMediaBackgroundBase), 16 dp video icon, BodySmallBold white label.
 private val OverMedia = Color.Black.copy(alpha = 0.6f)
+private val VideoPillShape = RoundedCornerShape(50)
+private val FullscreenScrim = Brush.verticalGradient(
+    listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent, Color.Black.copy(alpha = 0.7f)),
+)
 
 /** Spotify's "Passer à la vidéo" / "Passer à l'audio" pill. */
 @Composable
@@ -112,7 +116,7 @@ fun VideoSwitchPill(on: Boolean, modifier: Modifier = Modifier) {
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .height(32.dp)
-                    .clip(RoundedCornerShape(50))
+                    .clip(VideoPillShape)
                     .background(OverMedia)
                     .clickable {
                         MusicVideoController.setClipSound(!clip)
@@ -142,7 +146,7 @@ private fun SwitchPill(on: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .height(32.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(VideoPillShape)
             .background(OverMedia)
             .clickable { MusicVideoController.setOn(!on) }
             .padding(start = 10.dp, end = 12.dp),
@@ -210,7 +214,7 @@ fun VideoFullscreenOverlay() {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.6f), Color.Transparent, Color.Black.copy(alpha = 0.7f)))),
+                    .background(FullscreenScrim),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

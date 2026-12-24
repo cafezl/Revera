@@ -34,7 +34,7 @@ object WatchExtensions : Host {
     private const val TAG = "Revera"
     class Installed(val id: String, val pkg: ExtensionPackage, val granted: Set<String>)
 
-    private lateinit var dir: File
+    @Volatile private var dir: File? = null
     private val _installed = MutableStateFlow<List<Installed>>(emptyList())
     val installed: StateFlow<List<Installed>> = _installed
     private val runtimes = ConcurrentHashMap<String, ExtensionRuntime>()
@@ -48,20 +48,28 @@ object WatchExtensions : Host {
             runCatching { PassPayload.JSON.decodeFromString(MAP, file.readText()).toMutableMap() }.getOrElse { LinkedHashMap() }
         }
         @Synchronized override fun get(key: String) = values[key]
-        @Synchronized override fun set(key: String, json: String) { values[key] = json; save() }
+        @Synchronized override fun set(key: String, json: String) {
+            if (values[key] == json) return
+            values[key] = json
+            save()
+        }
         @Synchronized override fun remove(key: String) { if (values.remove(key) != null) save() }
         @Synchronized override fun size() = values.entries.sumOf { it.key.length + it.value.length }
         private fun save() = runCatching { file.writeText(PassPayload.JSON.encodeToString(MAP, values)) }
     }
 
     fun init(context: Context) {
-        if (::dir.isInitialized) return
-        dir = File(context.filesDir, "extensions").apply { mkdirs() }
-        load()
+        if (dir != null) return
+        synchronized(this) {
+            if (dir != null) return
+            val root = File(context.filesDir, "extensions").apply { mkdirs() }
+            dir = root
+            load(root)
+        }
     }
 
-    private fun load() {
-        _installed.value = dir.listFiles { f -> f.isDirectory }.orEmpty().sortedBy { it.name }.mapNotNull { d ->
+    private fun load(root: File = requireNotNull(dir)) {
+        _installed.value = root.listFiles { f -> f.isDirectory }.orEmpty().sortedBy { it.name }.mapNotNull { d ->
             val enabled = File(d, "off").exists().not()
             if (!enabled) return@mapNotNull null
             runCatching {
@@ -74,13 +82,14 @@ object WatchExtensions : Host {
     /** Takes the phone's extensions in place of those here; how many are on. */
     suspend fun sync(context: Context): Int = withContext(Dispatchers.IO) {
         init(context)
+        val root = requireNotNull(dir)
         val list = PassPayload.JSON.decodeFromString(ListSerializer(PassExtension.serializer()), PhoneLink(context).extensions())
         close()
-        dir.listFiles().orEmpty().forEach { it.deleteRecursively() }
+        root.listFiles().orEmpty().forEach { it.deleteRecursively() }
         val d64 = Base64.getDecoder()
         for (x in list) runCatching {
             if (!x.id.all { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }) return@runCatching
-            val d = File(dir, x.id).apply { mkdirs() }
+            val d = File(root, x.id).apply { mkdirs() }
             File(d, "package.zip").writeBytes(d64.decode(x.packageZip))
             File(d, "granted").writeText(x.granted.joinToString("\n"))
             if (!x.enabled) File(d, "off").writeText("")
@@ -88,7 +97,7 @@ object WatchExtensions : Host {
             x.settings?.let { File(d, "settings.json").writeText(it) }
         }.onFailure { Log.w(TAG, "extension ${x.id} not copied: ${it.message}") }
         stores.clear(); settings.clear()
-        load()
+        load(root)
         _installed.value.size
     }
 
@@ -128,7 +137,7 @@ object WatchExtensions : Host {
 
     // --- Host ---------------------------------------------------------------------------------
     override fun log(extensionId: String, message: String) { Log.d(TAG, "[$extensionId] $message") }
-    override fun storage(extensionId: String): Storage = stores.getOrPut(extensionId) { FileMap(File(File(dir, extensionId), "storage.json")) }
+    override fun storage(extensionId: String): Storage = stores.getOrPut(extensionId) { FileMap(File(File(requireNotNull(dir), extensionId), "storage.json")) }
     override fun setting(extensionId: String, key: String): String? =
-        settings.getOrPut(extensionId) { FileMap(File(File(dir, extensionId), "settings.json")) }.get(key)
+        settings.getOrPut(extensionId) { FileMap(File(File(requireNotNull(dir), extensionId), "settings.json")) }.get(key)
 }

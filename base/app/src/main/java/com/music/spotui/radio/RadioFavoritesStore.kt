@@ -25,6 +25,9 @@ object RadioFavoritesStore {
     private var file: File? = null
     private val lock = Any()
     private var started = false
+    @Volatile private var asyncPersist = false
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
 
     /** stationUuid → the station, as it was when favorited (the directory's own copy may change). */
     val favorites: SnapshotStateMap<String, RadioFavorite> = mutableStateMapOf()
@@ -38,13 +41,17 @@ object RadioFavoritesStore {
     fun init(context: Context) {
         if (started) return
         started = true
+        asyncPersist = true
         val f = File(context.filesDir, "radio_favorites.json")
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { load(f) }
+        persistScope.launch { loadInternal(f, async = true) }
     }
 
     /** The favorites become [f]'s, and every change is saved to it from then on; [init] does it off the main thread. */
-    internal fun load(f: File) {
+    internal fun load(f: File) = loadInternal(f, async = false)
+
+    private fun loadInternal(f: File, async: Boolean) {
         synchronized(lock) {
+            asyncPersist = async
             favorites.clear()
             order.clear()
             if (f.exists()) runCatching { read(f.readText()) }
@@ -82,7 +89,7 @@ object RadioFavoritesStore {
     fun reorder(ids: List<String>): Boolean {
         var taken = false
         update {
-            if (ids.size == favorites.size && ids.toSet() == favorites.keys.toSet()) {
+            if (ids.size == favorites.size && ids.toSet() == favorites.keys) {
                 order.clear(); order.addAll(ids); taken = true
             }
         }
@@ -90,11 +97,27 @@ object RadioFavoritesStore {
     }
 
     private fun update(change: () -> Unit) {
+        val f: File
+        val payload: String
+        val async: Boolean
         synchronized(lock) {
             change()
-            val f = file ?: return
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            runCatching { tmp.writeText(write()); java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
+            f = file ?: return
+            payload = write()
+            async = asyncPersist
+        }
+        if (async) {
+            persistScope.launch { writeAtomically(f, payload) }
+        } else {
+            synchronized(lock) { writeAtomically(f, payload) }
+        }
+    }
+
+    private fun writeAtomically(f: File, payload: String) {
+        val tmp = File(f.parentFile, f.name + ".tmp")
+        runCatching {
+            tmp.writeText(payload)
+            java.nio.file.Files.move(tmp.toPath(), f.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
@@ -141,7 +164,8 @@ object RadioFavoritesStore {
         // The saved order (a file from before it had none: newest first); a favorite it does not name goes by when it was saved.
         val saved = o.optJSONArray("order")
         val named = (0 until (saved?.length() ?: 0)).mapNotNull { saved?.optString(it) }.filter { favorites.containsKey(it) }.distinct()
-        val rest = favorites.values.filter { it.station.stationUuid !in named }.sortedByDescending { it.addedAt }.map { it.station.stationUuid }
+        val namedSet = named.toHashSet()
+        val rest = favorites.values.filter { it.station.stationUuid !in namedSet }.sortedByDescending { it.addedAt }.map { it.station.stationUuid }
         order.clear()
         order.addAll(rest + named)
     }

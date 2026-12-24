@@ -137,7 +137,8 @@ class LayerBackdrop internal constructor(
      */
     internal fun DrawScope.drawSources(offsetOf: (LayoutCoordinates) -> Offset) {
         var drew = false
-        var holdover: Pair<LayoutCoordinates, GraphicsLayer>? = null
+        var holdoverCoords: LayoutCoordinates? = null
+        var holdoverLayer: GraphicsLayer? = null
         for (s in sources) {
             val c = s.coordinates ?: continue
             val layer = s.layer ?: continue
@@ -148,7 +149,8 @@ class LayerBackdrop internal constructor(
             if (!c.isAttached || layer.size.width <= 0) continue
             val a = s.alpha().coerceIn(0f, 1f)
             if (a <= 0f) {
-                holdover = c to layer
+                holdoverCoords = c
+                holdoverLayer = layer
                 continue
             }
             drew = true
@@ -164,12 +166,13 @@ class LayerBackdrop internal constructor(
                 }
             }
         }
-        if (!drew && holdover != null) {
+        val hc = holdoverCoords
+        val hl = holdoverLayer
+        if (!drew && hc != null && hl != null) {
             // Draw the last valid frame if all sources are zero-alpha or unrecorded during cross-fade (#172).
-            val (c, layer) = holdover
-            val o = offsetOf(c)
+            val o = offsetOf(hc)
             withTransform({ translate(-o.x, -o.y) }) {
-                drawLayer(layer)
+                drawLayer(hl)
             }
         }
     }

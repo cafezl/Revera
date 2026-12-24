@@ -204,37 +204,76 @@ object ListenHistory {
             while (get(java.util.Calendar.DAY_OF_WEEK) != firstDayOfWeek) add(java.util.Calendar.DAY_OF_MONTH, -1)
         }
         // Week starts, newest first; calendar arithmetic keeps daylight-saving weeks right.
-        val starts = (0 until weeks).map { i ->
+        val starts = LongArray(weeks)
+        for (i in 0 until weeks) {
             if (i > 0) cal.add(java.util.Calendar.WEEK_OF_YEAR, -1)
-            cal.timeInMillis
-        }.reversed()
-        val ends = starts.drop(1) + Long.MAX_VALUE
-        return starts.indices.map { i ->
-            val ms = listens.filter { it.atMs >= starts[i] && it.atMs < ends[i] && it.atMs <= nowMs }.sumOf { it.playedMs }
-            Week(starts[i], ms / 60_000)
+            starts[weeks - 1 - i] = cal.timeInMillis
         }
+        val bucketMs = LongArray(weeks)
+        val firstStart = if (weeks > 0) starts[0] else Long.MAX_VALUE
+        for (l in listens) {
+            val at = l.atMs
+            if (at < firstStart || at > nowMs) continue
+            var lo = 0
+            var hi = weeks - 1
+            while (lo < hi) {
+                val mid = (lo + hi + 1) ushr 1
+                if (starts[mid] <= at) lo = mid else hi = mid - 1
+            }
+            bucketMs[lo] += l.playedMs
+        }
+        return List(weeks) { i -> Week(starts[i], bucketMs[i] / 60_000) }
+    }
+
+    private class RankAcc(val name: String, val subtitle: String, val cover: String) {
+        var count: Int = 0
+        var playedMs: Long = 0L
     }
 
     /** Every credited artist of a listen counts it, not only the first one on the line. */
-    internal fun rankArtists(list: List<Listen>): List<Ranked> = list
-        .flatMap { l -> l.artists.filter { it.isNotBlank() }.map { it to l } }
-        .groupBy({ it.first }, { it.second })
-        .map { (name, l) -> Ranked(name, "", l.first().cover, l.size, l.sumOf { it.playedMs } / 60_000) }
-        .sortedWith(compareByDescending<Ranked> { it.count }.thenByDescending { it.minutes })
-        .take(10)
+    internal fun rankArtists(list: List<Listen>): List<Ranked> {
+        val acc = HashMap<String, RankAcc>()
+        for (l in list) {
+            for (artist in l.artists) {
+                if (artist.isBlank()) continue
+                val entry = acc.getOrPut(artist) { RankAcc(artist, "", l.cover) }
+                entry.count++
+                entry.playedMs += l.playedMs
+            }
+        }
+        return acc.values
+            .map { Ranked(it.name, it.subtitle, it.cover, it.count, it.playedMs / 60_000) }
+            .sortedWith(compareByDescending<Ranked> { it.count }.thenByDescending { it.minutes })
+            .take(10)
+    }
 
     /** Totals and top lists for listens since [sinceMs]. */
     fun recap(sinceMs: Long): Recap {
         val list = all().filter { it.atMs >= sinceMs }
-        fun rank(group: (Listen) -> String, subtitle: (Listen) -> String) = list.groupBy(group)
-            .filterKeys { it.isNotBlank() }
-            .map { (name, l) -> Ranked(name, subtitle(l.first()), l.first().cover, l.size, l.sumOf { it.playedMs } / 60_000) }
-            .sortedWith(compareByDescending<Ranked> { it.count }.thenByDescending { it.minutes })
-            .take(10)
+        fun rank(group: (Listen) -> String, subtitle: (Listen) -> String): List<Ranked> {
+            val acc = HashMap<String, RankAcc>()
+            for (l in list) {
+                val key = group(l)
+                if (key.isBlank()) continue
+                val entry = acc.getOrPut(key) { RankAcc(key, subtitle(l), l.cover) }
+                entry.count++
+                entry.playedMs += l.playedMs
+            }
+            return acc.values
+                .map { Ranked(it.name, it.subtitle, it.cover, it.count, it.playedMs / 60_000) }
+                .sortedWith(compareByDescending<Ranked> { it.count }.thenByDescending { it.minutes })
+                .take(10)
+        }
+        var totalMs = 0L
+        val bySourceMs = java.util.EnumMap<Source, Long>(Source::class.java)
+        for (l in list) {
+            totalMs += l.playedMs
+            bySourceMs[l.source] = (bySourceMs[l.source] ?: 0L) + l.playedMs
+        }
         return Recap(
             listens = list.size,
-            minutes = list.sumOf { it.playedMs } / 60_000,
-            bySource = list.groupBy { it.source }.mapValues { (_, l) -> l.sumOf { it.playedMs } / 60_000 },
+            minutes = totalMs / 60_000,
+            bySource = bySourceMs.mapValues { (_, ms) -> ms / 60_000 },
             topTracks = rank({ it.title + "\u0000" + it.artist }, { it.artist }).map { it.copy(name = it.name.substringBefore('\u0000')) },
             topArtists = rankArtists(list),
             topAlbums = rank({ it.album }, { it.artist }),

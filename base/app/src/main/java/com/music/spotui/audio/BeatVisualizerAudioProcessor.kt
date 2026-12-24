@@ -45,12 +45,16 @@ class BeatVisualizerAudioProcessor(
         if (remaining == 0) return
 
         val out = replaceOutputBuffer(remaining)
-        val tapCopy = if (enabled) inputBuffer.duplicate().order(ByteOrder.LITTLE_ENDIAN) else null
         out.put(inputBuffer)
         out.flip()
 
-        if (tapCopy != null) {
-            consumeSamples(tapCopy)
+        if (enabled) {
+            val tapBuf = if (out.order() == ByteOrder.LITTLE_ENDIAN) {
+                out
+            } else {
+                out.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+            }
+            consumeSamples(tapBuf, remaining)
         }
     }
 
@@ -67,39 +71,114 @@ class BeatVisualizerAudioProcessor(
         _frames.value = BeatSpectrumFrame.empty(barCount)
     }
 
-    private fun consumeSamples(buf: ByteBuffer) {
+    private fun consumeSamples(buf: ByteBuffer, byteCount: Int) {
         val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+        val win = window
+        val winSize = win.size
+        var wPos = windowPos
+
         when (inputAudioFormat.encoding) {
             C.ENCODING_PCM_16BIT -> {
-                while (buf.remaining() >= channels * 2) {
-                    var sum = 0f
-                    for (c in 0 until channels) {
-                        sum += buf.short / 32768f
+                val frameBytes = channels * 2
+                var pos = 0
+                val limit = byteCount - frameBytes
+                when (channels) {
+                    2 -> {
+                        while (pos <= limit) {
+                            val mono = (buf.getShort(pos).toInt() + buf.getShort(pos + 2).toInt()) * INV_65536
+                            pos += 4
+                            win[wPos++] = mono
+                            if (wPos == winSize) {
+                                wPos = 0
+                                emitWindowIfReady()
+                            }
+                        }
                     }
-                    pushSample(sum / channels)
+                    1 -> {
+                        while (pos <= limit) {
+                            val mono = buf.getShort(pos).toInt() * INV_32768
+                            pos += 2
+                            win[wPos++] = mono
+                            if (wPos == winSize) {
+                                wPos = 0
+                                emitWindowIfReady()
+                            }
+                        }
+                    }
+                    else -> {
+                        val invScale = INV_32768 / channels
+                        while (pos <= limit) {
+                            var sum = 0
+                            for (c in 0 until channels) {
+                                sum += buf.getShort(pos + (c shl 1)).toInt()
+                            }
+                            pos += frameBytes
+                            win[wPos++] = sum * invScale
+                            if (wPos == winSize) {
+                                wPos = 0
+                                emitWindowIfReady()
+                            }
+                        }
+                    }
                 }
             }
             C.ENCODING_PCM_FLOAT -> {
-                while (buf.remaining() >= channels * 4) {
-                    var sum = 0f
-                    for (c in 0 until channels) {
-                        sum += buf.float
+                val frameBytes = channels * 4
+                var pos = 0
+                val limit = byteCount - frameBytes
+                when (channels) {
+                    2 -> {
+                        while (pos <= limit) {
+                            val mono = ((buf.getFloat(pos) + buf.getFloat(pos + 4)) * 0.5f).coerceIn(-1f, 1f)
+                            pos += 8
+                            win[wPos++] = mono
+                            if (wPos == winSize) {
+                                wPos = 0
+                                emitWindowIfReady()
+                            }
+                        }
                     }
-                    pushSample((sum / channels).coerceIn(-1f, 1f))
+                    1 -> {
+                        while (pos <= limit) {
+                            val mono = buf.getFloat(pos).coerceIn(-1f, 1f)
+                            pos += 4
+                            win[wPos++] = mono
+                            if (wPos == winSize) {
+                                wPos = 0
+                                emitWindowIfReady()
+                            }
+                        }
+                    }
+                    else -> {
+                        val invChannels = 1f / channels
+                        while (pos <= limit) {
+                            var sum = 0f
+                            for (c in 0 until channels) {
+                                sum += buf.getFloat(pos + (c shl 2))
+                            }
+                            pos += frameBytes
+                            win[wPos++] = (sum * invChannels).coerceIn(-1f, 1f)
+                            if (wPos == winSize) {
+                                wPos = 0
+                                emitWindowIfReady()
+                            }
+                        }
+                    }
                 }
             }
         }
+        windowPos = wPos
     }
 
-    private fun pushSample(mono: Float) {
-        window[windowPos++] = mono
-        if (windowPos < window.size) return
-        windowPos = 0
-
+    private fun emitWindowIfReady() {
         val now = System.currentTimeMillis()
         if (now - lastEmitMs < minFrameIntervalMs) return
         lastEmitMs = now
-
         _frames.value = analyzer.analyze(window, inputAudioFormat.sampleRate, now)
+    }
+
+    private companion object {
+        const val INV_32768 = 1f / 32768f
+        const val INV_65536 = 1f / 65536f
     }
 }

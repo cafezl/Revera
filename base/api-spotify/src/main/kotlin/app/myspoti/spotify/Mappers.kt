@@ -34,8 +34,9 @@ internal fun artistRefs(node: JsonElement?): List<ArtistRef> = node.list("items"
 }
 
 /** A `Track` entity from search, getTrack or a playlist row (`itemV2.data`). */
-internal fun track(d: JsonElement?, uid: String? = null): Track? {
-    val uri = d.str("uri") ?: return null
+internal fun track(d: JsonElement?, uid: String? = null, uriOverride: String? = null): Track? {
+    if (d == null) return null
+    val uri = d.str("uri") ?: uriOverride ?: return null
     if (!uri.startsWith("spotify:track:")) return null
     val album = d.obj("albumOfTrack")
     return Track(
@@ -113,19 +114,21 @@ internal fun album(d: JsonElement?): Album? {
 
 internal fun playlist(d: JsonElement?): Playlist? {
     val uri = d.str("uri")?.let(::canonicalUri) ?: return null
+    val ownerData = d.obj("ownerV2.data")
+    val caps = d.obj("currentUserCapabilities")
     return Playlist(
         uri = uri,
         name = d.str("name") ?: "",
         description = d.str("description")?.takeIf { it.isNotBlank() },
-        owner = d.str("ownerV2.data.name"),
+        owner = ownerData.str("name"),
         images = d.list("images.items").flatMap { images(it.list("sources")) },
         trackCount = d.int("content.totalCount") ?: 0,
-        editable = d.bool("currentUserCapabilities.canEditItems") ?: false,
-        ownerUri = d.str("ownerV2.data.uri"),
-        ownerImages = images(d.list("ownerV2.data.avatar.sources")),
+        editable = caps.bool("canEditItems") ?: false,
+        ownerUri = ownerData.str("uri"),
+        ownerImages = images(ownerData.list("avatar.sources")),
         followers = d.long("followers"),
         isBlend = d.str("format") == "blend",
-        canLeave = d.bool("currentUserCapabilities.canCancelMembership") ?: false,
+        canLeave = caps.bool("canCancelMembership") ?: false,
     )
 }
 
@@ -280,9 +283,11 @@ internal fun show(d: JsonElement?): app.myspoti.api.Show? {
 internal fun whatsNewItem(row: JsonElement?): app.myspoti.api.WhatsNewItem? {
     val id = row.str("id") ?: return null
     val data = row.obj("content.data")
-    val state = app.myspoti.api.WhatsNewState.entries.firstOrNull { it.name == row.str("state.state") }
+    val stateObj = row.obj("state")
+    val stateName = stateObj.str("state")
+    val state = app.myspoti.api.WhatsNewState.entries.firstOrNull { it.name == stateName }
         ?: app.myspoti.api.WhatsNewState.UNKNOWN
-    val at = row.str("state.timestamp.isoString")
+    val at = stateObj.str("timestamp.isoString")
     return when (data.typename()) {
         // `type` is "ALBUM" for every release here; `albumType` says single, EP or album.
         "Album" -> album(data)?.let { a ->

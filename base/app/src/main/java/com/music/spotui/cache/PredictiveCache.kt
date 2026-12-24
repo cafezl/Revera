@@ -170,12 +170,13 @@ class PredictiveCache(
         if (requests.isEmpty()) return
         val ranked = requests
             .distinctBy { it.cacheKey }
-            .sortedByDescending { req ->
+            .map { req ->
                 val sig = signals.score(req.trackId)
                 val finiteSig = if (sig.isFinite()) sig else 1_000.0
-                req.tier.weight + finiteSig
+                req to (req.tier.weight + finiteSig)
             }
-        for (req in ranked) {
+            .sortedByDescending { it.second }
+        for ((req, _) in ranked) {
             queueEvents.trySend(req)
         }
     }

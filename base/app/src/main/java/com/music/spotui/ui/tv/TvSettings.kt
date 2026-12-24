@@ -33,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -184,6 +185,10 @@ internal fun cycleTvSleepTimer(current: Long?) {
     SongPlayer.setSleepTimer(next)
 }
 
+private val SettingsRowFocusSpec = tween<Float>(150)
+private val SettingsRowBgSpec = tween<Color>(150)
+private val SettingsRowShape = RoundedCornerShape(14.dp)
+
 @Composable
 private fun TvSettingsRowFrame(
     title: String,
@@ -193,15 +198,19 @@ private fun TvSettingsRowFrame(
     trailing: @Composable (focused: Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "tvRowFocus")
-    val bg by animateColorAsState(if (focused) TvOnSurface else Color(0xFF1A1A1D), tween(150), label = "tvRowBg")
+    val fState = animateFloatAsState(if (focused) 1f else 0f, SettingsRowFocusSpec, label = "tvRowFocus")
+    val bgState = animateColorAsState(if (focused) TvOnSurface else Color(0xFF1A1A1D), SettingsRowBgSpec, label = "tvRowBg")
     val fg = if (focused) TvInverseOnSurface else Color.White
     val sub = if (focused) TvInverseOnSurface.copy(alpha = 0.72f) else TvSubtle
     Row(
         modifier.fillMaxWidth()
-            .graphicsLayer { val s = 1f + 0.015f * f; scaleX = s; scaleY = s }
-            .clip(RoundedCornerShape(14.dp))
-            .background(bg)
+            .graphicsLayer {
+                val s = 1f + 0.015f * fState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(SettingsRowShape)
+            .drawBehind { drawRect(bgState.value) }
             .onFocusChanged { focused = it.isFocused }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .padding(horizontal = 22.dp, vertical = 16.dp),

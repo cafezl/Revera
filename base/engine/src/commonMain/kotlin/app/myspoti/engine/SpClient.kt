@@ -50,8 +50,8 @@ internal class SpClient(
         refreshToken: Boolean = false,
         extra: Map<String, String> = emptyMap(),
     ): Map<String, String> {
-        val h = LinkedHashMap<String, String>()
-        h.putAll(browserHeaders(url, config, accept))
+        val h = LinkedHashMap<String, String>(24)
+        putBrowserHeaders(h, url, config, accept)
         if (contentType != null) h["content-type"] = contentType
         if (profile == HeaderProfile.PLAYER) {
             h["app-platform"] = "WebPlayer"
@@ -110,21 +110,34 @@ internal class SpClient(
         r.headers["retry-after"]?.trim()?.toLongOrNull()?.coerceIn(0, 300)?.times(1000)
 }
 
-/** Headers any browser fetch from open.spotify.com carries (measured on every call of the capture). */
-internal fun browserHeaders(url: String, config: EngineConfig, accept: String = "*/*"): Map<String, String> {
-    val h = LinkedHashMap<String, String>()
-    h["user-agent"] = config.userAgent
-    h["accept"] = accept
-    h["accept-language"] = config.acceptLanguage
-    h["referer"] = EngineConfig.REFERER
-    h["origin"] = EngineConfig.ORIGIN
-    h.putAll(config.clientHints)
+internal fun putBrowserHeaders(target: MutableMap<String, String>, url: String, config: EngineConfig, accept: String = "*/*") {
+    target["user-agent"] = config.userAgent
+    target["accept"] = accept
+    target["accept-language"] = config.acceptLanguage
+    target["referer"] = EngineConfig.REFERER
+    target["origin"] = EngineConfig.ORIGIN
+    if (config.clientHints.isNotEmpty()) target.putAll(config.clientHints)
     if (config.sendFetchMetadata) {
-        h["sec-fetch-dest"] = "empty"
-        h["sec-fetch-mode"] = "cors"
-        h["sec-fetch-site"] = if (hostOf(url).endsWith(".spotify.com")) "same-site" else "cross-site"
+        target["sec-fetch-dest"] = "empty"
+        target["sec-fetch-mode"] = "cors"
+        target["sec-fetch-site"] = if (hostOf(url).endsWith(".spotify.com")) "same-site" else "cross-site"
     }
-    return h
 }
 
-internal fun hostOf(url: String): String = url.substringAfter("://").substringBefore('/').substringBefore('?').substringBefore(':')
+/** Headers any browser fetch from open.spotify.com carries (measured on every call of the capture). */
+internal fun browserHeaders(url: String, config: EngineConfig, accept: String = "*/*"): Map<String, String> =
+    LinkedHashMap<String, String>(16).also { putBrowserHeaders(it, url, config, accept) }
+
+internal fun hostOf(url: String): String {
+    val schemeEnd = url.indexOf("://")
+    val start = if (schemeEnd >= 0) schemeEnd + 3 else 0
+    var end = url.length
+    for (i in start until url.length) {
+        val c = url[i]
+        if (c == '/' || c == '?' || c == ':') {
+            end = i
+            break
+        }
+    }
+    return if (start == 0 && end == url.length) url else url.substring(start, end)
+}

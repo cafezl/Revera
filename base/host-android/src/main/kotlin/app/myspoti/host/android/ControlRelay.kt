@@ -166,9 +166,10 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
                 sayGoodbye(url, built, old, seq)
             }
         } else if (method != "DELETE") devices.sent(url, body)
+        val command = COMMAND.containsMatchIn(url)
         // 402 on some free accounts: which headers the page gave its commands (names only), so a
         // refused session can be set against a working one. Logged when the set changes.
-        if (COMMAND.containsMatchIn(url)) {
+        if (command) {
             val names = headerNames(given)
             if (names != commandHeaders) {
                 commandHeaders = names
@@ -183,13 +184,13 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         val asked = android.os.SystemClock.uptimeMillis()
         // A refused command (or a refused registration) is sent again another way before the page
         // hears of it (see RelayRoutes): a Chromium network stack, then the other address family.
-        val retriable = COMMAND.containsMatchIn(url) || registration
+        val retriable = command || registration
         val tried = ArrayList<RelayRoute>()
         // What each route answered, for the 402 matrix (the first refused command of the session).
         val rows = ArrayList<String>()
         var refusal: Answer? = null
         fun matrixDone(page: Boolean) {
-            if (refusal == null || !COMMAND.containsMatchIn(url) || !MATRIX_RUN.compareAndSet(false, true)) return
+            if (refusal == null || !command || !MATRIX_RUN.compareAndSet(false, true)) return
             val chromium = routes.chromiumRoute()
             if (chromium == null) rows += if (android.os.Build.VERSION.SDK_INT >= 34) "HTTP_ENGINE=unavailable" else "CRONET=${CronetStack.status}"
             matrixRows = rows.joinToString("; ")
@@ -198,7 +199,6 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
             AppLog.d("402 matrix (first refused command): $line")
             DiagnosticReport.fact("402 matrix", line)
         }
-        val command = COMMAND.containsMatchIn(url)
         val kind = if (command) commandKind(url, body) else ""
         fun finish(answer: Answer) {
             matrixDone(page = answer.code == 402)
@@ -335,11 +335,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         val text = it.text
         val net = android.os.SystemClock.uptimeMillis() - asked
         val path = shortPath(url)
-        // Steady streams answered 2xx (play reports, playback state and volume PUTs: hundreds per
-        // report, never read in an analysis) are logged once a minute; failures always.
-        val steady = STEADY.find(path)?.value
-        if (steady != null && it.code in 200..299) AppLog.d("relay $method $path -> ${it.code} in $net ms")
-        else AppLog.d("relay $method $path -> ${it.code} in $net ms")
+        AppLog.d("relay $method $path -> ${it.code} in $net ms")
         if (it.code >= 400) AppLog.d("relay error body: ${text.take(400)}")
         // The page's token went stale (a network change seen to do it): the player reloads the page.
         if (it.code == 401) app.myspoti.spotify.bridge.PageAuth.unauthorized("relay $method $path")
@@ -427,8 +423,16 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         })
     }
 
-    private fun shortHash(id: String) = java.security.MessageDigest.getInstance("SHA-256")
-        .digest(id.toByteArray()).take(3).joinToString("") { "%02x".format(it) }
+    private fun shortHash(id: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(id.toByteArray())
+        val out = CharArray(6)
+        for (i in 0 until 3) {
+            val v = digest[i].toInt() and 0xff
+            out[i * 2] = HEX_CHARS[v ushr 4]
+            out[i * 2 + 1] = HEX_CHARS[v and 0x0f]
+        }
+        return String(out)
+    }
 
     /** This page's playback device id, read from its registration: never logged, only compared. */
     @Volatile private var self: String? = null
@@ -491,12 +495,12 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
      */
     private fun shortPath(url: String): String {
         val path = url.substringBefore('?').substringAfter(".com")
-        val ids = Regex("/from/([0-9a-f]{20,})/to/([0-9a-f]{20,})").find(path)
+        val ids = FROM_TO_IDS.find(path)
         if (ids != null) {
             val target = if (ids.groupValues[1] == ids.groupValues[2]) "self" else "other"
-            return path.replaceRange(ids.range, "/from/…/to/$target").replace(Regex("[0-9a-f]{20,}"), "…")
+            return path.replaceRange(ids.range, "/from/…/to/$target").replace(HEX_ID, "…")
         }
-        return path.replace(Regex("[0-9a-f]{20,}"), "…")
+        return path.replace(HEX_ID, "…")
     }
 
     companion object {
@@ -601,8 +605,11 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
         /** Whether one of the page's media elements plays (the same test as the page script's `plays`). */
         private const val PLAYING = "(() => { const m = window.__mspMedia; return !!m && [...m].some(e => !e.paused && !e.ended && e.readyState > 2); })()"
 
-        /** Relayed requests that run all along (play reports, playback state, volume): their 2xx answers are rate-limited. */
-        private val STEADY = Regex("^/melody/v1/msg/batch|^/track-playback/v1/devices/…/(state|volume)$")
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
+        private val FROM_TO_IDS = Regex("/from/([0-9a-f]{20,})/to/([0-9a-f]{20,})")
+        private val HEX_ID = Regex("[0-9a-f]{20,}")
+        private val CLUSTER_STATE_RE = Regex("player_state=(absent|present\\([^)]*\\))")
+        private val CLUSTER_ACTIVE_RE = Regex("active=(\\w+)")
 
         /** A command's kind for the 402 summary: "transfer", or its endpoint. */
         internal fun commandKind(url: String, body: String?): String =
@@ -641,8 +648,8 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
                 }
                 kinds.merge(kind, 1, Int::plus)
             }
-            val state = Regex("player_state=(absent|present\\([^)]*\\))").find(full)?.groupValues?.get(1) ?: "?"
-            val active = Regex("active=(\\w+)").find(full)?.groupValues?.get(1) ?: "?"
+            val state = CLUSTER_STATE_RE.find(full)?.groupValues?.get(1) ?: "?"
+            val active = CLUSTER_ACTIVE_RE.find(full)?.groupValues?.get(1) ?: "?"
             return "devices=${devices.length()} types=${types.entries.joinToString(",") { (k, v) -> "$k×$v" }} " +
                 "kinds=${kinds.entries.joinToString(",") { (k, v) -> "$k×$v" }} active=$active player_state=$state"
         }

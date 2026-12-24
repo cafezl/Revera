@@ -20,6 +20,7 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -50,6 +51,11 @@ object CastServer {
     /** The most a client may take to send its request head, and the biggest cover served. */
     private const val HEAD_MS = 5_000
     private const val MAX_COVER = 5 * 1024 * 1024
+    private const val TRANSFER_BUF_BYTES = 64 * 1024
+    private val HEX = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
+    private val random = SecureRandom()
+    private val transferBuffers = ConcurrentLinkedQueue<ByteArray>()
+    private val sourceFactory by lazy { com.music.spotui.data.offline.OfflineCrypto.Factory(Graph.app) }
 
     /**
      * Listens on [address] (a new token and port when it was not listening there: true, the
@@ -59,13 +65,25 @@ object CastServer {
     fun start(address: InetAddress): Boolean {
         val before = server
         before?.let { if (!it.isClosed && it.inetAddress == address) return false; runCatching { it.close() } }
-        token = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        token = randomTokenHex()
         entries.clear()
         val s = ServerSocket(0, 16, address)
         server = s
         log("server listening on port ${s.localPort}")
         Thread({ accept(s) }, "cast-http-accept").apply { isDaemon = true }.start()
         return before != null
+    }
+
+    private fun randomTokenHex(): String {
+        val raw = ByteArray(16)
+        random.nextBytes(raw)
+        val chars = CharArray(32)
+        for (i in raw.indices) {
+            val v = raw[i].toInt() and 0xFF
+            chars[i shl 1] = HEX[v ushr 4]
+            chars[(i shl 1) + 1] = HEX[v and 0x0F]
+        }
+        return String(chars)
     }
 
     /** The connections being served: closed with the server, so no byte goes out once Cast stops. */
@@ -79,6 +97,7 @@ object CastServer {
         entries.clear()
         open.toList().forEach { runCatching { it.close() } }
         open.clear()
+        transferBuffers.clear()
     }
 
     /** The address of [e] on this server (the older entries are forgotten: their address dies). */
@@ -86,7 +105,10 @@ object CastServer {
         val s = server ?: throw IOException("cast server not started")
         val id = nextId.incrementAndGet()
         entries[id] = e
-        entries.keys.filter { it <= id - 8 }.forEach { entries.remove(it) }
+        val it = entries.keys.iterator()
+        while (it.hasNext()) {
+            if (it.next() <= id - 8) it.remove()
+        }
         val a = s.inetAddress
         val host = if (a is Inet6Address) "[${a.hostAddress?.substringBefore('%')}]" else a.hostAddress
         return "http://$host:${s.localPort}/$token/${if (e.cover) "c" else "a"}/$id"
@@ -105,7 +127,7 @@ object CastServer {
                 val n = src.open(DataSpec.Builder().setUri(uri).build())
                 length = if (n == C.LENGTH_UNSET.toLong()) -1 else n
                 val got = readFully(src, head)
-                mime = CastFormats.mime(head.copyOf(got))
+                mime = CastFormats.mime(if (got == head.size) head else head.copyOf(got))
             } finally { runCatching { src.close() } }
         }
         // An ID3 tag first: the type is that of what follows it.
@@ -115,13 +137,14 @@ object CastServer {
             try {
                 src.open(DataSpec.Builder().setUri(uri).setPosition(tag).build())
                 val after = ByteArray(CastFormats.HEAD)
-                CastFormats.mime(after.copyOf(readFully(src, after)))?.let { mime = it }
+                val got = readFully(src, after)
+                CastFormats.mime(if (got == after.size) after else after.copyOf(got))?.let { mime = it }
             } finally { runCatching { src.close() } }
         }
         return Entry(uri, mime ?: CastFormats.byName(fallbackName), length)
     }
 
-    private fun source(): DataSource = com.music.spotui.data.offline.OfflineCrypto.Factory(Graph.app).createDataSource()
+    private fun source(): DataSource = sourceFactory.createDataSource()
 
     private fun readFully(src: DataSource, into: ByteArray): Int {
         var got = 0
@@ -195,10 +218,10 @@ object CastServer {
         log("${if (headOnly) "HEAD" else "GET"} ${rangeHeader ?: "whole"}: $code, ${if (length >= 0) "$length bytes" else "length unknown"}")
         if (headOnly) return write(out, code, if (code == 206) "Partial Content" else "OK", headers)
         val src = source()
+        val buf = transferBuffers.poll() ?: ByteArray(TRANSFER_BUF_BYTES)
         try {
             src.open(DataSpec.Builder().setUri(e.uri).setPosition(start).setLength(if (length >= 0) length else C.LENGTH_UNSET.toLong()).build())
             write(out, code, if (code == 206) "Partial Content" else "OK", headers, flush = false)
-            val buf = ByteArray(64 * 1024)
             var left = if (length >= 0) length else Long.MAX_VALUE
             while (left > 0) {
                 val n = src.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
@@ -209,12 +232,13 @@ object CastServer {
             out.flush()
         } finally {
             runCatching { src.close() }
+            if (server != null && transferBuffers.size < MAX_BUSY) transferBuffers.offer(buf)
         }
     }
 
     private fun cover(out: OutputStream, e: Entry, headOnly: Boolean) {
         val bytes = readCover(e.uri) ?: return status(out, 404, "Not Found")
-        val headers = listOf("Content-Type" to CastFormats.imageMime(bytes.copyOf(minOf(bytes.size, 16))),
+        val headers = listOf("Content-Type" to CastFormats.imageMime(bytes),
             "Content-Length" to bytes.size.toString(), "Access-Control-Allow-Origin" to "*")
         write(out, 200, "OK", headers, flush = headOnly)
         if (!headOnly) { out.write(bytes); out.flush() }
@@ -240,14 +264,19 @@ object CastServer {
 
     /** The request line and headers, up to the blank line (null past 8 KB or at the end of input). */
     private fun readHead(input: InputStream): String? {
-        val b = StringBuilder()
+        val b = StringBuilder(256)
         val deadline = System.nanoTime() + HEAD_MS * 1_000_000L
         while (b.length < 8192) {
-            if (System.nanoTime() > deadline) throw java.net.SocketTimeoutException("request head too slow")
+            if ((b.length and 63) == 0 && System.nanoTime() > deadline) {
+                throw java.net.SocketTimeoutException("request head too slow")
+            }
             val c = input.read()
             if (c < 0) return null
             b.append(c.toChar())
-            if (b.endsWith("\r\n\r\n")) return b.substring(0, b.length - 4)
+            val len = b.length
+            if (c == '\n'.code && len >= 4 && b[len - 4] == '\r' && b[len - 3] == '\n' && b[len - 2] == '\r') {
+                return b.substring(0, len - 4)
+            }
         }
         return null
     }

@@ -471,12 +471,15 @@ private fun filterSearchResults(results: SearchResults, filter: SearchFilter): L
 
 @Composable
 private fun SearchFilterChips(selected: SearchFilter, onSelect: (SearchFilter) -> Unit) {
+    val podcasts = com.music.spotui.data.api.Features.PODCASTS
+    val filters = remember(podcasts) {
+        SearchFilter.entries.filter { it != SearchFilter.Podcasts || podcasts }
+    }
     androidx.compose.foundation.lazy.LazyRow(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
     ) {
-        val filters = SearchFilter.entries.filter { it != SearchFilter.Podcasts || com.music.spotui.data.api.Features.PODCASTS }
         items(
             count = filters.size,
             key = { i -> filters[i].name },
@@ -789,8 +792,9 @@ fun BrowseAllSection(onCategoryClick: (genre: String, title: String) -> Unit) {
         // (capped on wide windows), not the window's.
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
         val cols = com.music.spotui.ui.components.WindowSize.columnsIn(maxWidth, 2, 220.dp)
+        val rows = remember(tiles, cols) { tiles.chunked(cols) }
         Column(Modifier.fillMaxWidth()) {
-        tiles.chunked(cols).forEach { rowItems ->
+        rows.forEach { rowItems ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

@@ -11,10 +11,11 @@ class YtmLibrarySync(private val api: InnerTube) {
     /** Fail closed when YTM does not identify the active channel. Display names are not identities. */
     suspend fun accountId(): String {
         val answer = api.request("account/account_menu", buildJsonObject {})
-        val header = YtmParse.deep(answer, "activeAccountHeaderRenderer").singleOrNull()
+        val found = YtmParse.deepMulti(answer, ACCOUNT_KEYS)
+        val header = found["activeAccountHeaderRenderer"]?.singleOrNull()
             ?: error("YTM account identity unavailable")
         val channels = (YtmParse.deep(header, "browseEndpoint") +
-            YtmParse.deep(answer, "compactLinkRenderer").flatMap { YtmParse.deep(it, "browseEndpoint") })
+            found["compactLinkRenderer"].orEmpty().flatMap { YtmParse.deep(it, "browseEndpoint") })
             .mapNotNull { it["browseId"]?.jsonPrimitive?.contentOrNull }
             .filter { it.startsWith("UC") && it.length == 24 }.distinct()
         if (channels.size == 1) return "ytmusic:${channels.single()}"
@@ -28,10 +29,8 @@ class YtmLibrarySync(private val api: InnerTube) {
         val answer = if (cursor == null) api.browse(if (playlist == null) YtmLibrary.LIKED_MUSIC else "VL" + YtmLibrary.idOf(playlist, "playlist"))
             else api.browseMore(cursor)
         // Missing expected content must not turn a refused/sign-in response into an empty library.
-        check(YtmParse.deep(answer, "musicPlaylistShelfRenderer").isNotEmpty() ||
-            YtmParse.deep(answer, "musicPlaylistShelfContinuation").isNotEmpty() ||
-            YtmParse.deep(answer, "musicShelfRenderer").isNotEmpty() ||
-            answer["continuationContents"] != null || answer["onResponseReceivedActions"] != null) { "YTM library response unavailable" }
+        check(answer["continuationContents"] != null || answer["onResponseReceivedActions"] != null ||
+            YtmParse.deepAnyKey(answer, PAGE_CHECK_KEYS)) { "YTM library response unavailable" }
         val slice = YtmParse.playlistSlice(answer)
         return Slice(slice.tracks, slice.continuation)
     }
@@ -57,16 +56,17 @@ class YtmLibrarySync(private val api: InnerTube) {
             if (e.status == 404 || e.status == 410) return emptyList()
             throw e
         }
-        check(YtmParse.deep(answer, "musicDetailHeaderRenderer").isNotEmpty() ||
-            YtmParse.deep(answer, "musicResponsiveHeaderRenderer").isNotEmpty()) { "YTM album response unavailable" }
-        val album = YtmParse.album(id, answer).first
+        check(YtmParse.deepAnyKey(answer, ALBUM_HEADER_KEYS)) { "YTM album response unavailable" }
+        val header = YtmParse.header(answer)
+        val albumRef = app.myspoti.api.AlbumRef("${Ytm.PROVIDER}:album:$id", header?.title.orEmpty())
+        val albumArtists = header?.artists.orEmpty()
         var current = answer
         val tracks = mutableListOf<Track>()
         val seen = mutableSetOf<String>()
         while (true) {
-            tracks += catalogTracks(id, current).map { it.copy(album = app.myspoti.api.AlbumRef(album.uri, album.name),
-                artists = it.artists.ifEmpty { album.artists }) }
-            val next = YtmParse.continuation(catalogShelf(current)) ?: return tracks.distinctBy { it.uri }
+            val shelf = catalogShelf(current)
+            tracks += catalogTracksFromShelf(shelf, albumRef, albumArtists)
+            val next = YtmParse.continuation(shelf) ?: return tracks.distinctBy { it.uri }
             check(seen.add(next)) { "YTM repeated an album page" }
             kotlinx.coroutines.delay(350)
             current = api.browseMore(next)
@@ -74,30 +74,58 @@ class YtmLibrarySync(private val api: InnerTube) {
     }
 
     companion object {
-        private fun catalogShelf(answer: JsonObject): JsonObject =
-            (YtmParse.deep(answer, "musicPlaylistShelfRenderer") + YtmParse.deep(answer, "musicPlaylistShelfContinuation") +
-                YtmParse.deep(answer, "musicShelfRenderer") + YtmParse.deep(answer, "musicShelfContinuation") +
-                YtmParse.deep(answer, "appendContinuationItemsAction").filterNot {
-                    it["targetId"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase().let { id -> "suggest" in id || "recommend" in id }
-                }).firstOrNull() ?: error("YTM album tracks unavailable")
+        private val ACCOUNT_KEYS = setOf("activeAccountHeaderRenderer", "compactLinkRenderer")
+        private val PAGE_CHECK_KEYS = setOf("musicPlaylistShelfRenderer", "musicPlaylistShelfContinuation", "musicShelfRenderer")
+        private val ALBUM_HEADER_KEYS = setOf("musicDetailHeaderRenderer", "musicResponsiveHeaderRenderer")
+        private val CATALOG_SHELF_ORDER = listOf(
+            "musicPlaylistShelfRenderer", "musicPlaylistShelfContinuation",
+            "musicShelfRenderer", "musicShelfContinuation", "appendContinuationItemsAction",
+        )
+        private val CATALOG_SHELF_KEYS = CATALOG_SHELF_ORDER.toSet()
+
+        private fun catalogShelf(answer: JsonObject): JsonObject {
+            val found = YtmParse.deepMulti(answer, CATALOG_SHELF_KEYS)
+            for (key in CATALOG_SHELF_ORDER) {
+                val list = found[key] ?: continue
+                if (key == "appendContinuationItemsAction") {
+                    val match = list.firstOrNull {
+                        val target = it["targetId"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+                        "suggest" !in target && "recommend" !in target
+                    }
+                    if (match != null) return match
+                } else if (list.isNotEmpty()) {
+                    return list[0]
+                }
+            }
+            error("YTM album tracks unavailable")
+        }
+
+        private fun catalogTracksFromShelf(
+            shelf: JsonObject,
+            albumRef: app.myspoti.api.AlbumRef,
+            albumArtists: List<app.myspoti.api.ArtistRef>,
+        ): List<Track> {
+            val entries = (shelf["contents"] ?: shelf["continuationItems"]) as? JsonArray ?: error("YTM album entries unavailable")
+            return entries.mapNotNull { entry ->
+                val row = (entry as? JsonObject)?.get("musicResponsiveListItemRenderer") as? JsonObject ?: return@mapNotNull null
+                val song = (YtmParse.row(row) as? YtmParse.Item.Song)?.track ?: return@mapNotNull null
+                val videoId = song.uri.substringAfterLast(':')
+                val official = YtmParse.deepAny(row, "watchEndpoint") {
+                    val configs = it["watchEndpointMusicSupportedConfigs"] as? JsonObject
+                    val config = configs?.get("watchEndpointMusicConfig") as? JsonObject
+                    it["videoId"]?.jsonPrimitive?.contentOrNull == videoId &&
+                        config?.get("musicVideoType")?.jsonPrimitive?.contentOrNull == "MUSIC_VIDEO_TYPE_ATV"
+                }
+                if (!official) null else song.copy(album = albumRef, artists = song.artists.ifEmpty { albumArtists })
+            }
+        }
 
         /** Kept pure so catalog provenance is tested independently from account/network state. */
         internal fun catalogTracks(id: String, answer: JsonObject): List<Track> {
             val shelf = catalogShelf(answer)
-            val entries = (shelf["contents"] ?: shelf["continuationItems"]) as? JsonArray ?: error("YTM album entries unavailable")
-            val album = YtmParse.album(id, answer).first
-            return entries.mapNotNull { entry ->
-                val row = (entry as? JsonObject)?.get("musicResponsiveListItemRenderer") as? JsonObject ?: return@mapNotNull null
-                val song = (YtmParse.row(row) as? YtmParse.Item.Song)?.track ?: return@mapNotNull null
-                val official = YtmParse.deep(row, "watchEndpoint").any {
-                    val configs = it["watchEndpointMusicSupportedConfigs"] as? JsonObject
-                    val config = configs?.get("watchEndpointMusicConfig") as? JsonObject
-                    it["videoId"]?.jsonPrimitive?.contentOrNull == song.uri.substringAfterLast(':') &&
-                        config?.get("musicVideoType")?.jsonPrimitive?.contentOrNull == "MUSIC_VIDEO_TYPE_ATV"
-                }
-                if (!official) null else song.copy(album = app.myspoti.api.AlbumRef(album.uri, album.name),
-                    artists = song.artists.ifEmpty { album.artists })
-            }
+            val header = YtmParse.header(answer)
+            val albumRef = app.myspoti.api.AlbumRef("${Ytm.PROVIDER}:album:$id", header?.title.orEmpty())
+            return catalogTracksFromShelf(shelf, albumRef, header?.artists.orEmpty())
         }
     }
 

@@ -75,7 +75,6 @@ object LibraryOrder {
     fun arrange(entries: List<LibraryEntry>, sort: Sort, saved: List<String>, pinned: Int): List<LibraryEntry> {
         val head = entries.take(pinned)
         val rest = entries.drop(pinned)
-        val collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
         val sorted = when (sort) {
             Sort.CUSTOM -> {
                 if (saved.isEmpty()) rest
@@ -88,15 +87,22 @@ object LibraryOrder {
             Sort.RECENTS -> rest
             // ISO 8601 dates sort as text; folders (no date) go last.
             Sort.RECENTLY_ADDED -> rest.sortedByDescending { it.addedAt }
-            Sort.ALPHABETICAL -> rest.sortedWith { a, b -> collator.compare(a.name, b.name) }
-            Sort.CREATOR -> rest.sortedWith(
-                compareBy<LibraryEntry> { !it.isFolder }
-                    .then { a, b -> collator.compare(creator(a), creator(b)) }
-                    .then { a, b -> collator.compare(a.name, b.name) },
-            )
+            Sort.ALPHABETICAL -> {
+                val collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
+                rest.sortedWith { a, b -> collator.compare(a.name, b.name) }
+            }
+            Sort.CREATOR -> {
+                val collator = Collator.getInstance().apply { strength = Collator.PRIMARY }
+                rest.sortedWith(
+                    compareBy<LibraryEntry> { !it.isFolder }
+                        .then { a, b -> collator.compare(creator(a), creator(b)) }
+                        .then { a, b -> collator.compare(a.name, b.name) },
+                )
+            }
         }
         // Items pinned on Spotify stay at the top, in the chosen order.
-        return head + sorted.sortedBy { !it.pinned }
+        val (pinnedItems, unpinnedItems) = sorted.partition { it.pinned }
+        return if (pinnedItems.isEmpty()) head + sorted else head + pinnedItems + unpinnedItems
     }
 
     /**

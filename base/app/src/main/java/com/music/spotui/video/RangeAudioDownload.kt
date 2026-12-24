@@ -21,6 +21,7 @@ internal object RangeAudioDownload {
         val parsed = url.toHttpUrl()
         val length = parsed.queryParameter("clen")?.toLongOrNull()?.takeIf { it > 0 }
         out.outputStream().use { output ->
+            val buffer = ByteArray(32768)
             var start = 0L
             val chunk = 4L shl 20
             while (true) {
@@ -29,7 +30,7 @@ internal object RangeAudioDownload {
                 val rangeUrl = parsed.newBuilder().setQueryParameter("range", "$start-$end").build()
                 val request = Request.Builder().url(rangeUrl)
                     .apply { headers.forEach { (key, value) -> header(key, value) } }.build()
-                val count = copyRange(client.newCall(request), output)
+                val count = copyRange(client.newCall(request), output, buffer)
                 if (start == 0L && count < 1024) throw IOException("Audio response too short")
                 start += count
                 if (count == 0L || (length != null && start >= length) || (length == null && count < chunk)) break
@@ -37,7 +38,7 @@ internal object RangeAudioDownload {
         }
     }
 
-    private suspend fun copyRange(call: Call, output: OutputStream): Long = suspendCancellableCoroutine { pending ->
+    private suspend fun copyRange(call: Call, output: OutputStream, buffer: ByteArray): Long = suspendCancellableCoroutine { pending ->
         pending.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -49,7 +50,6 @@ internal object RangeAudioDownload {
                         if (!r.isSuccessful) throw IOException("Audio HTTP ${r.code}")
                         val body = r.body
                         body.byteStream().use { input ->
-                            val buffer = ByteArray(8192)
                             var copied = 0L
                             while (pending.isActive) {
                                 val n = input.read(buffer)

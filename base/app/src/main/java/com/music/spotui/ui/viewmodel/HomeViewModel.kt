@@ -9,6 +9,8 @@ import com.music.spotui.ui.repository.AppRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.drop
 import com.music.spotui.data.entity.appendPage
 import kotlinx.coroutines.launch
@@ -36,15 +38,17 @@ class HomeViewModel constructor(private val repository: AppRepository = Graph.re
 
     init {
         viewModelScope.launch {
+            var first = true
             androidx.compose.runtime.snapshotFlow {
                 com.music.spotui.data.preferences.AccountProviderPref.id to com.music.spotui.di.YtmRuntime.signedIn
             }.collect {
                 facet.value = ""
-                _home.value = Response.Loading()
+                if (!first && _home.value !is Response.Loading) _home.value = Response.Loading()
+                first = false
                 fetchHome()
                 changesJob?.cancel()
                 changesJob = if (com.music.spotui.di.YtmRuntime.chosen) viewModelScope.launch {
-                    com.music.spotui.di.YtmRuntime.account.home.version.drop(1).collect { refresh() }
+                    com.music.spotui.di.YtmRuntime.account.home.version.drop(1).conflate().collect { refresh() }
                 } else null
             }
         }
@@ -62,7 +66,7 @@ class HomeViewModel constructor(private val repository: AppRepository = Graph.re
         }
         viewModelScope.launch {
             var tries = 0
-            _home.collect { state ->
+            _home.collectLatest { state ->
                 if (state is Response.Success) tries = 0
                 if (state is Response.Error && tries < RETRY_DELAYS_MS.size) {
                     kotlinx.coroutines.delay(RETRY_DELAYS_MS[tries++])
@@ -74,7 +78,7 @@ class HomeViewModel constructor(private val repository: AppRepository = Graph.re
 
     /** Tries again now (the Home error's button). */
     fun retry() {
-        _home.value = Response.Loading()
+        if (_home.value !is Response.Loading) _home.value = Response.Loading()
         fetchHome()
     }
 
@@ -147,7 +151,9 @@ class HomeViewModel constructor(private val repository: AppRepository = Graph.re
             try {
                 repository.provideHomeFeed(f).collect { feed ->
                     if (version != requestVersion) return@collect
-                    if (previous == null || feed is Response.Success) _home.value = feed
+                    if (previous == null || feed is Response.Success) {
+                        if (feed !is Response.Loading || _home.value !is Response.Loading) _home.value = feed
+                    }
                     if (feed is Response.Success) fetchedAt = System.currentTimeMillis()
                     if (previous != null && feed is Response.Error) _moreError.value = true
                 }

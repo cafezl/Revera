@@ -4,6 +4,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
@@ -31,6 +32,7 @@ class ListeningSignals(
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val records = ConcurrentHashMap<String, Record>()
+    private val dirty = AtomicBoolean(false)
 
     init {
         load()
@@ -46,6 +48,7 @@ class ListeningSignals(
                 lastContextKey = contextKey ?: prev?.lastContextKey,
             )
         }
+        dirty.set(true)
         trimIfNeeded()
     }
 
@@ -58,6 +61,7 @@ class ListeningSignals(
                 lastPlayedMs = now,
             )
         }
+        dirty.set(true)
     }
 
     fun recordSkip(trackId: String) {
@@ -69,6 +73,7 @@ class ListeningSignals(
                 lastPlayedMs = now,
             )
         }
+        dirty.set(true)
     }
 
     fun setPinned(trackId: String, pinned: Boolean) {
@@ -76,6 +81,7 @@ class ListeningSignals(
         records.compute(trackId) { _, prev ->
             (prev ?: Record(trackId)).copy(pinned = pinned)
         }
+        dirty.set(true)
     }
 
     /**
@@ -84,11 +90,15 @@ class ListeningSignals(
      */
     fun score(trackId: String): Double {
         val rec = records[trackId] ?: return 0.0
+        return scoreRecord(rec, clockMs())
+    }
+
+    private fun scoreRecord(rec: Record, nowMs: Long): Double {
         if (rec.pinned) return Double.POSITIVE_INFINITY
 
         val base = rec.plays * 1.0 + rec.completions * 1.5 - rec.skips * 0.75
         val clamped = max(0.05, base)
-        val ageDays = max(0.0, (clockMs() - rec.lastPlayedMs) / MS_PER_DAY)
+        val ageDays = max(0.0, (nowMs - rec.lastPlayedMs) / MS_PER_DAY)
         val decay = exp(-LN_2 * ageDays / halfLifeDays)
         return clamped * decay
     }
@@ -99,11 +109,13 @@ class ListeningSignals(
 
     fun clear() {
         records.clear()
+        dirty.set(false)
         storeFile?.delete()
     }
 
     fun save() {
         val file = storeFile ?: return
+        if (!dirty.getAndSet(false) && file.isFile) return
         val payload = json.encodeToString(records.values.toList())
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, "${file.name}.tmp")
@@ -131,11 +143,13 @@ class ListeningSignals(
     private fun trimIfNeeded() {
         if (records.size <= maxEntries) return
         val dropCount = records.size - maxEntries
+        val now = clockMs()
         records.values
             .filterNot { it.pinned }
-            .sortedBy { score(it.trackId) }
+            .map { it.trackId to scoreRecord(it, now) }
+            .sortedBy { it.second }
             .take(dropCount)
-            .forEach { records.remove(it.trackId) }
+            .forEach { (id, _) -> records.remove(id) }
     }
 
     private companion object {

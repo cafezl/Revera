@@ -3,6 +3,7 @@ package com.music.spotui.di
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import com.music.spotui.data.entity.SongsModel
 
 class CurrentSongState constructor() {
@@ -35,8 +36,7 @@ class CurrentSongState constructor() {
     fun updateQueue(queue: List<SongsModel>) {
         // Playback finds the current track by id, and the queue screen keys rows by
         // id, so a track listed twice (e.g. in a playlist) is queued once.
-        val songs = queue.distinctBy { it.id }
-        _queue.value = songs
+        _queue.value = if (queue.isEmpty()) emptyList() else queue.distinctBy { it.id }
     }
 
     val shuffle = mutableStateOf(false)
@@ -72,12 +72,14 @@ class CurrentSongState constructor() {
     }
 
     fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId : Int, songIndex : Int, album : String) {
-        _coverUri.value = coverUri
-        _title.value = title
-        _album.value = album
-        _singer.value = singer
-        _playingState.value = playingState
-        _songIndex.value = songIndex
-        _songId.value = songId
+        Snapshot.withMutableSnapshot {
+            _coverUri.value = coverUri
+            _title.value = title
+            _album.value = album
+            _singer.value = singer
+            _playingState.value = playingState
+            _songIndex.value = songIndex
+            _songId.value = songId
+        }
     }
 }

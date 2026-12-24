@@ -58,12 +58,17 @@ class Palette {
             .into(object : CustomTarget<Bitmap>() {
                 override fun onResourceReady(resource: Bitmap, transition: Transition<in Bitmap>?) {
                     Palette.from(resource).generate { palette ->
-                        // Not every cover has a dark vibrant swatch: without one the colour of the song
-                        // before stayed (reported: the tint "doesn't change" between some songs).
                         val dominantColor = palette?.let { it.darkVibrantSwatch ?: it.darkMutedSwatch ?: it.dominantSwatch ?: it.vibrantSwatch }?.rgb
                         dominantColor?.let {
                             val argbColor = readableUnderWhite(Color(it or (0xFF shl 24)))
                             colors[key] = argbColor; onColorExtracted(argbColor)
+                        }
+                        val secondKey = "2|$imageUrl"
+                        val secondRgb = palette?.let { it.mutedSwatch ?: it.darkMutedSwatch ?: it.dominantSwatch ?: it.vibrantSwatch }?.rgb
+                        if (secondRgb != null) {
+                            synchronized(colors) {
+                                if (!colors.containsKey(secondKey)) colors[secondKey] = Color(secondRgb or (0xFF shl 24))
+                            }
                         }
                     }
                 }
@@ -84,18 +89,24 @@ class Palette {
             .disallowHardwareConfig()
             .into(object : CustomTarget<Bitmap>() {
                 override fun onResourceReady(resource: Bitmap, transition: Transition<in Bitmap>?) {
-                    // A palette needs no detail: 50 px keeps the scaling (and its allocation) small.
-                    val scaledBitmap = Bitmap.createScaledBitmap(resource, 50, 50, true)
-
+                    // Let Palette downscale off the main thread and recycle its temporary bitmap.
                     Palette
-                        .from(scaledBitmap)
+                        .from(resource)
+                        .resizeBitmapArea(50 * 50)
                         .generate { palette ->
-                        val lightVibrantColor = palette?.let { it.mutedSwatch ?: it.darkMutedSwatch ?: it.dominantSwatch ?: it.vibrantSwatch }?.rgb
-                        lightVibrantColor?.let {
-                            val argbColor = Color(it or (0xFF shl 24))
-                            colors[key] = argbColor; onColorExtracted(argbColor)
+                            val lightVibrantColor = palette?.let { it.mutedSwatch ?: it.darkMutedSwatch ?: it.dominantSwatch ?: it.vibrantSwatch }?.rgb
+                            lightVibrantColor?.let {
+                                val argbColor = Color(it or (0xFF shl 24))
+                                colors[key] = argbColor; onColorExtracted(argbColor)
+                            }
+                            val firstKey = "1|$imageUrl"
+                            val firstRgb = palette?.let { it.darkVibrantSwatch ?: it.darkMutedSwatch ?: it.dominantSwatch ?: it.vibrantSwatch }?.rgb
+                            if (firstRgb != null) {
+                                synchronized(colors) {
+                                    if (!colors.containsKey(firstKey)) colors[firstKey] = readableUnderWhite(Color(firstRgb or (0xFF shl 24)))
+                                }
+                            }
                         }
-                    }
                 }
 
                 override fun onLoadCleared(placeholder: Drawable?) {}

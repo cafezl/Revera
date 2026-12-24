@@ -180,9 +180,19 @@ object LanLogin {
         return SongPlayer.ConnectDevice(x.id, x.name, x.type, false, x.active)
     }
 
+    private val HEX = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
+
     /** A stable id for this phone as a controller: the MD5 of its name, as Spotify's own clients derive one. */
-    private fun controllerId(name: String): String =
-        java.security.MessageDigest.getInstance("MD5").digest(name.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    private fun controllerId(name: String): String {
+        val digest = java.security.MessageDigest.getInstance("MD5").digest(name.toByteArray(Charsets.UTF_8))
+        val chars = CharArray(digest.size shl 1)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            chars[i shl 1] = HEX[v ushr 4]
+            chars[(i shl 1) + 1] = HEX[v and 0x0F]
+        }
+        return String(chars)
+    }
 
     private fun log(line: String) { AppLog.d("lan: login: $line") }
 }

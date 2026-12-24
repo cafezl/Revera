@@ -215,7 +215,7 @@ class Bridge(
      * logged (and it does not wake an idle page, [BridgeHost.commandComing]). [label]: who sends
      * it, written in its log line (a play's origin).
      */
-    suspend fun call(method: String, args: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = 20_000, quiet: Boolean = false, label: String? = null): JsonElement {
+    suspend fun call(method: String, args: JsonObject = EMPTY_ARGS, timeoutMs: Long = 20_000, quiet: Boolean = false, label: String? = null): JsonElement {
         if (!_ready.value) onCallUnready?.invoke()
         if (!quiet) host.commandComing()
         // The page is reloading: nothing would answer, the call would only wait for its timeout.
@@ -231,7 +231,7 @@ class Bridge(
             val started = clock()
             if (!quiet && verbose) logger?.invoke("call #$id $method${label?.let { " ($it)" }.orEmpty()} ${LogMask.shown(args.toString())}")
             // Run only by the page it was made for (the generation set by inject), which says so.
-            val script = "(window.Myspoti && window.__mspPage === $page) ? (window.Myspoti.call($id, ${json.encodeToString(JsonElement.serializer(), kotlinx.serialization.json.JsonPrimitive(method))}, $args).catch(() => {}), true) : false"
+            val script = "(window.Myspoti && window.__mspPage === $page) ? (window.Myspoti.call($id, ${JsonPrimitive(method)}, $args).catch(() => {}), true) : false"
             return try {
                 // withTimeoutOrNull, not withTimeout: a timeout must surface as a
                 // BridgeException, not as a CancellationException — callers in plain
@@ -269,6 +269,7 @@ class Bridge(
 
     companion object {
         val json = Json { ignoreUnknownKeys = true }
+        private val EMPTY_ARGS = JsonObject(emptyMap())
 
         /** A buffering flip of the same song is logged at most this often (see stateWorthLogging). */
         const val STATE_EVERY_MS = 5_000L

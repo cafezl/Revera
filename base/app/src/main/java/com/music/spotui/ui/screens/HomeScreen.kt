@@ -180,6 +180,15 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
         }
     }
 
+    val headerScrim = remember(AppBackground) {
+        val bg = Color(AppBackground.toArgb())
+        Brush.verticalGradient(
+            0f to bg,
+            0.55f to bg.copy(alpha = 0.85f),
+            1f to Color.Transparent,
+        )
+    }
+
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(bottom = com.music.spotui.ui.components.bottomBarsSpace()),
@@ -188,18 +197,12 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
             .background(com.music.spotui.ui.theme.PageFill)
     ) {
         // Sticky filter row: content scrolls underneath it, like the official app.
-        stickyHeader {
+        stickyHeader(key = "home_header", contentType = "header") {
             // Fade (not a solid band): opaque under the status bar, transparent at the bottom.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            0f to Color(AppBackground.toArgb()),
-                            0.55f to Color(AppBackground.toArgb()).copy(alpha = 0.85f),
-                            1f to Color.Transparent,
-                        )
-                    )
+                    .background(headerScrim)
                     .statusBarsPadding()
                     .padding(bottom = 10.dp)
             ) {
@@ -207,17 +210,23 @@ fun HomeFeedContent(navController: NavController, feed: HomeFeedModel, facet: St
             }
         }
         shortcuts?.let { tiles ->
-            item {
+            item(key = "home_shortcuts", contentType = "shortcuts") {
                 HomeShortcutGrid(navController, tiles)
             }
         }
-        items(carousels.size, key = { carouselKeys[it] }) { i ->
+        items(
+            count = carousels.size,
+            key = { carouselKeys[it] },
+            contentType = { if (carousels[it].speedDial) "speed_dial" else "carousel" },
+        ) { i ->
             val section = carousels[i]
             if (section.speedDial) com.music.spotui.ui.components.HomeSpeedDial(section, AppText) { onHomeItemClick(navController, it) }
             else HomeFeedSection(navController, section)
         }
         // Sections from extensions (home.sections), after Spotify's own, each under its extension's name.
-        item { com.music.spotui.extensions.ExtensionBlocks(app.myspoti.extensions.Hook.HOME, app.myspoti.extensions.Surface.HOME, "{}") }
+        item(key = "home_extensions", contentType = "extensions") {
+            com.music.spotui.extensions.ExtensionBlocks(app.myspoti.extensions.Hook.HOME, app.myspoti.extensions.Surface.HOME, "{}")
+        }
     }
 }
 
@@ -362,8 +371,9 @@ private fun HomePill(label: String, selected: Boolean = false, shape: androidx.c
 private fun HomeShortcutGrid(navController: NavController, items: List<HomeItem>) {
     // Large windows: more tiles per row (two on phones).
     val cols = com.music.spotui.ui.components.windowSize().columns(2, 280.dp)
+    val rows = remember(items, cols) { items.chunked(cols) }
     Column(modifier = Modifier.padding(8.dp, 4.dp)) {
-        items.chunked(cols).forEach { rowItems ->
+        rows.forEach { rowItems ->
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
@@ -430,7 +440,11 @@ private fun HomeFeedSection(navController: NavController, section: HomeSection) 
     )
     val keys = remember(section) { uniqueKeys(section.items.map { it.name + "|" + it.imageUrl }) }
     LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp, 0.dp)) {
-        items(section.items.size, key = { keys[it] }) { i ->
+        items(
+            count = section.items.size,
+            key = { keys[it] },
+            contentType = { if (section.items[it] is HomeItem.Artist) "artist_card" else "media_card" },
+        ) { i ->
             HomeFeedCard(section.items[i]) { onHomeItemClick(navController, section.items[i]) }
         }
     }

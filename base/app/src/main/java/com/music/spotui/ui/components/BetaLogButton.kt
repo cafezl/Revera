@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -70,7 +71,7 @@ fun BetaLogButton(modifier: Modifier = Modifier) {
             .pointerInput(Unit) {
                 detectTapGestures(onPress = {
                     val job = scope.launch {
-                        grow.animateTo(1f, androidx.compose.animation.core.tween(HOLD_MS, easing = androidx.compose.animation.core.LinearEasing))
+                        grow.animateTo(1f, HoldTweenSpec)
                         Haptics.thud()
                         open = true
                     }
@@ -84,15 +85,22 @@ fun BetaLogButton(modifier: Modifier = Modifier) {
                     tryAwaitRelease()
                     job.cancel()
                     buzz.cancel()
-                    scope.launch { grow.animateTo(0f, androidx.compose.animation.core.tween(150)) }
+                    scope.launch { grow.animateTo(0f, ReleaseTweenSpec) }
                 })
             },
         contentAlignment = Alignment.Center,
     ) {
-        val g = grow.value
+        val baseColor = AppMuted
+        val activeColor = AppAccent
         BugIcon(
-            color = androidx.compose.ui.graphics.lerp(AppMuted, AppAccent, g),
-            modifier = Modifier.size((16 + 12 * g).dp),
+            colorProvider = { androidx.compose.ui.graphics.lerp(baseColor, activeColor, grow.value) },
+            modifier = Modifier
+                .size(28.dp)
+                .graphicsLayer {
+                    val s = (16f + 12f * grow.value) / 28f
+                    scaleX = s
+                    scaleY = s
+                },
         )
     }
     if (open) LogsDialog(onDismiss = { open = false })
@@ -100,11 +108,12 @@ fun BetaLogButton(modifier: Modifier = Modifier) {
 
 /** A plain beetle, drawn here: rounded body split in two, head, antennae, three legs a side. */
 @Composable
-private fun BugIcon(color: Color, modifier: Modifier = Modifier) {
+private fun BugIcon(colorProvider: () -> Color, modifier: Modifier = Modifier) {
     androidx.compose.foundation.Canvas(modifier) {
+        val color = colorProvider()
         val w = size.width; val h = size.height
-        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = w * 0.09f, cap = androidx.compose.ui.graphics.StrokeCap.Round)
         val line = w * 0.09f
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = line, cap = androidx.compose.ui.graphics.StrokeCap.Round)
         // Body.
         drawRoundRect(color, topLeft = androidx.compose.ui.geometry.Offset(w * 0.28f, h * 0.32f),
             size = androidx.compose.ui.geometry.Size(w * 0.44f, h * 0.58f),
@@ -117,14 +126,21 @@ private fun BugIcon(color: Color, modifier: Modifier = Modifier) {
         drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.42f, h * 0.2f), androidx.compose.ui.geometry.Offset(w * 0.34f, h * 0.08f), line, androidx.compose.ui.graphics.StrokeCap.Round)
         drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.58f, h * 0.2f), androidx.compose.ui.geometry.Offset(w * 0.66f, h * 0.08f), line, androidx.compose.ui.graphics.StrokeCap.Round)
         // Legs.
-        for ((y, dy) in listOf(0.45f to -0.08f, 0.6f to 0f, 0.75f to 0.08f)) {
-            drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.28f, h * y), androidx.compose.ui.geometry.Offset(w * 0.12f, h * (y + dy)), line, androidx.compose.ui.graphics.StrokeCap.Round)
-            drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.72f, h * y), androidx.compose.ui.geometry.Offset(w * 0.88f, h * (y + dy)), line, androidx.compose.ui.graphics.StrokeCap.Round)
+        for (i in 0 until BugLegY.size) {
+            val y = BugLegY[i]
+            val endY = y + BugLegDy[i]
+            drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.28f, h * y), androidx.compose.ui.geometry.Offset(w * 0.12f, h * endY), line, androidx.compose.ui.graphics.StrokeCap.Round)
+            drawLine(color, androidx.compose.ui.geometry.Offset(w * 0.72f, h * y), androidx.compose.ui.geometry.Offset(w * 0.88f, h * endY), line, androidx.compose.ui.graphics.StrokeCap.Round)
         }
     }
 }
 
 private const val HOLD_MS = 900
+private val HoldTweenSpec = androidx.compose.animation.core.tween<Float>(HOLD_MS, easing = androidx.compose.animation.core.LinearEasing)
+private val ReleaseTweenSpec = androidx.compose.animation.core.tween<Float>(150)
+private val BugLegY = floatArrayOf(0.45f, 0.6f, 0.75f)
+private val BugLegDy = floatArrayOf(-0.08f, 0f, 0.08f)
+private val CopyButtonShape = RoundedCornerShape(20.dp)
 
 @Composable
 private fun LogsDialog(onDismiss: () -> Unit) {
@@ -155,7 +171,7 @@ private fun LogsDialog(onDismiss: () -> Unit) {
                     Text(stringResource(R.string.beta_logs_share), color = AppText)
                 }
                 TextButton(onClick = { text?.let { copy(context, it) } }, enabled = text != null,
-                    modifier = Modifier.background(AppAccent, RoundedCornerShape(20.dp))) {
+                    modifier = Modifier.background(AppAccent, CopyButtonShape)) {
                     Text(stringResource(R.string.beta_logs_copy), color = Color.Black)
                 }
             }

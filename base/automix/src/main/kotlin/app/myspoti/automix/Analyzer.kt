@@ -57,14 +57,15 @@ object Analyzer {
         val mb = modelBeats.map { it.first }.toDoubleArray()
         val modelPeriod = modelPeriod(mb)
 
+        val envSmooth = BeatTracker.smooth(env, 1.5)
         val p0 = modelPeriod?.times(FPS) ?: BeatTracker.period(env, startF, endF + 1)
-        val global = BeatTracker.fit(env, startF, endF + 1, p0)?.let { onModel(it, mb) }
+        val global = BeatTracker.fitSmoothed(envSmooth, startF, endF + 1, p0)?.let { onModel(it, mb) }
         lastGlobal = global; lastModelBeats = mb
         // The global grid where it holds near the start and near the end, else a grid of its own there.
         val headSpan = contentStart to min(contentEnd, contentStart + HEAD_SEC)
         val tailSpan = max(contentStart, contentEnd - TAIL_SEC) to contentEnd
         fun holds(g: Grid, span: Pair<Double, Double>): Boolean {
-            val q = BeatTracker.quality(env, g, span.first, span.second)
+            val q = BeatTracker.qualitySmoothed(envSmooth, g, span.first, span.second)
             return q.beats >= 16 && q.driftMs <= 40 && (q.steadiness >= 0.8 || (q.steadiness >= 0.6 && agreement(g, mb, span) >= 0.75))
         }
         // A grid of its own there: on the onsets, else on the model's beats alone (sparse or uneven
@@ -82,9 +83,9 @@ object Analyzer {
             val notes = StringBuilder()
             for (span in spans) {
                 if (global != null && holds(global, span)) return global
-                val g = BeatTracker.fit(env, (span.first * FPS).toInt(), min(n, (span.second * FPS).toInt()), global?.period?.times(FPS) ?: p0)?.let { onModel(it, mb) }
+                val g = BeatTracker.fitSmoothed(envSmooth, (span.first * FPS).toInt(), min(n, (span.second * FPS).toInt()), global?.period?.times(FPS) ?: p0)?.let { onModel(it, mb) }
                 if (g != null && holds(g, span)) return g
-                notes.append(String.format("%.0f s: onsets %s; ", span.second - span.first, g?.let { BeatTracker.quality(env, it, span.first, span.second).toString() } ?: "no fit"))
+                notes.append(String.format("%.0f s: onsets %s; ", span.second - span.first, g?.let { BeatTracker.qualitySmoothed(envSmooth, it, span.first, span.second).toString() } ?: "no fit"))
             }
             for (span in spans) {
                 val (fb, reason) = fromBeats(mb, span, global?.period ?: (p0 / FPS))
@@ -95,7 +96,7 @@ object Analyzer {
             return null
         }
         // One grid for the whole song (made on a fixed tempo, as most are): it holds in quiet intros too.
-        val whole = global?.let { BeatTracker.quality(env, it, contentStart, contentEnd) }
+        val whole = global?.let { BeatTracker.qualitySmoothed(envSmooth, it, contentStart, contentEnd) }
         lastWhole = whole
         val steady = global != null && whole != null && whole.driftMs <= 40 &&
             (whole.steadiness >= 0.75 || (whole.steadiness >= 0.6 && agreement(global, mb, contentStart to contentEnd) >= 0.75))
@@ -166,10 +167,20 @@ object Analyzer {
             return if (sum <= 0) 0f else (((vote.max() / sum) - 0.25) / 0.75).toFloat().coerceIn(0f, 1f)
         }
         // The model's word on each bar start: its logit as a probability, 0 when it placed no downbeat there.
-        val barDownConfidence = if (act == null) FloatArray(0) else FloatArray(bars) { i ->
-            var best = 0f
-            for ((t, v) in modelDowns) if (abs(t - barStarts[i]) <= DOWN_NEAR_SEC) best = max(best, 1f / (1f + exp(-v)))
-            best
+        val barDownConfidence = if (act == null) FloatArray(0) else FloatArray(bars).also { out ->
+            var dIdx = 0
+            val dSize = modelDowns.size
+            for (i in 0 until bars) {
+                val bs = barStarts[i]
+                while (dIdx < dSize && modelDowns[dIdx].first < bs - DOWN_NEAR_SEC) dIdx++
+                var best = 0f
+                var k = dIdx
+                while (k < dSize && modelDowns[k].first <= bs + DOWN_NEAR_SEC) {
+                    best = max(best, 1f / (1f + exp(-modelDowns[k].second)))
+                    k++
+                }
+                out[i] = best
+            }
         }
         val novelty = novelty(arrayOf(barDb, barLow, barMid, barHigh, barOnset), barChroma)
         val phraseOffset = phraseOffset(novelty)
@@ -228,9 +239,14 @@ object Analyzer {
         // Harmonic change: the two beats from here against the two before.
         val change = DoubleArray(nb)
         for (k in 2 until nb - 2) {
-            val a = DoubleArray(12) { chroma[k - 2][it] + chroma[k - 1][it] }
-            val b = DoubleArray(12) { chroma[k][it] + chroma[k + 1][it] }
-            change[k] = 1 - cosine(a, b)
+            val c0 = chroma[k - 2]; val c1 = chroma[k - 1]; val c2 = chroma[k]; val c3 = chroma[k + 1]
+            var ab = 0.0; var aa = 0.0; var bb = 0.0
+            for (p in 0 until 12) {
+                val a = c0[p] + c1[p]
+                val b = c2[p] + c3[p]
+                ab += a * b; aa += a * a; bb += b * b
+            }
+            change[k] = if (aa <= 0 || bb <= 0) 0.0 else 1.0 - ab / sqrt(aa * bb)
         }
         val lowStep = DoubleArray(nb)
         for (k in 1 until nb) lowStep[k] = max(0.0, low[k] - low[k - 1])
@@ -305,7 +321,13 @@ object Analyzer {
         if (res.size < 16) return null to "${res.size} of ${t.size} beats on a grid"
         val abs = res.map { abs(it) }.sorted()
         var drift = 0.0
-        for (i in 0..res.size - 8) drift = max(drift, abs(res.subList(i, i + 8).average()))
+        var winSum = 0.0
+        for (i in 0 until 8) winSum += res[i]
+        drift = max(drift, abs(winSum / 8.0))
+        for (i in 8 until res.size) {
+            winSum += res[i] - res[i - 8]
+            drift = max(drift, abs(winSum / 8.0))
+        }
         val share = res.size.toDouble() / t.size
         val text = String.format("%d beats, %.0f %% on the grid, median %.0f ms, 90%% %.0f ms, drift %.0f ms", t.size, share * 100,
             abs[abs.size / 2] * 1000, abs[(abs.size * 0.9).toInt()] * 1000, drift * 1000)
@@ -386,11 +408,27 @@ object Analyzer {
             if (level[lf] > gate + 10) for (p in 0 until 12) sum[p] += f.chroma[j][p]
         }
         if (sum.sum() <= 0) return -1 to 0.0
+        val ma = sum.average()
+        var aa = 0.0
+        for (p in 0 until 12) { val d = sum[p] - ma; aa += d * d }
         var best = -1; var bestR = -2.0
-        for (mode in 0..1) for (tonic in 0 until 12) {
+        for (mode in 0..1) {
             val prof = if (mode == 0) MAJOR else MINOR
-            val r = pearson(DoubleArray(12) { sum[it] }, DoubleArray(12) { prof[Math.floorMod(it - tonic, 12)] })
-            if (r > bestR) { bestR = r; best = mode * 12 + tonic }
+            val mb = prof.average()
+            var bb = 0.0
+            for (p in 0 until 12) { val d = prof[p] - mb; bb += d * d }
+            val denom = if (aa <= 0 || bb <= 0) 0.0 else sqrt(aa * bb)
+            for (tonic in 0 until 12) {
+                val r = if (denom == 0.0) 0.0 else {
+                    var ab = 0.0
+                    for (p in 0 until 12) {
+                        val idx = p - tonic
+                        ab += (sum[p] - ma) * (prof[if (idx < 0) idx + 12 else idx] - mb)
+                    }
+                    ab / denom
+                }
+                if (r > bestR) { bestR = r; best = mode * 12 + tonic }
+            }
         }
         // Minor keys are numbered by tonic + 12 (A minor = 21).
         return best to bestR
@@ -413,18 +451,5 @@ object Analyzer {
         if (x.isEmpty()) return 0f
         val s = x.copyOf(); s.sort()
         return s[((s.size - 1) * q).toInt()]
-    }
-
-    private fun cosine(a: DoubleArray, b: DoubleArray): Double {
-        var ab = 0.0; var aa = 0.0; var bb = 0.0
-        for (i in a.indices) { ab += a[i] * b[i]; aa += a[i] * a[i]; bb += b[i] * b[i] }
-        return if (aa <= 0 || bb <= 0) 1.0 else ab / sqrt(aa * bb)
-    }
-
-    private fun pearson(a: DoubleArray, b: DoubleArray): Double {
-        val ma = a.average(); val mb = b.average()
-        var ab = 0.0; var aa = 0.0; var bb = 0.0
-        for (i in a.indices) { ab += (a[i] - ma) * (b[i] - mb); aa += (a[i] - ma) * (a[i] - ma); bb += (b[i] - mb) * (b[i] - mb) }
-        return if (aa <= 0 || bb <= 0) 0.0 else ab / sqrt(aa * bb)
     }
 }

@@ -150,7 +150,7 @@ fun AddCollectionToPlaylistSheet(sourceUri: String, title: String, onDismiss: ()
                     color = AppMuted, fontSize = 14.sp, modifier = Modifier.padding(20.dp, 12.dp),
                 )
                 else -> LazyColumn(modifier = Modifier.heightIn(max = 420.dp).padding(top = 4.dp)) {
-                    items(shown.size) { i -> PickRow(shown[i]) { pick(shown[i]) } }
+                    items(shown.size, key = { i -> shown[i].id }) { i -> PickRow(shown[i]) { pick(shown[i]) } }
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -210,6 +210,9 @@ fun AlbumOptionsSheet(albumUri: String, name: String, known: com.music.spotui.da
     }
 }
 
+private val LikedCoverShape = RoundedCornerShape(4.dp)
+private val LikedCoverGradient = androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF4A39EA), Color(0xFF868AE1)))
+
 /** Liked Songs as a row of the pickers: its heart on Spotify's gradient. */
 @Composable
 internal fun LikedPickRow(name: String, onClick: () -> Unit) {
@@ -219,8 +222,8 @@ internal fun LikedPickRow(name: String, onClick: () -> Unit) {
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp))
-                .background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(Color(0xFF4A39EA), Color(0xFF868AE1)))),
+            modifier = Modifier.size(48.dp).clip(LikedCoverShape)
+                .background(LikedCoverGradient),
         ) {
             Icon(Icons.Default.Favorite, contentDescription = null, tint = AppText, modifier = Modifier.size(20.dp))
         }

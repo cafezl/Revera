@@ -62,6 +62,7 @@ private fun fold(s: String): String = if (s.isEmpty()) s else synchronized(folde
  * accents ("beyonce hal" finds "Halo" by Beyoncé). A blank query matches everything.
  */
 fun matchesFind(query: String, vararg fields: String): Boolean {
+    if (query.isBlank()) return true
     val words = fold(query).split(SPACES).filter { it.isNotEmpty() }
     if (words.isEmpty()) return true
     return words.all { w -> fields.any { fold(it).contains(w) } }
@@ -119,13 +120,16 @@ fun SearchClearButton(
     }
 }
 
+private val FieldShape = RoundedCornerShape(8.dp)
+private val FieldBackground = Color(0x33FFFFFF)
+
 /** The "Find in…" field at the top of a list of songs. */
 @Composable
 fun FindInListField(query: String, onQuery: (String) -> Unit, hint: String, modifier: Modifier = Modifier, onFocused: (Boolean) -> Unit = {}) {
     val focus = remember { FocusRequester() }
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Color(0x33FFFFFF)).padding(horizontal = 12.dp),
+        modifier = modifier.fillMaxWidth().clip(FieldShape).background(FieldBackground).padding(horizontal = 12.dp),
     ) {
         Icon(Icons.Default.Search, contentDescription = null, tint = AppText, modifier = Modifier.size(18.dp))
         BasicTextField(

@@ -96,10 +96,11 @@ class SourceCooldownTest {
 
 class HookBudgetsTest {
     @Test fun everyHookHasABudget() {
-        Hook.entries.forEach { assertTrue(it.key, HookBudgets.of(it) in 1_000L..30_000L) }
+        // A download source may walk several providers in a row (FLAC Bridge: Tidal, Qobuz, Deezer, Amazon): 60 s.
+        Hook.entries.forEach { assertTrue(it.key, HookBudgets.of(it) in 1_000L..60_000L) }
         assertEquals(8_000L, HookBudgets.of(Hook.LYRICS))
         assertEquals(15_000L, HookBudgets.of(Hook.AUDIO_SOURCE))
-        assertEquals(30_000L, HookBudgets.of(Hook.DOWNLOAD_SOURCE))
+        assertEquals(60_000L, HookBudgets.of(Hook.DOWNLOAD_SOURCE))
         assertEquals(3_000L, HookBudgets.of(Hook.HOME))
         assertEquals(HookBudgets.SETTING, HookBudgets.ofEvent(ExtensionRuntime.EVENT_SETTING))
         assertEquals(HookBudgets.TRACK, HookBudgets.ofEvent(ExtensionRuntime.EVENT_PLAYBACK))

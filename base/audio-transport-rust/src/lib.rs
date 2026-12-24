@@ -8,14 +8,14 @@ use jni::JNIEnv;
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RANGE};
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 const MAX_RANGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_FULL_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 
-fn response_bytes(status: u16, bytes: Vec<u8>, start: u64, end: u64) -> Result<Vec<u8>, String> {
+fn response_bytes(status: u16, mut bytes: Vec<u8>, start: u64, end: u64) -> Result<Vec<u8>, String> {
     let count = end.checked_sub(start).and_then(|n| n.checked_add(1))
         .and_then(|n| usize::try_from(n).ok()).ok_or("invalid audio range")?;
     match status {
@@ -24,7 +24,14 @@ fn response_bytes(status: u16, bytes: Vec<u8>, start: u64, end: u64) -> Result<V
         200 => {
             let from = usize::try_from(start).map_err(|_| "range overflow")?;
             let to = from.checked_add(count).ok_or("range overflow")?;
-            bytes.get(from..to).map(|s| s.to_vec()).ok_or("truncated full CDN response".into())
+            if to > bytes.len() {
+                return Err("truncated full CDN response".into());
+            }
+            if from > 0 {
+                bytes.copy_within(from..to, 0);
+            }
+            bytes.truncate(count);
+            Ok(bytes)
         }
         _ => Err(format!("CDN HTTP {status}")),
     }
@@ -55,12 +62,27 @@ fn fetch(url: &str, headers: &str, start: u64, end: u64) -> Result<Vec<u8>, Stri
         .build().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)?;
     let parsed = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
     if parsed.scheme() != "https" { return Err("audio CDN must use HTTPS".into()); }
-    let fields: BTreeMap<String, String> = serde_json::from_str(headers).map_err(|e| e.to_string())?;
-    let mut h = HeaderMap::new();
-    for (name, value) in fields {
-        h.insert(HeaderName::from_bytes(name.as_bytes()).map_err(|e| e.to_string())?, HeaderValue::from_str(&value).map_err(|e| e.to_string())?);
-    }
-    h.insert(RANGE, HeaderValue::from_str(&format!("bytes={start}-{end}")).map_err(|e| e.to_string())?);
+    let trimmed_headers = headers.trim();
+    let mut h = if trimmed_headers == "{}" {
+        HeaderMap::with_capacity(1)
+    } else {
+        let fields: BTreeMap<String, String> = serde_json::from_str(trimmed_headers).map_err(|e| e.to_string())?;
+        let mut map = HeaderMap::with_capacity(fields.len() + 1);
+        for (name, value) in fields {
+            map.insert(
+                HeaderName::from_bytes(name.as_bytes()).map_err(|e| e.to_string())?,
+                HeaderValue::from_str(&value).map_err(|e| e.to_string())?,
+            );
+        }
+        map
+    };
+    let mut range_buf = [0u8; 64];
+    let range_len = {
+        let mut cursor = &mut range_buf[..];
+        write!(cursor, "bytes={start}-{end}").map_err(|e| e.to_string())?;
+        64 - cursor.len()
+    };
+    h.insert(RANGE, HeaderValue::from_bytes(&range_buf[..range_len]).map_err(|e| e.to_string())?);
     let response = client.get(parsed).headers(h).send().map_err(|e| format!("CDN transport: {}", e.without_url()))?;
     let status = response.status().as_u16();
     let max_read = match status {
@@ -74,7 +96,8 @@ fn fetch(url: &str, headers: &str, start: u64, end: u64) -> Result<Vec<u8>, Stri
         }
         _ => return Err(format!("CDN HTTP {status}")),
     };
-    let cap = if status == 206 { count } else { (max_read as usize).min(262_144) };
+    // Reserve +1 on 206 so read_to_end's final EOF check does not reallocate and double the buffer.
+    let cap = if status == 206 { count.saturating_add(1) } else { (max_read as usize).min(262_144) };
     let mut bytes = Vec::with_capacity(cap);
     response.take(max_read).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
     response_bytes(status, bytes, start, end)
@@ -183,8 +206,8 @@ pub extern "system" fn Java_com_music_spotui_data_offline_DashFlacRemux_extractS
         let Ok(bytes) = env.convert_byte_array(init) else {
             return std::ptr::null_mut();
         };
-        match dash_flac::extract_stream_info(&bytes) {
-            Some(info) => to_jbyte_array(&env, &info),
+        match dash_flac::extract_stream_info_slice(&bytes) {
+            Some(info) => to_jbyte_array(&env, info),
             None => std::ptr::null_mut(),
         }
     }))
@@ -201,7 +224,7 @@ pub extern "system" fn Java_com_music_spotui_data_offline_DashFlacRemux_extractM
         let Ok(bytes) = env.convert_byte_array(seg) else {
             return std::ptr::null_mut();
         };
-        let payload = dash_flac::extract_mdat_payloads(&bytes);
+        let payload = dash_flac::extract_mdat_payloads_cow(&bytes);
         to_jbyte_array(&env, &payload)
     }))
     .unwrap_or(std::ptr::null_mut())
@@ -214,10 +237,22 @@ pub extern "system" fn Java_app_myspoti_extensions_SafeNet_isPrivateAddressNativ
     addr: JByteArray,
 ) -> jint {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let Ok(bytes) = env.convert_byte_array(addr) else {
+        let Ok(raw_len) = env.get_array_length(&addr) else {
             return -1;
         };
-        match safe_net::is_private_address(&bytes) {
+        if raw_len != 4 && raw_len != 16 {
+            return -1;
+        }
+        let len = raw_len as usize;
+        let mut raw = [0i8; 16];
+        if env.get_byte_array_region(&addr, 0, &mut raw[..len]).is_err() {
+            return -1;
+        }
+        let mut bytes = [0u8; 16];
+        for i in 0..len {
+            bytes[i] = raw[i] as u8;
+        }
+        match safe_net::is_private_address(&bytes[..len]) {
             Some(true) => 1,
             Some(false) => 0,
             None => -1,

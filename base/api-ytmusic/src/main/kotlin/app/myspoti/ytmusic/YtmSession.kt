@@ -6,7 +6,6 @@
  */
 package app.myspoti.ytmusic
 
-import app.myspoti.web.parseCookieHeader
 import java.security.MessageDigest
 
 /** YouTube Music's side of the account provider: its key, its ids, its urls, its session. */
@@ -26,10 +25,18 @@ object Ytm {
     /** The sites whose cookies hold the session (all deleted at sign-out). */
     val SESSION_URLS = listOf(ORIGIN, "https://www.youtube.com", "https://youtube.com", "https://accounts.google.com", "https://www.google.com", "https://google.com")
 
-    private val VIDEO_ID = Regex("[A-Za-z0-9_-]{11}")
+    private val HEX = "0123456789abcdef".toCharArray()
 
     /** A YouTube video id (11 characters): only those are played on the page. */
-    fun isVideoId(id: String?): Boolean = id != null && VIDEO_ID.matches(id)
+    fun isVideoId(id: String?): Boolean {
+        if (id == null || id.length != 11) return false
+        for (i in 0 until 11) {
+            val c = id[i]
+            val ok = (c in 'A'..'Z') || (c in 'a'..'z') || (c in '0'..'9') || c == '_' || c == '-'
+            if (!ok) return false
+        }
+        return true
+    }
 
     fun watchUrl(videoId: String) = "$ORIGIN/watch?v=$videoId"
 
@@ -38,8 +45,31 @@ object Ytm {
 
     /** The cookie the auth header is made from, when the session has one: the account is signed in. */
     fun sapisid(cookieHeader: String?): String? {
-        val c = parseCookieHeader(cookieHeader)
-        return (c["SAPISID"] ?: c["__Secure-3PAPISID"])?.takeIf { it.isNotBlank() }
+        if (cookieHeader.isNullOrBlank()) return null
+        var fallback: String? = null
+        var sawSecure = false
+        val len = cookieHeader.length
+        var start = 0
+        while (start < len) {
+            val semi = cookieHeader.indexOf(';', start).let { if (it < 0) len else it }
+            val eq = cookieHeader.indexOf('=', start)
+            if (eq in (start + 1) until semi) {
+                var ns = start
+                while (ns < eq && cookieHeader[ns].isWhitespace()) ns++
+                var ne = eq
+                while (ne > ns && cookieHeader[ne - 1].isWhitespace()) ne--
+                val nameLen = ne - ns
+                if (nameLen == 7 && cookieHeader.regionMatches(ns, "SAPISID", 0, 7)) {
+                    val v = cookieHeader.substring(eq + 1, semi).trim()
+                    return v.ifEmpty { null }
+                } else if (!sawSecure && nameLen == 17 && cookieHeader.regionMatches(ns, "__Secure-3PAPISID", 0, 17)) {
+                    sawSecure = true
+                    fallback = cookieHeader.substring(eq + 1, semi).trim().ifEmpty { null }
+                }
+            }
+            start = semi + 1
+        }
+        return fallback
     }
 
     fun signedIn(cookieHeader: String?): Boolean = sapisid(cookieHeader) != null
@@ -47,6 +77,12 @@ object Ytm {
     /** `SAPISIDHASH <seconds>_<sha1("<seconds> <SAPISID> <origin>")>`, the web app's own auth header. */
     fun authorization(sapisid: String, nowSeconds: Long, origin: String = ORIGIN): String {
         val digest = MessageDigest.getInstance("SHA-1").digest("$nowSeconds $sapisid $origin".toByteArray())
-        return "SAPISIDHASH ${nowSeconds}_" + digest.joinToString("") { "%02x".format(it) }
+        val hex = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val b = digest[i].toInt() and 0xFF
+            hex[i * 2] = HEX[b ushr 4]
+            hex[i * 2 + 1] = HEX[b and 0x0F]
+        }
+        return "SAPISIDHASH ${nowSeconds}_${String(hex)}"
     }
 }

@@ -13,6 +13,7 @@ import app.myspoti.engine.R
 import com.music.spotui.di.SongPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -41,11 +42,14 @@ class NowPlayingWidget : AppWidgetProvider() {
         private const val ACTION_TOGGLE = "app.myspoti.widget.TOGGLE"
         private const val ACTION_NEXT = "app.myspoti.widget.NEXT"
 
+        private const val COVER_SIZE = 160
+
         private data class Shown(val title: String, val artist: String, val coverUrl: String?, val playing: Boolean)
 
         @Volatile private var shown = Shown("", "", null, false)
         @Volatile private var cover: Bitmap? = null
         @Volatile private var coverUrl: String? = null
+        @Volatile private var coverJob: Job? = null
         private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val http by lazy { OkHttpClient.Builder().callTimeout(10, TimeUnit.SECONDS).build() }
 
@@ -54,23 +58,54 @@ class NowPlayingWidget : AppWidgetProvider() {
             val next = Shown(title, artist, coverUrl, playing)
             if (next == shown) return
             shown = next
+            if (coverUrl == null) {
+                coverJob?.cancel()
+                coverJob = null
+                cover = null
+                this.coverUrl = null
+            }
             val app = context.applicationContext
             val manager = AppWidgetManager.getInstance(app)
             val ids = manager.getAppWidgetIds(ComponentName(app, NowPlayingWidget::class.java))
             if (ids.isEmpty()) return
             render(app, manager, ids)
-            if (coverUrl != null && coverUrl != this.coverUrl) io.launch {
-                val bmp = runCatching {
-                    http.newCall(Request.Builder().url(coverUrl).build()).execute().use { r ->
-                        BitmapFactory.decodeStream(r.body.byteStream())?.let { Bitmap.createScaledBitmap(it, 160, 160, true) }
+            if (coverUrl != null && coverUrl != this.coverUrl) {
+                coverJob?.cancel()
+                coverJob = io.launch {
+                    val bmp = runCatching {
+                        http.newCall(Request.Builder().url(coverUrl).build()).execute().use { r ->
+                            if (!r.isSuccessful) return@use null
+                            decodeScaledCover(r.body.bytes())
+                        }
+                    }.getOrNull() ?: return@launch
+                    // A later track may have replaced it meanwhile.
+                    if (shown.coverUrl != coverUrl) {
+                        bmp.recycle()
+                        return@launch
                     }
-                }.getOrNull() ?: return@launch
-                // A later track may have replaced it meanwhile.
-                if (shown.coverUrl != coverUrl) return@launch
-                cover = bmp
-                this@Companion.coverUrl = coverUrl
-                render(app, manager, ids)
+                    cover = bmp
+                    this@Companion.coverUrl = coverUrl
+                    render(app, manager, ids)
+                }
             }
+        }
+
+        private fun decodeScaledCover(bytes: ByteArray): Bitmap? {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val w = bounds.outWidth
+            val h = bounds.outHeight
+            if (w <= 0 || h <= 0) return null
+            var sample = 1
+            while (w / (sample * 2) >= COVER_SIZE && h / (sample * 2) >= COVER_SIZE) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+            if (decoded.width == COVER_SIZE && decoded.height == COVER_SIZE) return decoded
+            val scaled = Bitmap.createScaledBitmap(decoded, COVER_SIZE, COVER_SIZE, true)
+            if (scaled !== decoded) decoded.recycle()
+            return scaled
         }
 
         private fun render(context: Context, manager: AppWidgetManager, ids: IntArray) {

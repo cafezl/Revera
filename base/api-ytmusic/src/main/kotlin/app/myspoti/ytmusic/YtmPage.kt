@@ -191,9 +191,10 @@ class YtmPage(
     private fun args(videoId: String?) = buildJsonObject { if (videoId != null) put("videoId", videoId) else put("videoId", JsonNull) }
 
     private suspend fun call(method: String, videoId: String?) = bridge.call(method, args(videoId))
-    private suspend fun call(method: String, a: JsonObject = JsonObject(emptyMap())) = bridge.call(method, a)
+    private suspend fun call(method: String, a: JsonObject = EMPTY_ARGS) = bridge.call(method, a)
 
     companion object {
+        private val EMPTY_ARGS = JsonObject(emptyMap())
         /** Closer than this to the asked place, a song just loaded is not sought (a seek costs a rebuffer). */
         const val SEEK_SLACK_MS = 1_500L
 

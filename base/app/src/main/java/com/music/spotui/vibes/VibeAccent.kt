@@ -24,10 +24,17 @@ object VibeAccent {
         Preset("mono", "Mono", 0xFFE5E7EBL, 0xFF121316L),
     )
 
+    private val presetsById: Map<String, Preset> = presets.associateBy { it.id }
+
+    private val linearLut = DoubleArray(256) { c ->
+        val s = c / 255.0
+        if (s <= 0.03928) s / 12.92 else ((s + 0.055) / 1.055).pow(2.4)
+    }
+
     fun relativeLuminance(argb: Long): Double {
-        val r = channelToLinear(((argb shr 16) and 0xFF).toInt())
-        val g = channelToLinear(((argb shr 8) and 0xFF).toInt())
-        val b = channelToLinear((argb and 0xFF).toInt())
+        val r = linearLut[((argb shr 16) and 0xFF).toInt()]
+        val g = linearLut[((argb shr 8) and 0xFF).toInt()]
+        val b = linearLut[(argb and 0xFF).toInt()]
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
@@ -43,23 +50,14 @@ object VibeAccent {
      * Picks black or white text maximizing WCAG contrast against [backgroundArgb].
      */
     fun bestOnColor(backgroundArgb: Long): Long {
-        val black = 0xFF000000L
-        val white = 0xFFFFFFFFL
-        return if (contrastRatio(black, backgroundArgb) >= contrastRatio(white, backgroundArgb)) {
-            black
-        } else {
-            white
-        }
+        val lBg = relativeLuminance(backgroundArgb)
+        val contrastBlack = (lBg + 0.05) / 0.05
+        val contrastWhite = 1.05 / (lBg + 0.05)
+        return if (contrastBlack >= contrastWhite) 0xFF000000L else 0xFFFFFFFFL
     }
 
     fun meetsAaNormalText(fgArgb: Long, bgArgb: Long): Boolean =
         contrastRatio(fgArgb, bgArgb) >= 4.5
 
-    fun byId(id: String): Preset =
-        presets.firstOrNull { it.id == id } ?: presets.first()
-
-    private fun channelToLinear(c: Int): Double {
-        val s = c / 255.0
-        return if (s <= 0.03928) s / 12.92 else ((s + 0.055) / 1.055).pow(2.4)
-    }
+    fun byId(id: String): Preset = presetsById[id] ?: presets.first()
 }

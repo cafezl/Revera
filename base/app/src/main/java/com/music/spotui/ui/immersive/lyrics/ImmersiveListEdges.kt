@@ -7,8 +7,9 @@ package com.music.spotui.ui.immersive.lyrics
 
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -40,23 +41,34 @@ internal fun keepScrollInList(listState: LazyListState) = object : NestedScrollC
 /** Softens the list where it meets the header and the controls. */
 internal fun Modifier.fadingEdges(): Modifier = this
     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-    .drawWithContent {
-        drawContent()
+    .drawWithCache {
         val fade = 28.dp.toPx()
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(Color.Transparent, Color.Black),
-                startY = 0f,
-                endY = fade,
-            ),
-            blendMode = BlendMode.DstIn,
+        val topBrush = Brush.verticalGradient(
+            colors = listOf(Color.Transparent, Color.Black),
+            startY = 0f,
+            endY = fade,
         )
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(Color.Black, Color.Transparent),
-                startY = size.height - fade,
-                endY = size.height,
-            ),
-            blendMode = BlendMode.DstIn,
+        val bottomStartY = (size.height - fade).coerceAtLeast(0f)
+        val bottomBrush = Brush.verticalGradient(
+            colors = listOf(Color.Black, Color.Transparent),
+            startY = bottomStartY,
+            endY = size.height,
         )
+        val stripSize = Size(size.width, fade)
+        val bottomOffset = Offset(0f, bottomStartY)
+        onDrawWithContent {
+            drawContent()
+            drawRect(
+                brush = topBrush,
+                topLeft = Offset.Zero,
+                size = stripSize,
+                blendMode = BlendMode.DstIn,
+            )
+            drawRect(
+                brush = bottomBrush,
+                topLeft = bottomOffset,
+                size = stripSize,
+                blendMode = BlendMode.DstIn,
+            )
+        }
     }

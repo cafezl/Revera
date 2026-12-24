@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +60,15 @@ import com.music.spotui.ui.theme.AppBackground
 import com.music.spotui.ui.viewmodel.PlayerViewModel
 import kotlinx.coroutines.delay
 
+private val Shape1 = RoundedCornerShape(1.dp)
+private val Shape4 = RoundedCornerShape(4.dp)
+private val Shape6 = RoundedCornerShape(6.dp)
+private val Shape8 = RoundedCornerShape(8.dp)
+private val LyricsSkeletonWidths = floatArrayOf(0.85f, 0.6f, 0.75f, 0.5f, 0.9f, 0.65f, 0.7f, 0.45f)
+private val PlaceholderFadeSpec = androidx.compose.animation.core.tween<Float>(Motion.FADE_MS)
+private val PlaceholderSnapSpec = androidx.compose.animation.core.snap<Float>()
+private val MiniTintSpec = androidx.compose.animation.core.tween<Color>(400)
+
 /**
  * Loading placeholder, as in the official app: static grey shapes of the page to
  * come, no spinner. Shown only if loading lasts (cached pages appear without it),
@@ -67,13 +77,14 @@ import kotlinx.coroutines.delay
 @Composable
 fun Loader(kind: SkeletonKind = SkeletonKind.List) {
     val shown = placeholderAlpha()
+    val visible by remember(shown) { derivedStateOf { shown.value > 0f } }
     Column(
         Modifier
             .fillMaxSize()
             .background(com.music.spotui.ui.theme.PageFill)
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        if (shown.value == 0f) return@Column
+        if (!visible) return@Column
         val tile = tone(0xFF242424)
         val line = tone(0xFF2A2A2A)
         // The shapes fade in, the page's background stays opaque under them.
@@ -82,20 +93,20 @@ fun Loader(kind: SkeletonKind = SkeletonKind.List) {
                 SkeletonKind.Home -> {
                     repeat(4) {
                         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            repeat(2) { Box(Modifier.weight(1f).height(56.dp).clip(RoundedCornerShape(4.dp)).background(tile)) }
+                            repeat(2) { Box(Modifier.weight(1f).height(56.dp).clip(Shape4).background(tile)) }
                         }
                     }
                     repeat(2) {
-                        Box(Modifier.padding(top = 24.dp, bottom = 12.dp).width(180.dp).height(18.dp).clip(RoundedCornerShape(4.dp)).background(line))
+                        Box(Modifier.padding(top = 24.dp, bottom = 12.dp).width(180.dp).height(18.dp).clip(Shape4).background(line))
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            repeat(3) { Box(Modifier.size(140.dp).clip(RoundedCornerShape(4.dp)).background(tile)) }
+                            repeat(3) { Box(Modifier.size(140.dp).clip(Shape4).background(tile)) }
                         }
                     }
                 }
                 SkeletonKind.Header -> {
-                    Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 24.dp, bottom = 20.dp).size(220.dp).clip(RoundedCornerShape(4.dp)).background(tile))
-                    Box(Modifier.width(200.dp).height(22.dp).clip(RoundedCornerShape(4.dp)).background(line))
-                    Box(Modifier.padding(top = 10.dp, bottom = 20.dp).width(120.dp).height(14.dp).clip(RoundedCornerShape(4.dp)).background(line))
+                    Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 24.dp, bottom = 20.dp).size(220.dp).clip(Shape4).background(tile))
+                    Box(Modifier.width(200.dp).height(22.dp).clip(Shape4).background(line))
+                    Box(Modifier.padding(top = 10.dp, bottom = 20.dp).width(120.dp).height(14.dp).clip(Shape4).background(line))
                     SkeletonRows(tile, line, 6)
                 }
                 SkeletonKind.List -> SkeletonRows(tile, line, 9)
@@ -115,7 +126,7 @@ private fun placeholderAlpha(): androidx.compose.runtime.State<Float> {
     val reduce = com.music.spotui.ui.look.rememberReduceMotion()
     return androidx.compose.animation.core.animateFloatAsState(
         if (visible) 1f else 0f,
-        if (reduce) androidx.compose.animation.core.snap() else androidx.compose.animation.core.tween(Motion.FADE_MS),
+        if (reduce) PlaceholderSnapSpec else PlaceholderFadeSpec,
         label = "placeholder",
     )
 }
@@ -130,12 +141,13 @@ enum class SkeletonKind { List, Home, Header }
 @Composable
 fun SkeletonList(count: Int = 6, round: Boolean = false, modifier: Modifier = Modifier) {
     val shown = placeholderAlpha()
+    val visible by remember(shown) { derivedStateOf { shown.value > 0f } }
     Column(modifier.fillMaxWidth().graphicsLayer { alpha = shown.value }.padding(horizontal = 16.dp, vertical = 8.dp)) {
-        if (shown.value == 0f) return@Column
+        if (!visible) return@Column
         if (round) repeat(count) {
             Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape).background(tone(0xFF242424)))
-                Box(Modifier.padding(start = 12.dp).width(150.dp).height(14.dp).clip(RoundedCornerShape(4.dp)).background(tone(0xFF2A2A2A)))
+                Box(Modifier.padding(start = 12.dp).width(150.dp).height(14.dp).clip(Shape4).background(tone(0xFF2A2A2A)))
             }
         } else SkeletonRows(tone(0xFF242424), tone(0xFF2A2A2A), count)
     }
@@ -145,10 +157,12 @@ fun SkeletonList(count: Int = 6, round: Boolean = false, modifier: Modifier = Mo
 @Composable
 fun SkeletonLyrics(color: Color, modifier: Modifier = Modifier) {
     val shown = placeholderAlpha()
+    val visible by remember(shown) { derivedStateOf { shown.value > 0f } }
     Column(modifier.fillMaxWidth().graphicsLayer { alpha = shown.value }.padding(horizontal = 24.dp, vertical = 16.dp)) {
-        if (shown.value == 0f) return@Column
-        for (w in floatArrayOf(0.85f, 0.6f, 0.75f, 0.5f, 0.9f, 0.65f, 0.7f, 0.45f)) {
-            Box(Modifier.padding(vertical = 9.dp).fillMaxWidth(w).height(22.dp).clip(RoundedCornerShape(6.dp)).background(color.copy(alpha = 0.18f)))
+        if (!visible) return@Column
+        val barColor = color.copy(alpha = 0.18f)
+        for (w in LyricsSkeletonWidths) {
+            Box(Modifier.padding(vertical = 9.dp).fillMaxWidth(w).height(22.dp).clip(Shape6).background(barColor))
         }
     }
 }
@@ -157,10 +171,10 @@ fun SkeletonLyrics(color: Color, modifier: Modifier = Modifier) {
 private fun SkeletonRows(tile: Color, line: Color, count: Int) {
     repeat(count) {
         Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)).background(tile))
+            Box(Modifier.size(48.dp).clip(Shape4).background(tile))
             Column(Modifier.padding(start = 12.dp)) {
-                Box(Modifier.width(170.dp).height(14.dp).clip(RoundedCornerShape(4.dp)).background(line))
-                Box(Modifier.padding(top = 8.dp).width(110.dp).height(12.dp).clip(RoundedCornerShape(4.dp)).background(line))
+                Box(Modifier.width(170.dp).height(14.dp).clip(Shape4).background(line))
+                Box(Modifier.padding(top = 8.dp).width(110.dp).height(12.dp).clip(Shape4).background(line))
             }
         }
     }
@@ -209,12 +223,13 @@ fun MiniPlayer() {
     }
 
     // A new song cross-fades the card's colour instead of snapping to it.
-    val animatedTint by androidx.compose.animation.animateColorAsState(tint, androidx.compose.animation.core.tween(400), label = "miniTint")
+    // Read in drawBehind so the 400 ms colour transition never recomposes the card.
+    val animatedTintState = androidx.compose.animation.animateColorAsState(tint, MiniTintSpec, label = "miniTint")
     // A real crossfade (see SongBlend): cover and colour go from the outgoing song to this one with
     // the fade's progress; the words and the progress line switch once, half way.
     val blend = rememberSongBlend()
     val outgoing = blend?.takeIf { it.outgoingWords }?.song
-    val outgoingTint = remember(blend) { animatedTint }
+    val outgoingTint = remember(blend) { animatedTintState.value }
 
     // The Canvas of the song playing is looked up and loaded now, so the full player
     // opens on it directly instead of showing the cover first.
@@ -270,9 +285,12 @@ fun MiniPlayer() {
             // Where the full player rises from and sinks back to.
             .onGloballyPositioned { com.music.spotui.ui.navigation.PlayerSheet.miniTop = it.boundsInWindow().top }
             .padding(horizontal = 8.dp)
-            .clip(RoundedCornerShape(8.dp))
-            // Drawn: the colour follows a crossfade frame by frame without recomposing the card.
-            .drawBehind { drawRect(blend?.let { androidx.compose.ui.graphics.lerp(outgoingTint, animatedTint, it.progress()) } ?: animatedTint) }
+            .clip(Shape8)
+            // Drawn: the colour follows a crossfade and track tint change frame by frame without recomposing the card.
+            .drawBehind {
+                val targetTint = animatedTintState.value
+                drawRect(blend?.let { androidx.compose.ui.graphics.lerp(outgoingTint, targetTint, it.progress()) } ?: targetTint)
+            }
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -301,7 +319,7 @@ fun MiniPlayer() {
                     label = "miniSong",
                 ) { m ->
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(4.dp))) {
+                    Box(Modifier.size(40.dp).clip(Shape4)) {
                         GlideImage(
                             modifier = Modifier.size(40.dp),
                             model = m.cover,
@@ -353,15 +371,18 @@ fun MiniPlayer() {
                             }
                         } else {
                             // Playing on another device: "Title • Artist", then the device in green.
-                            Text(
-                                text = androidx.compose.ui.text.buildAnnotatedString {
+                            val remoteLabel = remember(m.title, m.singer) {
+                                androidx.compose.ui.text.buildAnnotatedString {
                                     pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.Bold, color = Color.White))
                                     append(m.title)
                                     pop()
                                     pushStyle(androidx.compose.ui.text.SpanStyle(color = Color.White.copy(alpha = 0.7f)))
-                                    append(" • " + (m.singer))
+                                    append(" • " + m.singer)
                                     pop()
-                                },
+                                }
+                            }
+                            Text(
+                                text = remoteLabel,
                                 fontSize = 13.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, softWrap = false,
                                 // Scrolls once per track then rests: an endless marquee in the always-visible
                                 // mini player made the whole app redraw at 120 Hz without pause.
@@ -415,7 +436,7 @@ fun MiniPlayer() {
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp)
                 .height(2.dp)
-                .clip(RoundedCornerShape(1.dp))
+                .clip(Shape1)
                 // Its own layer: a tick re-records these two rectangles, not the whole card.
                 .graphicsLayer()
         ) {
@@ -436,7 +457,7 @@ fun Snackbar(showMessage : String) {
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
-            .clip(RoundedCornerShape(4.dp))
+            .clip(Shape4)
             .background(AppText),
         contentAlignment = Alignment.Center
     ){

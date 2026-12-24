@@ -17,13 +17,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SearchViewModel constructor(private val repository: AppRepository = Graph.repository, private val currentSongState: CurrentSongState = Graph.currentSongState) : ViewModel() {
 
     private val _songs : MutableStateFlow<Response<List<SongsModel>>> = MutableStateFlow(Response.Loading())
     val songs : StateFlow<Response<List<SongsModel>>> = _songs
 
-    private val _results : MutableStateFlow<Response<SearchResults>> = MutableStateFlow(Response.Success(SearchResults()))
+    private val _results : MutableStateFlow<Response<SearchResults>> = MutableStateFlow(Response.Success(EMPTY_RESULTS))
     val results : StateFlow<Response<SearchResults>> = _results
 
     val likeState = currentSongState.likeState
@@ -36,6 +37,7 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
     }
 
     private var searchJob: Job? = null
+    private var radioJob: Job? = null
 
     /** What is typed and the chip picked: kept here so they are still there back from a result. */
     var query by androidx.compose.runtime.mutableStateOf("")
@@ -60,16 +62,20 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
      * if the user has since started something else.
      */
     fun startRadioFromSong(song: SongsModel) {
+        radioJob?.cancel()
         currentSongState.updateQueue(listOf(song))
         val seed = song.spotifyTrackId
         if (seed.isBlank()) return
-        viewModelScope.launch(Dispatchers.IO) {
+        radioJob = viewModelScope.launch(Dispatchers.IO) {
             val recs = repository.provideRecommendations(listOf(seed))
-            val current = currentSongState.queue.value
-            // Only extend if this radio is still the active queue (user didn't tap away).
-            if (current.size == 1 && current.first().id == song.id) {
-                val fresh = recs.filter { it.id != song.id }
-                if (fresh.isNotEmpty()) currentSongState.updateQueue(current + fresh)
+            val fresh = recs.filter { it.id != song.id }
+            if (fresh.isEmpty()) return@launch
+            withContext(Dispatchers.Main) {
+                val current = currentSongState.queue.value
+                // Only extend if this radio is still the active queue (user didn't tap away).
+                if (current.size == 1 && current.first().id == song.id) {
+                    currentSongState.updateQueue(current + fresh)
+                }
             }
         }
     }
@@ -88,14 +94,16 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             var last: SearchResults? = null
             repository.searchEverything(query).collect { result ->
                 // While the next results load, the last ones stay on screen.
-                val keep = result is Response.Loading && (_results.value as? Response.Success)?.data?.let { it != SearchResults() } == true
-                if (!keep) _results.value = result
+                val keep = result is Response.Loading && (_results.value as? Response.Success)?.data?.let { it != EMPTY_RESULTS } == true
+                if (!keep && (result !is Response.Loading || _results.value !is Response.Loading)) {
+                    _results.value = result
+                }
                 if (result is Response.Success) last = result.data
                 // Keep the legacy songs flow in sync for any remaining consumers.
-                _songs.value = when (result) {
-                    is Response.Success -> Response.Success(result.data.songs)
-                    is Response.Error -> Response.Error(result.error)
-                    is Response.Loading -> Response.Loading()
+                when (result) {
+                    is Response.Success -> _songs.value = Response.Success(result.data.songs)
+                    is Response.Error -> _songs.value = Response.Error(result.error)
+                    is Response.Loading -> if (_songs.value !is Response.Loading) _songs.value = Response.Loading()
                 }
             }
             // Only a search that ran to its end (not one cut by the next letter, nor an error) is remembered.
@@ -115,9 +123,11 @@ class SearchViewModel constructor(private val repository: AppRepository = Graph.
             map[key(query)]?.takeIf { System.currentTimeMillis() - it.first < FRESH_MS }?.second
 
         @Synchronized fun put(query: String, results: SearchResults) {
-            if (results != SearchResults()) map[key(query)] = System.currentTimeMillis() to results
+            if (results != EMPTY_RESULTS) map[key(query)] = System.currentTimeMillis() to results
         }
 
         private fun key(query: String) = query.trim().lowercase()
     }
 }
+
+private val EMPTY_RESULTS = SearchResults()

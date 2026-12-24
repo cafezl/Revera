@@ -5,6 +5,8 @@ import app.myspoti.api.account.AccountProviders
 import app.myspoti.host.android.MyspotiRuntime
 import com.music.spotui.data.api.Api
 import com.music.spotui.ui.repository.AppRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /** Manual replacement for Spotui's Hilt graph: app-wide singletons. */
 object Graph {
@@ -44,8 +46,10 @@ object Graph {
         com.music.spotui.data.local.LibraryOrder.init(application)
         runCatching { com.music.spotui.data.DataSaverGlide.install(application) }
         com.music.spotui.data.offline.OfflineDownloader.resumePending()
-        // Episodes have their own queue and their own file: resumed the same way.
-        com.music.spotui.data.offline.PodcastDownloader.resumePending()
+        // Podcast pending queue reads JSON synchronously; run off the main thread.
+        MyspotiRuntime.scope.launch(Dispatchers.IO) {
+            com.music.spotui.data.offline.PodcastDownloader.resumePending()
+        }
         // Installed extensions: each enabled one loads in its own sandbox, off the main thread.
         com.music.spotui.extensions.Extensions.init(application)
         // Live Radio: its own setting and favorites file (see com.music.spotui.radio).

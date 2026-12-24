@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +34,7 @@ import com.music.spotui.radio.RadioFavoritesStore
  * a row's handle) on the favorites' station ids. A drop saves the new order ([RadioFavoritesStore.reorder]).
  * [keyOf] is the rows' key in the list: a station's id with the look's own prefix.
  */
+@Stable
 class RadioFavoriteDrag(
     private val listState: LazyListState,
     private val haptic: HapticFeedback,
@@ -47,13 +49,21 @@ class RadioFavoriteDrag(
     var offset by mutableFloatStateOf(0f)
         private set
     private var start: List<String> = emptyList()
+    private var keyToIndex: Map<String, Int> = emptyMap()
 
     /** Set at every composition by the screen: the favorites' ids as the store has them now. */
     var ids: List<String> = emptyList()
 
+    private fun indexKeys(list: List<String>) {
+        keyToIndex = HashMap<String, Int>(list.size * 2).apply {
+            for (i in list.indices) put(keyOf(list[i]), i)
+        }
+    }
+
     private fun begin(id: String) {
         order = ids
         start = ids
+        indexKeys(ids)
         dragged = id
         offset = 0f
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -65,22 +75,35 @@ class RadioFavoriteDrag(
         val key = keyOf(id)
         val info = listState.layoutInfo.visibleItemsInfo
         val item = info.firstOrNull { it.key == key } ?: return
-        val centre = item.offset + offset + item.size / 2f
+        val centre = (item.offset + offset + item.size / 2f).toInt()
         val current = order ?: return
-        val keys = current.map(keyOf).toSet()
-        val target = info.firstOrNull { it.key != key && (it.key as? String)?.let { k -> k in keys } == true && centre.toInt() in it.offset until it.offset + it.size } ?: return
-        val from = current.indexOf(id)
-        val to = current.indexOfFirst { keyOf(it) == target.key }
-        if (from < 0 || to < 0) return
+        val from = keyToIndex[key] ?: return
+        var target: androidx.compose.foundation.lazy.LazyListItemInfo? = null
+        var to = -1
+        for (i in info.indices) {
+            val candidate = info[i]
+            val candidateKey = candidate.key as? String ?: continue
+            if (candidateKey == key) continue
+            val idx = keyToIndex[candidateKey] ?: continue
+            if (centre in candidate.offset until (candidate.offset + candidate.size)) {
+                target = candidate
+                to = idx
+                break
+            }
+        }
+        if (target == null || to < 0) return
         if (listState.firstVisibleItemIndex == item.index || listState.firstVisibleItemIndex == target.index)
             listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
-        order = current.toMutableList().apply { add(to, removeAt(from)) }
+        val updated = current.toMutableList().apply { add(to, removeAt(from)) }
+        order = updated
+        indexKeys(updated)
         offset += item.offset - target.offset
     }
 
     private fun end() {
         dragged = null
         offset = 0f
+        keyToIndex = emptyMap()
         haptic.performHapticFeedback(HapticFeedbackType.GestureEnd)
         val moved = order
         // Back where it was, or the favorites changed under the drag: the store's order shows again.
@@ -91,11 +114,15 @@ class RadioFavoriteDrag(
         dragged = null
         offset = 0f
         order = null
+        keyToIndex = emptyMap()
     }
 
     /** The store has the new order (or another one): it shows, unless a row is still held. */
     fun settle() {
-        if (dragged == null) order = null
+        if (dragged == null) {
+            order = null
+            keyToIndex = emptyMap()
+        }
     }
 
     /** The handle of the favorite [id]: a drag on it moves the row. */
@@ -141,6 +168,11 @@ fun rememberRadioFavoriteDrag(listState: LazyListState, keyOf: (String) -> Strin
     return drag
 }
 
+private val reorderPlacementSpec = spring(
+    stiffness = Spring.StiffnessMediumLow,
+    visibilityThreshold = IntOffset.VisibilityThreshold,
+)
+
 /**
  * The item of favorite [id] while they move: the others slide aside, the held one rides over them on
  * [lifted]. Same modifier chain held or not, so the handle's gesture is never rebuilt mid-drag.
@@ -151,7 +183,7 @@ fun LazyItemScope.movableFavorite(drag: RadioFavoriteDrag, id: String, lifted: C
     val still = com.music.spotui.ui.look.rememberReduceMotion()
     return Modifier
         .animateItem(fadeInSpec = null, fadeOutSpec = null,
-            placementSpec = if (held || still) null else spring(stiffness = Spring.StiffnessMediumLow, visibilityThreshold = IntOffset.VisibilityThreshold))
+            placementSpec = if (held || still) null else reorderPlacementSpec)
         .zIndex(if (held) 1f else 0f)
         .graphicsLayer { translationY = if (held) drag.offset else 0f }
         .background(if (held) lifted else Color.Transparent)

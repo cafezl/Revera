@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.music.spotui.data.api.LyricTranslate
 import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.entity.Lyrics
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,13 +51,16 @@ class LyricsViewModel(
 
     private var loadedKey: String? = null
     private var loadJob: Job? = null
+    private var loadFromJob: Job? = null
+    private var translateJob: Job? = null
 
     init {
         // Romanizations an extension gave after the lyrics showed join the lines still shown.
         viewModelScope.launch {
             LyricsApi.romanized.collect { r ->
+                if (r == null || r.key != loadedKey) return@collect
                 val cur = _state.value as? State.Loaded ?: return@collect
-                if (r != null && r.key == loadedKey && cur.lyrics == r.before) _state.value = cur.copy(lyrics = r.after)
+                if (cur.lyrics == r.before) _state.value = cur.copy(lyrics = r.after)
             }
         }
     }
@@ -119,15 +123,25 @@ class LyricsViewModel(
         _trying.value = sourceId
         _triedNothing.value = null
         val key = track.key
-        viewModelScope.launch {
-            val lyrics = runCatching { LyricsApi.fetchFrom(track, sourceId) }.getOrNull()
-            // A skip meanwhile: the answer is for the previous song.
-            if (loadedKey == key) {
-                if (lyrics == null) _triedNothing.value = sourceId
-                // The cache holds the latest: romanizations that came while this answer was on its way.
-                else _state.value = loadedState(LyricsApi.cached(track) ?: lyrics)
+        loadFromJob?.cancel()
+        loadFromJob = viewModelScope.launch {
+            try {
+                val lyrics = try {
+                    LyricsApi.fetchFrom(track, sourceId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                // A skip meanwhile: the answer is for the previous song.
+                if (loadedKey == key) {
+                    if (lyrics == null) _triedNothing.value = sourceId
+                    // The cache holds the latest: romanizations that came while this answer was on its way.
+                    else _state.value = loadedState(LyricsApi.cached(track) ?: lyrics)
+                }
+            } finally {
+                if (_trying.value == sourceId) _trying.value = null
             }
-            _trying.value = null
         }
     }
 
@@ -136,8 +150,13 @@ class LyricsViewModel(
         if (!force && loadedKey == key && _state.value !is State.NotFound) return
         loadJob?.cancel()
         loadJob = null
+        loadFromJob?.cancel()
+        loadFromJob = null
+        translateJob?.cancel()
+        translateJob = null
         loadedKey = key
         stopSelecting()
+        _trying.value = null
         _triedNothing.value = null
         if (force) LyricsApi.forget(track)
         // Already resolved (prefetched while the track started): no loading flash. Found while an
@@ -212,18 +231,24 @@ class LyricsViewModel(
             translating = true,
             translationRequested = showWhenDone,
         )
-        viewModelScope.launch(translationDispatcher) {
+        translateJob?.cancel()
+        translateJob = viewModelScope.launch(translationDispatcher) {
             val lines = cur.lyrics.lines.map { it.text }
             // The lyrics' own translation (from the source, in this language) first; the machine only fills what it lacks.
             cur.lyrics.translationsFor(targetLang)?.let { own ->
                 val missing = lines.indices.filter { own[it] == null && lines[it].isNotBlank() && lines[it].trim() != "♪" }
                 val filled: Map<Int, String> = if (missing.isEmpty()) emptyMap()
-                else translateLines(missing.map { lines[it] }, targetLang)?.lines?.let { missing.zip(it).toMap() } ?: emptyMap()
+                else translateLines(missing.map { lines[it] }, targetLang)?.lines?.let { translated ->
+                    HashMap<Int, String>(translated.size).apply {
+                        val count = minOf(missing.size, translated.size)
+                        for (i in 0 until count) put(missing[i], translated[i])
+                    }
+                } ?: emptyMap()
+                val combined = List(lines.size) { own[it] ?: filled[it].orEmpty() }
+                val changed = LyricTranslate.hasChanges(lines, combined)
                 withContext(Dispatchers.Main) {
                     val latest = _state.value as? State.Loaded ?: return@withContext
                     if (latest.lyrics != cur.lyrics) return@withContext
-                    val combined = lines.indices.map { own[it] ?: filled[it].orEmpty() }
-                    val changed = LyricTranslate.hasChanges(lines, combined)
                     if (latest.translationRequested && !changed)
                         translationNotice(app.myspoti.engine.R.string.lyrics_translation_unchanged)
                     _state.value = latest.copy(
@@ -241,6 +266,7 @@ class LyricsViewModel(
             // A song's language describes the whole text, not every verse in a mixed-language song.
             // The translator batches foreign fragments when needed, only on an explicit request.
             val result = translateLines(lines, targetLang)
+            val changed = if (result != null) LyricTranslate.hasChanges(lines, result.lines) else false
             withContext(Dispatchers.Main) {
                 val latest = _state.value as? State.Loaded ?: return@withContext
                 if (latest.lyrics != cur.lyrics) return@withContext
@@ -255,7 +281,6 @@ class LyricsViewModel(
                     )
                     return@withContext
                 }
-                val changed = LyricTranslate.hasChanges(lines, result.lines)
                 if (latest.translationRequested && !changed)
                     translationNotice(app.myspoti.engine.R.string.lyrics_translation_unchanged)
                 _state.value = latest.copy(

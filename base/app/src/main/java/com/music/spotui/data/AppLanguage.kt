@@ -18,10 +18,17 @@ object AppLanguage {
         "sr", "sv", "sw", "ta", "te", "th", "tl", "tr", "uk", "ur", "vi", "zh", "zh-HK", "zh-TW", "zu",
     ).sortedBy { nativeName(it).lowercase() }
 
-    fun current(context: Context): String =
-        AppCompatDelegate.getApplicationLocales().takeIf { !it.isEmpty }?.get(0)?.toLanguageTag() ?: SYSTEM
+    @Volatile private var cachedTag: String? = null
+
+    fun current(context: Context): String {
+        cachedTag?.let { return it }
+        val tag = AppCompatDelegate.getApplicationLocales().takeIf { !it.isEmpty }?.get(0)?.toLanguageTag() ?: SYSTEM
+        cachedTag = tag
+        return tag
+    }
 
     fun apply(context: Context, tag: String) {
+        cachedTag = tag
         AppCompatDelegate.setApplicationLocales(
             if (tag == SYSTEM) LocaleListCompat.getEmptyLocaleList() else LocaleListCompat.forLanguageTags(tag)
         )

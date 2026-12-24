@@ -1,12 +1,10 @@
 package com.music.spotui.audiobook
 
-import okhttp3.OkHttpClient
-
 /**
  * Facade for resolving free public-domain audiobooks matching a catalog title/author.
  */
 class FreeAudiobooks(
-    private val libriVox: LibriVox = LibriVox(OkHttpClient()),
+    private val libriVox: LibriVox = LibriVox(),
 ) {
     data class Chapter(
         val id: String,
@@ -29,18 +27,23 @@ class FreeAudiobooks(
     suspend fun findBestMatch(title: String, author: String? = null): MatchedBook? {
         val candidates = runCatching { libriVox.searchByTitle(title, limit = 10) }
             .getOrDefault(emptyList())
-        var best: Pair<LibriVox.Book, Double>? = null
+        var bestBook: LibriVox.Book? = null
+        var bestAuthors: List<String> = emptyList()
+        var bestScore = -1.0
 
         for (book in candidates) {
             if (book.sections.isEmpty()) continue
             val authorNames = book.authors.map { it.fullName() }.filter { it.isNotBlank() }
             val s = AudiobookMatch.score(title, author, book.title, authorNames)
-            if (best == null || s > best.second) {
-                best = book to s
+            if (bestBook == null || s > bestScore) {
+                bestBook = book
+                bestAuthors = authorNames
+                bestScore = s
             }
         }
 
-        val (book, score) = best ?: return null
+        val book = bestBook ?: return null
+        val score = bestScore
         if (!AudiobookMatch.isStrongMatch(score)) return null
 
         val chapters = book.sections
@@ -59,7 +62,7 @@ class FreeAudiobooks(
             source = "librivox",
             id = book.id,
             title = book.title,
-            authors = book.authors.map { it.fullName() }.filter { it.isNotBlank() },
+            authors = bestAuthors,
             language = book.language,
             pageUrl = book.urlLibriVox,
             matchScore = score,

@@ -1481,12 +1481,17 @@ private fun AppPage(navController: NavController, back: () -> Unit) {
                 )
             }
             row {
+                val exportScope = rememberCoroutineScope()
                 ImmersiveGroupRow(
                     stringResource(R.string.diagnostic_export_title), detail = stringResource(R.string.diagnostic_export_detail),
                     onClick = {
-                        val file = runCatching { app.myspoti.host.android.DiagnosticReport.export(ctx) }.getOrNull()
-                        if (file != null) shareDiagnosticReport(ctx, file)
-                        else android.widget.Toast.makeText(ctx, ctx.getString(R.string.diagnostic_export_failed), android.widget.Toast.LENGTH_SHORT).show()
+                        exportScope.launch {
+                            val file = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                runCatching { app.myspoti.host.android.DiagnosticReport.export(ctx) }.getOrNull()
+                            }
+                            if (file != null) shareDiagnosticReport(ctx, file)
+                            else android.widget.Toast.makeText(ctx, ctx.getString(R.string.diagnostic_export_failed), android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     },
                 )
             }

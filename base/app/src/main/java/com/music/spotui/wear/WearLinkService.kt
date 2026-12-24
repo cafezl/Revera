@@ -80,33 +80,71 @@ object WatchAnswers {
     private suspend fun library(context: Context): String {
         val lists = spotify().playlists.mine().filter { it.name.isNotBlank() }.take(MAX_LISTS)
         return buildJsonArray {
-            add(buildJsonObject { put("uri", "spotify:collection:tracks"); put("name", context.getString(app.myspoti.engine.R.string.collection_liked_songs_title)); put("subtitle", "") })
-            lists.forEach { p -> add(buildJsonObject { put("uri", p.uri); put("name", p.name); put("subtitle", p.owner.orEmpty()) }) }
+            add(buildJsonObject {
+                put("uri", "spotify:collection:tracks")
+                put("name", context.getString(app.myspoti.engine.R.string.collection_liked_songs_title))
+            })
+            lists.forEach { p ->
+                add(buildJsonObject {
+                    put("uri", p.uri)
+                    put("name", p.name)
+                    val subtitle = p.owner.orEmpty()
+                    if (subtitle.isNotBlank()) put("subtitle", subtitle)
+                })
+            }
         }.toString()
     }
 
     /** The songs of the list [uri] (Liked Songs: `spotify:collection:tracks`), at most [MAX_TRACKS]. */
     private suspend fun tracks(uri: String): String {
         val s = spotify()
-        val tracks = buildList {
-            var offset: Int? = 0
-            while (offset != null && size < MAX_TRACKS) {
-                val page = if (uri == "spotify:collection:tracks") s.library.likedTracks(offset, 50).let { p -> p.items.map { it.track } to p.nextOffset }
-                    else s.playlists.tracks(uri, offset, 100).let { p -> p.items to p.nextOffset }
-                addAll(page.first.filter { it.playable && it.uri.startsWith("spotify:track:") })
-                offset = page.second
-            }
-        }
         return buildJsonArray {
-            tracks.take(MAX_TRACKS).forEach { t ->
-                add(buildJsonObject {
-                    put("uri", t.uri); put("name", t.name); put("durationMs", t.durationMs)
-                    put("artists", buildJsonArray { t.artists.forEach { a -> add(kotlinx.serialization.json.JsonPrimitive(a.name)) } })
-                    put("album", t.album?.name.orEmpty()); t.album?.images?.firstOrNull()?.url?.let { put("cover", it) }
-                })
+            var count = 0
+            var offset: Int? = 0
+            while (offset != null && count < MAX_TRACKS) {
+                val items: List<app.myspoti.api.Track>
+                val nextOffset: Int?
+                if (uri == "spotify:collection:tracks") {
+                    val page = s.library.likedTracks(offset, 50)
+                    items = page.items.map { it.track }
+                    nextOffset = page.nextOffset
+                } else {
+                    val page = s.playlists.tracks(uri, offset, 100)
+                    items = page.items
+                    nextOffset = page.nextOffset
+                }
+                for (t in items) {
+                    if (count >= MAX_TRACKS) break
+                    if (!t.playable || !t.uri.startsWith("spotify:track:")) continue
+                    add(buildJsonObject {
+                        put("uri", t.uri)
+                        put("name", t.name)
+                        put("durationMs", t.durationMs)
+                        put("artists", buildJsonArray { t.artists.forEach { a -> add(kotlinx.serialization.json.JsonPrimitive(a.name)) } })
+                        val albumName = t.album?.name.orEmpty()
+                        if (albumName.isNotBlank()) put("album", albumName)
+                        pickWatchCover(t.album?.images)?.let { put("cover", it) }
+                    })
+                    count++
+                }
+                offset = nextOffset
             }
         }.toString()
     }
+
+    private fun pickWatchCover(images: List<app.myspoti.api.Image>?): String? {
+        if (images.isNullOrEmpty()) return null
+        var best: app.myspoti.api.Image? = null
+        for (img in images) {
+            val w = img.width ?: continue
+            if (w >= WATCH_COVER_MIN_PX && (best == null || w < (best.width ?: Int.MAX_VALUE))) {
+                best = img
+            }
+        }
+        return best?.url ?: images.first().url
+    }
+
+    private const val WATCH_COVER_MIN_PX = 200
 
     /** The extensions installed on the phone, as the pass carries them (packages, grants, state, store, settings). */
     private fun extensions(context: Context): String =
@@ -118,7 +156,7 @@ class WearLinkService : WearableListenerService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onRequest(nodeId: String, path: String, data: ByteArray): Task<ByteArray>? {
-        if (path !in setOf(WatchAnswers.SESSION, WatchAnswers.LIBRARY, WatchAnswers.TRACKS)) return null
+        if (path !in REQUEST_PATHS) return null
         val out = TaskCompletionSource<ByteArray>()
         scope.launch {
             val answer = runCatching { withTimeout(ANSWER_MS) { WatchAnswers.answer(applicationContext, path, data.decodeToString()) } }
@@ -147,6 +185,7 @@ class WearLinkService : WearableListenerService() {
 
     private companion object {
         const val ANSWER_MS = 25_000L
+        val REQUEST_PATHS = setOf(WatchAnswers.SESSION, WatchAnswers.LIBRARY, WatchAnswers.TRACKS)
     }
 }
 
@@ -162,6 +201,7 @@ object WatchLan {
 
     private const val PREFS = "pass_watch_link"
     private var server: PassLink.Server? = null
+    private var cachedLink: Link? = null
     private var registered: android.net.nsd.NsdManager.RegistrationListener? = null
 
     /** Starts the server when a watch was ever linked (the app's start). */
@@ -171,6 +211,7 @@ object WatchLan {
 
     /** The link's secret, port and id, the server started; null when it could not start. */
     @Synchronized fun ensure(context: Context): Link? = runCatching {
+        cachedLink?.takeIf { server != null }?.let { return@runCatching it }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val b64 = Base64.getUrlEncoder().withoutPadding()
         val secret = prefs.getString("secret", null) ?: b64.encodeToString(PassCrypto.randomBytes(PassLink.SECRET_BYTES)).also { prefs.edit().putString("secret", it).apply() }
@@ -186,7 +227,7 @@ object WatchLan {
             AppLog.d("watch: Wi-Fi link open on port ${s.port}")
             s
         }
-        Link(secret, running.port, id)
+        Link(secret, running.port, id).also { cachedLink = it }
     }.onFailure { AppLog.d("watch: Wi-Fi link not open (${it.message})") }.getOrNull()
 
     private fun answerer(context: Context): (String, String) -> String = { path, body ->

@@ -101,10 +101,23 @@ class PassServer(
             remaining -= n
         }
         val payload = runCatching {
-            val parts = bodyStream.toByteArray().decodeToString().split('.')
-            if (parts.size != 3 || parts[0].length > 256 || parts[1].length > 64) return@runCatching null
+            val raw = bodyStream.toByteArray()
+            val dot = '.'.code.toByte()
+            var d1 = -1
+            var d2 = -1
+            for (i in raw.indices) {
+                if (raw[i] == dot) {
+                    if (d1 < 0) d1 = i
+                    else if (d2 < 0) d2 = i
+                    else return@runCatching null
+                }
+            }
+            if (d1 < 0 || d2 < 0 || d1 > 256 || (d2 - d1 - 1) > 64) return@runCatching null
             val d = Base64.getUrlDecoder()
-            PassPayload.of(PassCrypto.open(keys, token, PassCrypto.Sealed(d.decode(parts[0]), d.decode(parts[1]), d.decode(parts[2]))))
+            val senderKey = d.decode(raw.copyOfRange(0, d1))
+            val nonce = d.decode(raw.copyOfRange(d1 + 1, d2))
+            val box = d.decode(raw.copyOfRange(d2 + 1, raw.size))
+            PassPayload.of(PassCrypto.open(keys, token, PassCrypto.Sealed(senderKey, nonce, box)))
         }.getOrNull() ?: return answer(403, "refused")
         val ok = runCatching { onPayload(payload) }.getOrDefault(false)
         answer(if (ok) 200 else 500, if (ok) "ok" else "not applied")
@@ -142,15 +155,23 @@ object PassClient {
     fun send(invite: PassInvite, payload: PassPayload) {
         val sealed = PassCrypto.seal(invite.key, invite.token, payload.toBytes())
         val e = Base64.getUrlEncoder().withoutPadding()
-        val body = "${e.encodeToString(sealed.senderKey)}.${e.encodeToString(sealed.nonce)}.${e.encodeToString(sealed.box)}".encodeToByteArray()
+        val senderKeyBytes = e.encode(sealed.senderKey)
+        val nonceBytes = e.encode(sealed.nonce)
+        val boxBytes = e.encode(sealed.box)
+        val contentLength = senderKeyBytes.size + 1 + nonceBytes.size + 1 + boxBytes.size
         // A plain socket: Android's cleartext rule (no http:// to an address without TLS) is for
         // its HTTP clients; the transfer is encrypted end to end on its own.
         val code = Socket().use { s ->
             s.connect(InetSocketAddress(invite.host, invite.port), 8_000)
             s.soTimeout = 60_000
-            val out = s.getOutputStream()
-            out.write("POST /pass HTTP/1.1\r\nHost: ${invite.host}:${invite.port}\r\nContent-Type: application/octet-stream\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n".encodeToByteArray())
-            out.write(body); out.flush()
+            val out = s.getOutputStream().buffered()
+            out.write("POST /pass HTTP/1.1\r\nHost: ${invite.host}:${invite.port}\r\nContent-Type: application/octet-stream\r\nContent-Length: $contentLength\r\nConnection: close\r\n\r\n".encodeToByteArray())
+            out.write(senderKeyBytes)
+            out.write('.'.code)
+            out.write(nonceBytes)
+            out.write('.'.code)
+            out.write(boxBytes)
+            out.flush()
             val status = s.getInputStream().bufferedReader().readLine().orEmpty()
             status.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
         }

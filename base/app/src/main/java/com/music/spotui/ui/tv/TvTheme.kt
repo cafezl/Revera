@@ -92,20 +92,21 @@ private val GradientPairs = listOf(
     Color(0xFF81C784) to Color(0xFFF3A397), // Green, Coral
 )
 
+private val DarkGradientPairs = GradientPairs.map { (a, b) ->
+    lerp(a, Color.Black, 0.35f) to lerp(b, Color.Black, 0.62f)
+}
+private val SeedBrushes = DarkGradientPairs.map { (a, b) -> Brush.linearGradient(listOf(a, b)) }
+
 /**
  * The two colours of a missing cover, the same for the same [seed] (JetStream picks them at random),
  * darkened for a black screen.
  */
-internal fun tvSeedColors(seed: String): Pair<Color, Color> {
-    val (a, b) = GradientPairs[(seed.hashCode() and 0x7fffffff) % GradientPairs.size]
-    return lerp(a, Color.Black, 0.35f) to lerp(b, Color.Black, 0.62f)
-}
+internal fun tvSeedColors(seed: String): Pair<Color, Color> =
+    DarkGradientPairs[(seed.hashCode() and 0x7fffffff) % DarkGradientPairs.size]
 
 /** The placeholder of a missing cover: JetStream's gradient of a pair chosen by [seed], diagonal (a radial one bands). */
-internal fun tvSeedBrush(seed: String): Brush {
-    val (a, b) = tvSeedColors(seed)
-    return Brush.linearGradient(listOf(a, b))
-}
+internal fun tvSeedBrush(seed: String): Brush =
+    SeedBrushes[(seed.hashCode() and 0x7fffffff) % SeedBrushes.size]
 
 /** One colour of the cover at [url] (its palette), or the seeded one while there is no cover. */
 @Composable

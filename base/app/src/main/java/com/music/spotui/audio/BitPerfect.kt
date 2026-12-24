@@ -19,6 +19,22 @@ object BitPerfect {
         val preferredOutputDeviceId: Int? = null,
     )
 
+    private val DECISION_DISABLED = Decision(false, "disabled", bypassDsp = false)
+    private val DECISION_LOSSY = Decision(false, "lossy_source", bypassDsp = false)
+    private val DECISION_EQ = Decision(false, "eq_active", bypassDsp = false)
+    private val DECISION_CROSSFADE = Decision(false, "crossfade_active", bypassDsp = false)
+    private val DECISION_NORMALIZATION = Decision(false, "normalization_active", bypassDsp = false)
+    private val DECISION_SPEED = Decision(false, "speed_modified", bypassDsp = false)
+    private val DECISION_NO_DEVICE = Decision(false, "no_device", bypassDsp = false)
+    private val DECISION_WIRELESS = Decision(false, "wireless_or_speaker", bypassDsp = false)
+
+    private val cachedMediaAudioAttributes: AudioAttributes by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+    }
+
     fun evaluate(
         userEnabled: Boolean,
         activeDevice: AudioDeviceInfo?,
@@ -28,14 +44,14 @@ object BitPerfect {
         normalizeVolume: Boolean,
         isLosslessSource: Boolean,
     ): Decision {
-        if (!userEnabled) return Decision(false, "disabled", bypassDsp = false)
-        if (!isLosslessSource) return Decision(false, "lossy_source", bypassDsp = false)
-        if (equalizerEnabled) return Decision(false, "eq_active", bypassDsp = false)
-        if (crossfadeActive) return Decision(false, "crossfade_active", bypassDsp = false)
-        if (normalizeVolume) return Decision(false, "normalization_active", bypassDsp = false)
-        if (playbackSpeed != 1.0f) return Decision(false, "speed_modified", bypassDsp = false)
+        if (!userEnabled) return DECISION_DISABLED
+        if (!isLosslessSource) return DECISION_LOSSY
+        if (equalizerEnabled) return DECISION_EQ
+        if (crossfadeActive) return DECISION_CROSSFADE
+        if (normalizeVolume) return DECISION_NORMALIZATION
+        if (playbackSpeed != 1.0f) return DECISION_SPEED
 
-        val device = activeDevice ?: return Decision(false, "no_device", bypassDsp = false)
+        val device = activeDevice ?: return DECISION_NO_DEVICE
         val supported = when (device.type) {
             AudioDeviceInfo.TYPE_USB_DEVICE,
             AudioDeviceInfo.TYPE_USB_HEADSET,
@@ -47,7 +63,7 @@ object BitPerfect {
             AudioDeviceInfo.TYPE_HDMI_EARC -> true
             else -> false
         }
-        if (!supported) return Decision(false, "wireless_or_speaker", bypassDsp = false)
+        if (!supported) return DECISION_WIRELESS
 
         return Decision(
             eligible = true,
@@ -67,9 +83,5 @@ object BitPerfect {
                 it.type == AudioDeviceInfo.TYPE_USB_HEADSET
         }
 
-    fun mediaAudioAttributes(): AudioAttributes =
-        AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build()
+    fun mediaAudioAttributes(): AudioAttributes = cachedMediaAudioAttributes
 }

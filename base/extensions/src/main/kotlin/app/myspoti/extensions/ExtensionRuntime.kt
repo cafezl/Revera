@@ -25,6 +25,8 @@ import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
@@ -70,6 +72,12 @@ class ExtensionRuntime(
 ) : AutoCloseable {
     private val granted: Set<String> = Action.migrateGranted(grantedKeys)
     private val declared: Set<Action> = manifest.actionSet()
+    private val settingsByKey: Map<String, Setting> = manifest.settings.associateBy { it.key }
+    private val networkHosts: List<String> = manifest.hosts()
+    private val exactNetworkHosts: Set<String> = networkHosts.toSet()
+    private val mediaAndNetworkHosts: List<String> = networkHosts + manifest.mediaHosts().orEmpty()
+    private val allowAnyNetworkHost: Boolean = Action.NETWORK_ANY in granted && "*" in exactNetworkHosts && Action.NETWORK in declared
+    private val allowNamedNetworkHost: Boolean = Action.NETWORK.key in granted && Action.NETWORK in declared
 
     /** Whether [a] is in the manifest and granted. */
     fun has(a: Action): Boolean = a in declared && (a.key in granted || (a == Action.NETWORK && Action.NETWORK_ANY in granted))
@@ -103,6 +111,7 @@ class ExtensionRuntime(
     private var precompiled: Script? = null
     @Volatile private var compiledMain: Script? = null
     private var scope: ScriptableObject? = null
+    private var dispatchFn: Callable? = null
     @Volatile private var deadline = Long.MAX_VALUE
     private val requestTimes = ArrayDeque<Long>()
     private val spotifyTimes = ArrayDeque<Long>()
@@ -129,6 +138,7 @@ class ExtensionRuntime(
             ScriptableObject.putProperty(s, "__host", hostObject(cx, s))
             prelude.exec(cx, s)
             scope = s
+            dispatchFn = ScriptableObject.getProperty(s, "__dispatch") as Callable
             main.exec(cx, s)
             null
         }
@@ -166,8 +176,8 @@ class ExtensionRuntime(
         if (!images && !sources) return
         if (sources && manifest.media == null) return
         val tree = runCatching { ExtJson.parseToJsonElement(json) }.getOrNull() ?: return
-        val allowed = manifest.hosts() + manifest.mediaHosts().orEmpty()
-        val any = Action.NETWORK_ANY in granted && "*" in manifest.hosts() && Action.NETWORK in declared
+        val allowed = mediaAndNetworkHosts
+        val any = allowAnyNetworkHost
         fun verify(url: String) {
             val h = runCatching { URI(url).host?.lowercase() }.getOrNull() ?: return
             if (any || allowed.any { it != "*" && hostMatches(it, h) }) return
@@ -216,7 +226,7 @@ class ExtensionRuntime(
 
     private fun dispatch(cx: Context, kind: String, name: String, input: String): String? {
         val s = scope ?: throw ExtensionException("not started")
-        val fn = ScriptableObject.getProperty(s, "__dispatch") as Callable
+        val fn = dispatchFn ?: (ScriptableObject.getProperty(s, "__dispatch") as Callable).also { dispatchFn = it }
         val out = fn.call(cx, s, s, arrayOf(kind, name, input))
         return if (out == null || out is Undefined) null else Context.toString(out)
     }
@@ -379,7 +389,7 @@ class ExtensionRuntime(
         def("storageRemove", 1) { a -> need(Action.STORAGE); host.storage(id).remove(str(a, 0)); null }
         def("setting", 1) { a ->
             val key = str(a, 0)
-            val s = manifest.settings.firstOrNull { it.key == key }
+            val s = settingsByKey[key]
             // A per-network setting: the value of the network the phone is on (one value, as any get).
             if (s == null) host.setting(id, key) else s.value({ host.setting(id, it) }, s.splitsByNetwork && host.metered())
         }
@@ -434,7 +444,7 @@ class ExtensionRuntime(
             host.lyricsCodec(str(a, 0), input)
         }
         def("util", 2) { a -> util(str(a, 0), str(a, 1)) }
-        def("spotifyMethods", 0) { ExtJson.encodeToString(METHOD_NAMES, SpotifyMethods.names()) }
+        def("spotifyMethods", 0) { SPOTIFY_METHODS_JSON }
         def("spotify", 3) { a -> spotify(str(a, 0), str(a, 1), str(a, 2)) }
         return o
     }
@@ -485,13 +495,11 @@ class ExtensionRuntime(
         val uri = runCatching { URI(r.url) }.getOrElse { return "http: not a URL: ${r.url}" }
         val hostName = uri.host?.lowercase() ?: return "http: no host in ${r.url}"
         if (isPrivate(hostName)) return "http: $hostName is a local address"
-        val listed = manifest.hosts()
-        val anyHost = Action.NETWORK_ANY in granted && "*" in listed && Action.NETWORK in declared
-        val named = listed.any { it != "*" && hostMatches(it, hostName) }
-        if (!(anyHost || (Action.NETWORK.key in granted && Action.NETWORK in declared && named)))
+        val named = networkHosts.any { it != "*" && hostMatches(it, hostName) }
+        if (!(allowAnyNetworkHost || (allowNamedNetworkHost && named)))
             return "http: $hostName is not in this extension's network hosts"
         // Plain http only to a host named outright: never through a wildcard or "any host".
-        val exact = listed.any { it == hostName }
+        val exact = hostName in exactNetworkHosts
         if (uri.scheme != "https" && !(uri.scheme == "http" && exact)) return "http: https only (or http to a host the manifest names exactly)"
         return null
     }
@@ -499,7 +507,11 @@ class ExtensionRuntime(
     /** For `http.all`: at most [MAX_PARALLEL] requests at a time, made only while the script waits. */
     @Volatile private var pool: ExecutorService? = null
     private fun parallel(): ExecutorService = pool ?: synchronized(this) {
-        pool ?: Executors.newFixedThreadPool(MAX_PARALLEL) { r -> Thread(r, "ext-$id-http").apply { isDaemon = true } }.also { pool = it }
+        pool ?: ThreadPoolExecutor(
+            MAX_PARALLEL, MAX_PARALLEL, 60L, TimeUnit.SECONDS, LinkedBlockingQueue(),
+        ) { r -> Thread(r, "ext-$id-http").apply { isDaemon = true } }.apply {
+            allowCoreThreadTimeOut(true)
+        }.also { pool = it }
     }
 
     /**
@@ -547,7 +559,7 @@ class ExtensionRuntime(
         val lanes = (ExtJson.parseToJsonElement(sources) as? JsonArray)?.map {
             (it as? JsonPrimitive)?.content ?: throw error("sources.race: invalid lane")
         }?.distinct() ?: throw error("sources.race: lanes must be an array")
-        if (lanes.isEmpty() || lanes.size > 4 || lanes.any { !it.matches(Regex("[a-zA-Z0-9_-]{1,40}")) })
+        if (lanes.isEmpty() || lanes.size > 4 || lanes.any { !LANE_NAME.matches(it) })
             throw error("sources.race: one to four named lanes")
         val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(leftMs())
         val sharedHost = object : Host by host {
@@ -763,6 +775,8 @@ class ExtensionRuntime(
         /** `util.sleep`: a bounded synchronous backoff; never a timer or a wait on the app's main thread. */
         const val MAX_SLEEP_MS = 2_000L
         private val CONTROLS = setOf("play", "pause", "next", "previous", "seek")
+        private val LANE_NAME = Regex("[a-zA-Z0-9_-]{1,40}")
+        private val SPOTIFY_METHODS_JSON: String by lazy { ExtJson.encodeToString(METHOD_NAMES, SpotifyMethods.names()) }
 
         private val PRELUDE: String = ExtensionRuntime::class.java.getResource("prelude.js")!!.readText()
 
@@ -792,8 +806,6 @@ class ExtensionRuntime(
         private val RUNNING = ThreadLocal<ExtensionRuntime>()
 
         private fun error(message: String): RuntimeException = ScriptRuntime.constructError("Error", message)
-
-        private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
 
         internal fun hostMatches(pattern: String, host: String): Boolean = when {
             pattern == "*" -> true

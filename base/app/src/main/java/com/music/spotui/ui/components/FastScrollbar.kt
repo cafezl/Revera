@@ -21,7 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+
+private val ThumbShape = RoundedCornerShape(50)
 
 /**
  * A thin draggable thumb on the right edge of a long [LazyListState] list: shown while the
@@ -38,7 +40,7 @@ import kotlin.math.roundToInt
 fun FastScrollbar(state: LazyListState, modifier: Modifier = Modifier, minItems: Int = 30) {
     // The layout info changes on every scroll step: only the count, which rarely changes, is
     // read in composition.
-    val total by remember { derivedStateOf { state.layoutInfo.totalItemsCount } }
+    val total by remember(state) { derivedStateOf { state.layoutInfo.totalItemsCount } }
     if (total <= minItems) return
     var dragging by remember { mutableStateOf(false) }
     var visible by remember { mutableStateOf(false) }
@@ -46,12 +48,13 @@ fun FastScrollbar(state: LazyListState, modifier: Modifier = Modifier, minItems:
     LaunchedEffect(scrolling, dragging) {
         if (scrolling || dragging) visible = true else { delay(1200); visible = false }
     }
-    val alpha by androidx.compose.animation.core.animateFloatAsState(if (visible) 1f else 0f, label = "scrollbar")
-    if (alpha == 0f) return
+    val alphaState = androidx.compose.animation.core.animateFloatAsState(if (visible) 1f else 0f, label = "scrollbar")
+    val shown by remember(alphaState) { derivedStateOf { alphaState.value > 0f } }
+    if (!shown) return
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val thumbPx = with(density) { 56.dp.toPx() }
-    Box(modifier.fillMaxHeight().width(28.dp).alpha(alpha)) {
+    Box(modifier.fillMaxHeight().width(28.dp).graphicsLayer { alpha = alphaState.value }) {
         Box(
             Modifier
                 .align(androidx.compose.ui.Alignment.TopEnd)
@@ -64,7 +67,7 @@ fun FastScrollbar(state: LazyListState, modifier: Modifier = Modifier, minItems:
                 }
                 .padding(end = 3.dp)
                 .size(width = 5.dp, height = 56.dp)
-                .background(AppText.copy(alpha = if (dragging) 0.8f else 0.5f), RoundedCornerShape(50))
+                .background(AppText.copy(alpha = if (dragging) 0.8f else 0.5f), ThumbShape)
         )
         // A wider invisible strip so the thin thumb is easy to grab.
         Box(

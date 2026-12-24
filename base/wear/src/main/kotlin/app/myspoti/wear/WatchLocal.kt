@@ -1,6 +1,7 @@
 package app.myspoti.wear
 
 import android.content.Context
+import android.os.SystemClock
 import app.myspoti.api.sync.LocalNow
 import android.net.Uri
 import android.util.Log
@@ -32,7 +33,10 @@ object WatchLocal {
     private const val TAG = "Revera"
     private const val MAX_MISSES = 5
 
-    class Now(val name: String, val artists: String, val playing: Boolean, val source: String, val cover: String? = null)
+    data class Now(
+        val name: String, val artists: String, val playing: Boolean, val source: String, val cover: String? = null,
+        val positionMs: Long = 0L, val durationMs: Long = 0L, val atElapsedMs: Long = 0L, val buffering: Boolean = false,
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var player: ExoPlayer? = null
@@ -61,11 +65,11 @@ object WatchLocal {
 
     private fun ensurePlayer(): ExoPlayer = player ?: ExoPlayer.Builder(app).build().also { p ->
         p.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) move(1) else WatchSync.onLocal() }
+            override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) move(1) else { publish(); WatchSync.onLocal() } }
             override fun onIsPlayingChanged(isPlaying: Boolean) { publish(); report(); WatchSync.onLocal() }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { WatchSync.onLocal() }
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK) { report(); WatchSync.onLocal() }
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) { publish(); report(); WatchSync.onLocal() }
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) { Log.w(TAG, "watch player: ${error.message}"); move(1) }
         })
@@ -83,6 +87,7 @@ object WatchLocal {
         WatchSync.onLocal()
         WatchPlaybackService.follow(app, true)
         // The next song's audio, asked while this one plays.
+        ahead?.cancel()
         aheadIndex = index + 1
         ahead = tracks.getOrNull(aheadIndex)?.let { t -> scope.async(Dispatchers.IO) { WatchExtensions.audio(t, ahead = true) } }
     }
@@ -113,7 +118,11 @@ object WatchLocal {
 
     private fun publish(playing: Boolean = player?.isPlaying == true) {
         val t = tracks.getOrNull(index) ?: return
-        _now.value = Now(t.name, t.artists.joinToString(", "), playing, source, t.cover)
+        val p = player
+        val duration = p?.duration?.takeIf { it > 0 } ?: t.durationMs
+        val position = p?.currentPosition?.coerceAtLeast(0L) ?: 0L
+        val buffering = p?.playbackState == Player.STATE_BUFFERING
+        _now.value = Now(t.name, t.artists.joinToString(", "), playing, source, t.cover, position, duration, SystemClock.elapsedRealtime(), buffering)
     }
 
     fun toggle() { player?.let { if (it.playWhenReady) it.pause() else it.play() }; publish() }
@@ -125,7 +134,9 @@ object WatchLocal {
 
     fun stop() {
         player?.release(); player = null
-        ahead?.cancel(); ahead = null
+        ahead?.cancel(); ahead = null; aheadIndex = -1
+        tracks = emptyList()
+        lastReportUri = null
         if (_now.value != null) {
             _now.value = null
             if (::app.isInitialized) WatchPlaybackService.follow(app, false)
@@ -165,28 +176,47 @@ object WatchLocal {
         relayed = !stop
         val p = player
         val t = tracks.getOrNull(index)
-        val body = if (stop || p == null || t == null) "{\"stopped\":true}" else kotlinx.serialization.json.buildJsonObject {
-            put("uri", kotlinx.serialization.json.JsonPrimitive(t.uri)); put("name", kotlinx.serialization.json.JsonPrimitive(t.name))
-            put("artists", kotlinx.serialization.json.JsonArray(t.artists.map { kotlinx.serialization.json.JsonPrimitive(it) }))
-            put("durationMs", kotlinx.serialization.json.JsonPrimitive(p.duration.takeIf { it > 0 } ?: t.durationMs))
-            put("positionMs", kotlinx.serialization.json.JsonPrimitive(p.currentPosition))
-            put("playing", kotlinx.serialization.json.JsonPrimitive(p.playWhenReady))
-        }.toString()
+        val body = if (stop || p == null || t == null) {
+            lastReportUri = null
+            "{\"stopped\":true}"
+        } else {
+            val pos = p.currentPosition
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (t.uri == lastReportUri && p.playWhenReady == lastReportPlaying &&
+                kotlin.math.abs(pos - lastReportPosMs) < 1_500L && nowElapsed - lastReportAtMs < 2_000L) return
+            lastReportUri = t.uri
+            lastReportPlaying = p.playWhenReady
+            lastReportPosMs = pos
+            lastReportAtMs = nowElapsed
+            kotlinx.serialization.json.buildJsonObject {
+                put("uri", kotlinx.serialization.json.JsonPrimitive(t.uri)); put("name", kotlinx.serialization.json.JsonPrimitive(t.name))
+                put("artists", kotlinx.serialization.json.JsonArray(t.artists.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+                put("durationMs", kotlinx.serialization.json.JsonPrimitive(p.duration.takeIf { it > 0 } ?: t.durationMs))
+                put("positionMs", kotlinx.serialization.json.JsonPrimitive(pos))
+                put("playing", kotlinx.serialization.json.JsonPrimitive(p.playWhenReady))
+            }.toString()
+        }
         pending = body
         if (reporting) return
         reporting = true
+        val link = phoneLink ?: PhoneLink(app).also { phoneLink = it }
         scope.launch(Dispatchers.IO) {
             try {
                 while (true) {
                     val next = pending ?: break
                     pending = null
-                    runCatching { PhoneLink(app).listen(next) }.onFailure { Log.d(TAG, "listen not told to the phone: ${it.message}") }
+                    runCatching { link.listen(next) }.onFailure { Log.d(TAG, "listen not told to the phone: ${it.message}") }
                 }
             } finally { reporting = false }
         }
     }
     /** The phone was told of a song and has not been told it stopped. */
     private var relayed = false
+    private var phoneLink: PhoneLink? = null
+    private var lastReportUri: String? = null
+    private var lastReportPlaying = false
+    private var lastReportPosMs = -1L
+    private var lastReportAtMs = 0L
     @Volatile private var pending: String? = null
     @Volatile private var reporting = false
 }

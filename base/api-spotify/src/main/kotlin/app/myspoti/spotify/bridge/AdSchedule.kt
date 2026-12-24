@@ -73,6 +73,8 @@ object AdSchedule {
      */
     private val AD_HINT = Regex("\"AD\"|spotify:ad:|\"is_advertisement\"|\"ad_id\"")
 
+    internal fun hasAdHint(body: String): Boolean = AD_HINT.containsMatchIn(body)
+
     /** More ads than this in one break are not followed (a machine that loops). */
     private const val MAX_ADS_IN_A_ROW = 8
 

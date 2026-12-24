@@ -860,12 +860,15 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
             )
         },
     ) {
+    val headerBg = remember(tint, com.music.spotui.ui.theme.PageFade) {
+        Brush.verticalGradient(listOf(headerTint(tint, 0.25f), com.music.spotui.ui.theme.PageFade))
+    }
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().nestedScroll(revealPull)) {
-        item {
+        item(key = "context_header", contentType = "header") {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(headerTint(tint, 0.25f), com.music.spotui.ui.theme.PageFade)))
+                    .background(headerBg)
                     .statusBarsPadding()
             ) {
                 Box(
@@ -1231,7 +1234,7 @@ private fun ContextContent(navController: NavController, vm: ContextViewModel, p
         }
         // While a song is moved: the rows in the order under the finger.
         val (listed, keys) = drag.order?.takeIf { reordering }?.let { o -> o to o.map(PlaylistReorder::key) } ?: shown
-        itemsIndexed(listed, key = { i, _ -> keys[i] }) { _, song ->
+        itemsIndexed(listed, key = { i, _ -> keys[i] }, contentType = { _, _ -> "track_row" }) { _, song ->
             com.music.spotui.ui.components.SwipeToQueue(song, if (reordering) movableRow(drag, song, tone(0xFF2A2A2A)) else animatedRow()) { TrackRow(
                 song = song,
                 showCover = p.type != "album",
@@ -1398,8 +1401,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.recommendedItems(vm: 
         }
     }
     val recs = vm.recs.value
-    if (recs == null) item(key = "recs-loading") { com.music.spotui.ui.components.SkeletonList(count = 3) }
-    else items(recs, key = { "rec-" + it.spotifyTrackId }) { song ->
+    if (recs == null) item(key = "recs-loading", contentType = "recs_loading") { com.music.spotui.ui.components.SkeletonList(count = 3) }
+    else items(recs, key = { "rec-" + it.spotifyTrackId }, contentType = { "rec_row" }) { song ->
         RecommendedRow(
             song,
             isCurrent = song.id == currentSongId,
@@ -1618,6 +1621,8 @@ private fun TrackRow(
     }
 }
 
+private val LIKED_COVER_BRUSH = Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF8E8EE5), Color(0xFFC4EFD9)))
+
 /** The Liked Songs artwork: purple-to-blue gradient with a white heart. */
 @Composable
 private fun LikedCover(modifier: Modifier) {
@@ -1625,7 +1630,7 @@ private fun LikedCover(modifier: Modifier) {
         contentAlignment = Alignment.Center,
         modifier = modifier
             .clip(RoundedCornerShape(4.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF8E8EE5), Color(0xFFC4EFD9)))),
+            .background(LIKED_COVER_BRUSH),
     ) {
         Icon(Icons.Default.Favorite, contentDescription = null, tint = AppText, modifier = Modifier.fillMaxWidth(0.4f).aspectRatio(1f))
     }
@@ -1833,13 +1838,18 @@ private fun SimilarAlbums(navController: NavController, firstTrackId: String, al
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(albums.size) { i ->
+            items(
+                count = albums.size,
+                key = { i -> albums[i].uri.ifBlank { "${albums[i].name}#$i" } },
+                contentType = { "similar_album" },
+            ) { i ->
                 val a = albums[i]
-                val artists = a.artists.joinToString(", ") { it.name }
+                val artists = remember(a.artists) { a.artists.joinToString(", ") { it.name } }
+                val coverUrl = remember(a.images) { a.images.maxByOrNull { it.width ?: 0 }?.url }
                 Column(Modifier.width(140.dp).pressable(0.96f) {
                     navController.navigate(com.music.spotui.ui.navigation.albumRoute(a.name, artists, a.uri.substringAfterLast(':')))
                 }) {
-                    GlideImage(model = a.images.maxByOrNull { it.width ?: 0 }?.url, contentDescription = null, contentScale = ContentScale.Crop,
+                    GlideImage(model = coverUrl, contentDescription = null, contentScale = ContentScale.Crop,
                         modifier = Modifier.size(140.dp).clip(RoundedCornerShape(4.dp)))
                     Text(a.name, color = AppText, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp))
                     Text(artists, color = AppMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

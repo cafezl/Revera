@@ -10,6 +10,7 @@ import com.music.spotui.data.entity.SongsModel
 import com.music.spotui.di.CurrentSongState
 import com.music.spotui.ui.repository.AppRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -40,18 +41,18 @@ class ArtistViewModel constructor(private val repository: AppRepository = Graph.
 
 
     private var loadedOverview: String? = null
+    private var overviewJob: Job? = null
 
-    // Loads the full Spotify-style artist page (header, monthly listeners, bio,
-    // popular tracks, discography, related artists) in one GQL round-trip.
-    // Passing the exact Spotify artist id avoids the fuzzy name search.
     fun loadArtistOverview(artistName: String, artistId: String = "") {
         val key = artistId.ifBlank { artistName }
         if (loadedOverview == key) return
         loadedOverview = key
-        viewModelScope.launch(Dispatchers.IO) {
+        overviewJob?.cancel()
+        overviewJob = viewModelScope.launch(Dispatchers.IO) {
             repository.provideArtistOverview(artistName, artistId).collect { overview ->
-                _overview.value = overview
-                // A failed page may be loaded again (Try again, or opening it anew).
+                if (overview !is Response.Loading || _overview.value !is Response.Loading) {
+                    _overview.value = overview
+                }
                 if (overview is Response.Error) loadedOverview = null
             }
         }

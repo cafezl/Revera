@@ -12,6 +12,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.bumptech.glide.RequestBuilder
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
@@ -53,12 +56,15 @@ fun rememberSongBlend(): SongBlend? {
     val from = SongPlayer.fadingOut.value
     val reduceMotion = rememberReduceMotion()
     val blend = remember(from, reduceMotion) { from?.takeIf { !reduceMotion }?.let(::SongBlend) }
-    LaunchedEffect(blend) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(blend, lifecycle) {
         val b = blend ?: return@LaunchedEffect
-        while (true) {
-            // Paused mid-fade, the progress holds still: a few checks a second instead of every frame.
-            if (!LocalPlayer.isPlaying()) { kotlinx.coroutines.delay(250); continue }
-            withFrameNanos { b.t.floatValue = LocalPlayer.fadeProgress() }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                // Paused mid-fade, the progress holds still: a few checks a second instead of every frame.
+                if (!LocalPlayer.isPlaying()) { kotlinx.coroutines.delay(250); continue }
+                withFrameNanos { b.t.floatValue = LocalPlayer.fadeProgress() }
+            }
         }
     }
     return blend

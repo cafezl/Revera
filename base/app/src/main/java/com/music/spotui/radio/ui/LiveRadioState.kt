@@ -29,7 +29,7 @@ internal class LiveRadioState(query: String = "", genre: String = "") {
     var loading by mutableStateOf(false)
         private set
     /** How many more stations matched the search that the app cannot play: said under the list. */
-    var unplayable by mutableStateOf(0)
+    var unplayable by mutableIntStateOf(0)
         private set
     /** The directory did not answer the last ask: said on the screen, even over the curated picks. */
     var error by mutableStateOf(false)
@@ -132,8 +132,15 @@ internal fun announceShuffle(context: android.content.Context, result: com.music
 }
 
 /** A station's line under its name, either look: its country, first genre and bitrate. */
-internal fun stationSubtitle(station: RadioStation): String = listOfNotNull(
-    station.country.takeIf { it.isNotBlank() },
-    station.tags.firstOrNull()?.takeIf { it.isNotBlank() },
-    station.bitrateKbps.takeIf { it > 0 }?.let { "$it kbps" },
-).joinToString(" · ")
+internal fun stationSubtitle(station: RadioStation): String = buildString {
+    if (station.country.isNotBlank()) append(station.country)
+    val tag = station.tags.firstOrNull()
+    if (!tag.isNullOrBlank()) {
+        if (isNotEmpty()) append(" · ")
+        append(tag)
+    }
+    if (station.bitrateKbps > 0) {
+        if (isNotEmpty()) append(" · ")
+        append(station.bitrateKbps).append(" kbps")
+    }
+}

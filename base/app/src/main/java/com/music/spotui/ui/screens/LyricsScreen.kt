@@ -79,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import com.music.spotui.data.entity.LyricWord
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -337,17 +338,18 @@ private fun LyricLineText(
     val color by animateColorAsState(target, tween(220), label = "lyricColor")
     // Explained by Genius: a light dotted line under each row of the text.
     var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
-    var pressAt by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    val pressAt = remember { arrayOf(androidx.compose.ui.geometry.Offset.Zero) }
     val swept = remember(line) { line.toSwept() }
-    val picked by animateFloatAsState(if (selected) 1f else 0f, tween(180), label = "lyricPicked")
+    val picked = animateFloatAsState(if (selected) 1f else 0f, tween(180), label = "lyricPicked")
     // Duet: the second voice at the end of the row (right in left-to-right), the first and the
     // lines sung together at the start. The text fills the row so its wrapped rows align as one block.
     val align = if (duet && line.voice == 2) TextAlign.End else TextAlign.Start
     val lineModifier = modifier
         .fillMaxWidth()
         .drawBehind {
-            if (picked > 0f) drawRoundRect(
-                palette.highlight.copy(alpha = 0.2f * picked),
+            val p = picked.value
+            if (p > 0f) drawRoundRect(
+                palette.highlight.copy(alpha = 0.2f * p),
                 Offset(-10.dp.toPx(), -5.dp.toPx()),
                 Size(size.width + 20.dp.toPx(), size.height + 10.dp.toPx()),
                 CornerRadius(12.dp.toPx()),
@@ -355,22 +357,26 @@ private fun LyricLineText(
         }
         .then(
             if (onTap != null || onHold != null) Modifier.secondaryClick(onHold)
-                .lastPress { at, _ -> pressAt = at }
+                .lastPress { at, _ -> pressAt[0] = at }
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onLongClick = onHold,
-                    onClick = { onTap?.invoke(layout?.let { tapTime(swept, it, pressAt) } ?: line.timeMs) },
+                    onClick = { onTap?.invoke(layout?.let { tapTime(swept, it, pressAt[0]) } ?: line.timeMs) },
                 ) else Modifier
         )
-    val underline = if (!annotated) Modifier else Modifier.drawBehind {
-        val t = layout ?: return@drawBehind
+    val underline = if (!annotated) Modifier else Modifier.drawWithCache {
         val dot = 2.dp.toPx()
         val effect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(0.01f, dot * 2.5f))
-        for (r in 0 until t.lineCount) {
-            val y = t.getLineBaseline(r) + 5.dp.toPx()
-            drawLine(color.copy(alpha = color.alpha * 0.55f), androidx.compose.ui.geometry.Offset(t.getLineLeft(r), y),
-                androidx.compose.ui.geometry.Offset(t.getLineRight(r), y), strokeWidth = dot, cap = androidx.compose.ui.graphics.StrokeCap.Round, pathEffect = effect)
+        val yOffset = 5.dp.toPx()
+        onDrawBehind {
+            val t = layout ?: return@onDrawBehind
+            val underlineColor = color.copy(alpha = color.alpha * 0.55f)
+            for (r in 0 until t.lineCount) {
+                val y = t.getLineBaseline(r) + yOffset
+                drawLine(underlineColor, androidx.compose.ui.geometry.Offset(t.getLineLeft(r), y), androidx.compose.ui.geometry.Offset(t.getLineRight(r), y),
+                    strokeWidth = dot, cap = androidx.compose.ui.graphics.StrokeCap.Round, pathEffect = effect)
+            }
         }
     }
     Column(lineModifier) {
@@ -381,6 +387,7 @@ private fun LyricLineText(
             val shown = remember(line) { words.joinToString("") { it.text }.trimEnd() }
             val starts = remember(line) { var c = 0; words.map { w -> c.also { c += w.text.length } } }
             var fill by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+            val karaokeClipPath = remember { androidx.compose.ui.graphics.Path() }
             Box {
                 Text(
                     text = shown,
@@ -411,10 +418,10 @@ private fun LyricLineText(
                         val x0 = l.getHorizontalPosition(whole, true)
                         val x1 = if (l.getLineForOffset(whole + 1) == row) l.getHorizontalPosition(whole + 1, true) else l.getLineRight(row)
                         val x = x0 + (x1 - x0) * (off - whole)
-                        val path = androidx.compose.ui.graphics.Path()
-                        for (r in 0 until row) path.addRect(androidx.compose.ui.geometry.Rect(0f, l.getLineTop(r), size.width, l.getLineBottom(r)))
-                        path.addRect(androidx.compose.ui.geometry.Rect(0f, l.getLineTop(row), x, l.getLineBottom(row)))
-                        clipPath(path) { this@drawWithContent.drawContent() }
+                        karaokeClipPath.rewind()
+                        for (r in 0 until row) karaokeClipPath.addRect(androidx.compose.ui.geometry.Rect(0f, l.getLineTop(r), size.width, l.getLineBottom(r)))
+                        karaokeClipPath.addRect(androidx.compose.ui.geometry.Rect(0f, l.getLineTop(row), x, l.getLineBottom(row)))
+                        clipPath(karaokeClipPath) { this@drawWithContent.drawContent() }
                     },
                 )
             }
@@ -512,8 +519,8 @@ fun LyricsScreen(
     val vm: LyricsViewModel = viewModel()
     val state = rememberLyricsState(vm, title, artist)
     val lyrics = (state as? LyricsViewModel.State.Loaded)?.lyrics
-    val palette = paletteFor(lyrics, accentColor)
-    val bg by animateColorAsState(palette.background, tween(300), label = "lyricsBg")
+    val palette = remember(lyrics, accentColor) { paletteFor(lyrics, accentColor) }
+    val bgState = animateColorAsState(palette.background, tween(300), label = "lyricsBg")
     val playing = com.music.spotui.di.Graph.currentSongState.playingState.value
     val position = rememberPosition(playing)
     KeepScreenOnForLyrics(playing && lyrics != null)
@@ -545,7 +552,7 @@ fun LyricsScreen(
             .fillMaxSize()
             // The background comes in over the first instants so the card's own lines
             // dissolve under it instead of vanishing on the first frame.
-            .drawBehind { drawRect(bg, alpha = if (reveal == null) 1f else (reveal() / 0.08f).coerceIn(0f, 1f)) }
+            .drawBehind { drawRect(bgState.value, alpha = if (reveal == null) 1f else (reveal() / 0.08f).coerceIn(0f, 1f)) }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
             .statusBarsPadding()
             .navigationBarsPadding(),
@@ -618,12 +625,9 @@ fun LyricsScreen(
                 }
             is LyricsViewModel.State.Loaded -> {
                 val l = state.lyrics
-                // Lines Genius explains: lightly underlined, held to read the explanation.
-                val notes = remember(l, meaning) { meaning?.let { m -> com.music.spotui.ui.components.notesByLine(m, l.lines.map { it.text }) }.orEmpty() }
                 val m = meaning
                 noteOpen?.let { n -> if (m != null) com.music.spotui.ui.components.NoteSheet(m, n, palette.background) { noteOpen = null } }
                 // Translation is requested by onTranslate; do not upload lyrics on screen entry.
-                val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
                 // Other lyrics for the same song (Spotify's lines, then the word-timed ones; or the
                 // setting changed): the new ones fade in over the old, already on the line being
                 // sung, instead of the list jumping.
@@ -632,10 +636,12 @@ fun LyricsScreen(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) { l ->
                 val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
+                // Lines Genius explains: lightly underlined, held to read the explanation.
                 val notes = remember(l, meaning) { meaning?.let { m -> com.music.spotui.ui.components.notesByLine(m, l.lines.map { it.text }) }.orEmpty() }
                 val listState = rememberLazyListState()
                 val duet = l.hasDuet
                 val romanizing = LyricsRomanizationPref.on && l.hasRomanization
+                val lineFontSize = 24.sp * com.music.spotui.ui.components.rememberLyricsAppearance().scale
                 // Lines near the current one rise in one after the other, the first just
                 // above it; the rest of the screen's lines have no visible entrance.
                 val staggerBase = remember(l) { (active - 4).coerceAtLeast(0) }
@@ -648,14 +654,14 @@ fun LyricsScreen(
                         contentPadding = PaddingValues(24.dp, 8.dp, 24.dp, 48.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        if (notes.isNotEmpty() && !hintSeen) item(key = "genius-hint") {
+                        if (notes.isNotEmpty() && !hintSeen) item(key = "genius-hint", contentType = "note") {
                             Text(
                                 stringResource(R.string.lyrics_meaning_hint),
                                 color = palette.highlight.copy(alpha = 0.8f), fontSize = 13.sp,
                                 modifier = Modifier.padding(bottom = 8.dp).revealIn(reveal, 0.35f, 22f),
                             )
                         }
-                        if (!l.synced) item {
+                        if (!l.synced) item(key = "unsynced-note", contentType = "note") {
                             Text(
                                 stringResource(R.string.lyrics_fullscreen_unsynced),
                                 color = palette.highlight.copy(alpha = 0.8f),
@@ -663,12 +669,12 @@ fun LyricsScreen(
                                 modifier = Modifier.padding(bottom = 8.dp).revealIn(reveal, 0.35f, 22f),
                             )
                         }
-                        itemsIndexed(l.lines, key = { i, _ -> i }) { i, line ->
+                        itemsIndexed(l.lines, key = { i, _ -> i }, contentType = { _, _ -> "lyric_line" }) { i, line ->
                             LyricLineText(
                                 line = line,
                                 state = lineState(l, i, active),
                                 palette = palette,
-                                fontSize = 24.sp * com.music.spotui.ui.components.rememberLyricsAppearance().scale,
+                                fontSize = lineFontSize,
                                 position = position,
                                 translation = if (state.showTranslation) state.translations?.getOrNull(i) else null,
                                 romanization = if (romanizing) line.romanization?.trim()?.takeIf { it.isNotEmpty() && !it.equals(line.text.trim(), ignoreCase = true) } else null,
@@ -692,7 +698,7 @@ fun LyricsScreen(
                             )
                         }
                         l.provider?.let { p ->
-                            item {
+                            item(key = "provider", contentType = "provider") {
                                 Text(
                                     stringResource(R.string.lyrics_credential_note, p),
                                     color = palette.highlight.copy(alpha = 0.8f),
@@ -720,7 +726,7 @@ fun LyricsScreen(
                     showRomanize = l.hasRomanization,
                     romanizationActive = LyricsRomanizationPref.on,
                     onRomanize = { LyricsRomanizationPref.set(context, !LyricsRomanizationPref.on) },
-                    onShare = { shareLyrics(context, title, artist, l.lines.getOrNull(active)?.text) },
+                    onShare = { shareLyrics(context, title, artist, l.lines.getOrNull(activeIndexFor(l, position()))?.text) },
                     modifier = Modifier.revealIn(reveal, 0.5f, 16f, span = 0.5f),
                 )
             }
@@ -877,8 +883,7 @@ private fun LyricsControls(
             onSeek = { SongPlayer.seekTo((durationMs * it).toLong()) },
         )
         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-            val pos by remember { derivedStateOf { position() / 1000 } }
-            Text(formatLyricsTime(pos * 1000), color = palette.highlight.copy(alpha = 0.75f), fontSize = 12.sp)
+            LyricsElapsedText(position = position, color = palette.highlight.copy(alpha = 0.75f))
             Text(formatLyricsTime(durationMs), color = palette.highlight.copy(alpha = 0.75f), fontSize = 12.sp)
         }
         Box(
@@ -902,18 +907,25 @@ private fun LyricsControls(
 }
 
 @Composable
+private fun LyricsElapsedText(position: () -> Long, color: Color) {
+    val pos by remember(position) { derivedStateOf { position() / 1000L } }
+    Text(formatLyricsTime(pos * 1000L), color = color, fontSize = 12.sp)
+}
+
+@Composable
 private fun LyricsSeekBar(progress: () -> Float, color: Color, onSeek: (Float) -> Unit) {
-    var widthPx by remember { mutableStateOf(1f) }
+    val widthPx = remember { floatArrayOf(1f) }
     var dragging by remember { mutableStateOf(false) }
-    var dragValue by remember { mutableStateOf(0f) }
-    val dragState = rememberDraggableState { delta -> dragValue = (dragValue + delta / widthPx).coerceIn(0f, 1f) }
+    var dragValue by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val dragState = rememberDraggableState { delta -> dragValue = (dragValue + delta / widthPx[0]).coerceIn(0f, 1f) }
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(24.dp)
-            .onSizeChanged { widthPx = it.width.toFloat().coerceAtLeast(1f) }
-            .pointerInput(widthPx) {
-                detectTapGestures { onSeek((it.x / widthPx).coerceIn(0f, 1f)) }
+            .graphicsLayer()
+            .onSizeChanged { widthPx[0] = it.width.toFloat().coerceAtLeast(1f) }
+            .pointerInput(Unit) {
+                detectTapGestures { onSeek((it.x / widthPx[0]).coerceIn(0f, 1f)) }
             }
             .draggable(
                 state = dragState,
@@ -959,10 +971,11 @@ fun InlineLyrics(
     val state = vm.state.collectAsState().value
     val s = state as? LyricsViewModel.State.Loaded ?: return
     val l = s.lyrics
-    val palette = paletteFor(l, accentColor)
+    val palette = remember(l, accentColor) { paletteFor(l, accentColor) }
     val position = rememberPosition(com.music.spotui.di.Graph.currentSongState.playingState.value)
     val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
     val listState = rememberLazyListState()
+    val inlineFontSize = 22.sp * com.music.spotui.ui.components.rememberLyricsAppearance().scale
     LaunchedEffect(active, l) {
         if (l.synced && active >= 0) listState.animateScrollToItem((active - 1).coerceAtLeast(0))
     }
@@ -998,12 +1011,12 @@ fun InlineLyrics(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxWidth().height(CARD_LINES_HEIGHT),
         ) {
-            itemsIndexed(l.lines, key = { i, _ -> i }) { i, line ->
+            itemsIndexed(l.lines, key = { i, _ -> i }, contentType = { _, _ -> "lyric_line" }) { i, line ->
                 LyricLineText(
                     line = line,
                     state = lineState(l, i, active),
                     palette = palette,
-                    fontSize = 22.sp * com.music.spotui.ui.components.rememberLyricsAppearance().scale,
+                    fontSize = inlineFontSize,
                     position = position,
                     translation = null,
                     onTap = null,
@@ -1107,7 +1120,7 @@ fun LyricsOverlay(
                 val p = progress.value
                 if (window == null) {
                     translationY = (1f - p) * size.height
-                } else {
+                } else if (p < 1f) {
                     shape = LyricsWindow(
                         Rect(
                             window.left * (1f - p), window.top * (1f - p),
@@ -1116,6 +1129,8 @@ fun LyricsOverlay(
                         cornerPx * (1f - p),
                     )
                     clip = true
+                } else {
+                    clip = false
                 }
             },
         ) {
@@ -1142,6 +1157,6 @@ internal fun rememberPipLyricLines(title: String, artist: String): Pair<String?,
     val position = rememberPosition(com.music.spotui.di.Graph.currentSongState.playingState.value)
     val active by remember(l) { derivedStateOf { activeIndexFor(l, position()) } }
     val now = l.lines.getOrNull(active)?.text?.takeIf { it.isNotBlank() }
-    val next = l.lines.drop(active + 1).firstOrNull { it.text.isNotBlank() }?.text
+    val next = ((active + 1).coerceAtLeast(0) until l.lines.size).firstNotNullOfOrNull { i -> l.lines[i].text.takeIf { it.isNotBlank() } }
     return now to next
 }

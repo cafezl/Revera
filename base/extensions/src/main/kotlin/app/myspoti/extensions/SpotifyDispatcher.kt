@@ -7,7 +7,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import java.lang.reflect.Field
 import java.lang.reflect.Modifier
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Runs the `myspoti.spotify` calls of extensions over a [MyspotiApi] (and [raw], when the host
@@ -55,15 +57,19 @@ internal object JsonModel {
             is Array<*> -> buildJsonArray { value.forEach { add(encode(it, depth + 1)) } }
             else -> buildJsonObject {
                 fields(value.javaClass).forEach { f ->
-                    f.isAccessible = true
                     put(f.name, encode(f.get(value), depth + 1))
                 }
             }
         }
     }
 
-    private fun fields(c: Class<*>) = generateSequence(c) { it.superclass.takeIf { s -> s != Any::class.java } }
-        .flatMap { it.declaredFields.asSequence() }
-        .filter { !Modifier.isStatic(it.modifiers) && !it.isSynthetic && !it.name.startsWith("$") }
-        .toList()
+    private val fieldCache = ConcurrentHashMap<Class<*>, List<Field>>()
+
+    private fun fields(c: Class<*>): List<Field> = fieldCache.computeIfAbsent(c) { cls ->
+        generateSequence(cls) { it.superclass.takeIf { s -> s != Any::class.java } }
+            .flatMap { it.declaredFields.asSequence() }
+            .filter { !Modifier.isStatic(it.modifiers) && !it.isSynthetic && !it.name.startsWith("$") }
+            .onEach { it.isAccessible = true }
+            .toList()
+    }
 }

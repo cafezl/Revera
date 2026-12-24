@@ -42,7 +42,7 @@ private fun uris(list: List<Uri>) = json(mapOf("uris" to list))
  */
 internal fun podcastFilterId(offered: List<String>): String =
     offered.firstOrNull { it.equals("Podcasts", ignoreCase = true) }
-        ?: offered.firstOrNull { id -> listOf("podcast", "show").any { id.contains(it, ignoreCase = true) } }
+        ?: offered.firstOrNull { it.contains("podcast", ignoreCase = true) || it.contains("show", ignoreCase = true) }
         ?: "Podcasts"
 
 class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql, private val invalidatePlaylists: () -> Unit = {}) : Library {
@@ -62,6 +62,7 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql, private v
     private companion object {
         /** Items per library.contains call. */
         const val CONTAINS_BATCH = 50
+        val LIBRARY_V3_FEATURES = listOf("LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "PRERELEASES_V2", "CLIPS", "EVENTS")
     }
 
     override suspend fun contains(uris: List<Uri>): List<Boolean> {
@@ -121,7 +122,7 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql, private v
             "filters" to filters,
             "order" to sort.id,
             "textFilter" to "",
-            "features" to listOf("LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "PRERELEASES_V2", "CLIPS", "EVENTS"),
+            "features" to LIBRARY_V3_FEATURES,
             "limit" to limit, "offset" to offset,
             "flatten" to false, "expandedFolders" to emptyList<String>(),
             "folderUri" to folderUri, "includeFoldersWhenFlattening" to true,
@@ -163,11 +164,9 @@ class SpotifyLibrary(private val bridge: Bridge, private val gql: Gql, private v
         val page = gql.query("fetchLibraryTracks", vars("offset" to offset, "limit" to limit)).at("data.me.library.tracks")
         val rows = page.list("items")
         val items = rows.mapNotNull { row ->
-            val data = row.at("track.data")
-            val withUri = if (data.str("uri") == null) row.str("track._uri")?.let { u ->
-                kotlinx.serialization.json.JsonObject((data as kotlinx.serialization.json.JsonObject) + ("uri" to JsonPrimitive(u)))
-            } else data
-            track(withUri)?.let { SavedTrack(it, row.str("addedAt.isoString")) }
+            val trackNode = row.obj("track")
+            val data = trackNode.obj("data")
+            track(data, uriOverride = trackNode.str("_uri"))?.let { SavedTrack(it, row.str("addedAt.isoString")) }
         }
         val total = page.int("totalCount") ?: items.size
         return Page(items, offset, total, (offset + rows.size).takeIf { rows.isNotEmpty() && it < total })
@@ -285,7 +284,7 @@ class SpotifyPlaylists(private val gql: Gql, private val bridge: Bridge, private
         return libraryCache.read(page = { bridge.pagesGone }, ready = { bridge.ready.value }, force = forceRefresh) {
             val root = bridge.service("RootlistAPI", "getContents")
             check((root as? kotlinx.serialization.json.JsonObject)?.get("items") is JsonArray) { "invalid rootlist response" }
-            rootPlaylists(root).toList()
+            rootPlaylists(root)
         }
     }
 

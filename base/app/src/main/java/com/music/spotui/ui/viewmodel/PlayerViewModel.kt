@@ -15,7 +15,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.concurrent.TimeUnit
 
 class PlayerViewModel constructor(private val currentSongState: CurrentSongState = Graph.currentSongState, private val repository: AppRepository = Graph.repository) : ViewModel(){
 
@@ -87,10 +86,15 @@ class PlayerViewModel constructor(private val currentSongState: CurrentSongState
         }
     }
 
+    private var radioJob: Job? = null
+
     /** "Go to song radio": opens the track's radio, Spotify's station playlist. */
     fun goToSongRadio(trackId: String, title: String, navigate: (route: String) -> Unit, onFailed: () -> Unit) {
-        viewModelScope.launch {
-            val id = com.music.spotui.di.Graph.api.radioPlaylistId("spotify:track:$trackId")
+        radioJob?.cancel()
+        radioJob = viewModelScope.launch {
+            val id = withContext(Dispatchers.IO) {
+                com.music.spotui.di.Graph.api.radioPlaylistId("spotify:track:$trackId")
+            }
             if (id.isNullOrBlank()) onFailed()
             else navigate(com.music.spotui.ui.navigation.playlistRoute(id, title))
         }
@@ -104,9 +108,10 @@ class PlayerViewModel constructor(private val currentSongState: CurrentSongState
         SongPlayer.previous()
     }
     fun formatDuration(durationMillis: Long): String {
-        val minutes = TimeUnit.MILLISECONDS.toMinutes(durationMillis)
-        val seconds = TimeUnit.MILLISECONDS.toSeconds(durationMillis) - TimeUnit.MINUTES.toSeconds(minutes)
-        return String.format("%01d:%02d", minutes, seconds)
+        val totalSeconds = (durationMillis / 1000L).coerceAtLeast(0L)
+        val minutes = totalSeconds / 60L
+        val seconds = totalSeconds % 60L
+        return if (seconds < 10L) "$minutes:0$seconds" else "$minutes:$seconds"
     }
     fun updateSongState(coverUri: String, title: String, singer: String, playingState: Boolean, songId : Int, songIndex : Int = 0, album : String = "") {
         currentSongState.updateSongState(coverUri, title, singer, playingState, songId, songIndex, album)

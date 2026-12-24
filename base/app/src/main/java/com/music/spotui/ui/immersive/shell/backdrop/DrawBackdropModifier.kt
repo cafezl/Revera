@@ -314,24 +314,26 @@ private class DrawBackdropNode(
 
     private val drawBackdropLayer: DrawScope.() -> Unit = {
         val layer = graphicsLayer
-        if (layer != null) {
+        if (layer != null && size.width > 0f && size.height > 0f) {
             val padding = padding
             val scale = backdropScale
 
-            recordLayer(
-                this@DrawBackdropNode,
-                layer,
-                size = IntSize(
-                    ((size.width * scale).toInt() + padding.toInt() * 2).coerceAtLeast(1),
-                    ((size.height * scale).toInt() + padding.toInt() * 2).coerceAtLeast(1)
-                ),
-                block = recordBackdropBlock
-            )
+            runCatching {
+                recordLayer(
+                    this@DrawBackdropNode,
+                    layer,
+                    size = IntSize(
+                        ((size.width * scale).toInt() + padding.toInt() * 2).coerceAtLeast(1),
+                        ((size.height * scale).toInt() + padding.toInt() * 2).coerceAtLeast(1)
+                    ),
+                    block = recordBackdropBlock
+                )
 
-            layer.topLeft =
-                if (padding != 0f) IntOffset(-padding.toInt(), -padding.toInt())
-                else IntOffset.Zero
-            drawRecordedBackdrop()
+                layer.topLeft =
+                    if (padding != 0f) IntOffset(-padding.toInt(), -padding.toInt())
+                    else IntOffset.Zero
+                drawRecordedBackdrop()
+            }
         }
     }
 
@@ -431,10 +433,16 @@ private class DrawBackdropNode(
 
     private fun updateEffects() {
         if (!isRenderEffectSupported()) return
+        if (effectScope.size.width <= 0f || effectScope.size.height <= 0f) return
 
-        effectScope.apply(effects)
-        graphicsLayer?.renderEffect = effectScope.renderEffect
-        padding = effectScope.padding
+        val ok = runCatching { effectScope.apply(effects) }.isSuccess
+        if (ok) {
+            graphicsLayer?.renderEffect = effectScope.renderEffect
+            padding = effectScope.padding
+        } else {
+            graphicsLayer?.renderEffect = null
+            padding = 0f
+        }
     }
 
     override fun onAttach() {

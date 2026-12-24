@@ -90,6 +90,8 @@ import com.music.spotui.ui.viewmodel.ArtistViewModel
 
 private val SpotifyGreen: Color get() = com.music.spotui.ui.theme.AppAccent
 
+private val LIKED_ICON_BRUSH = Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF8E8EE5), Color(0xFFC4EFD9)))
+
 private fun grouped(n: Long): String =
     "%,d".format(n)
 
@@ -198,6 +200,21 @@ private fun ArtistOverviewContent(
     val isThisArtist = np.contextUri == "spotify:artist:${overview.id}"
     val playingNow = artistViewModel.currentSongPlayingState.value
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val headerScrim = remember(AppBackground) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color.Black.copy(alpha = 0.35f),
+                Color.Transparent,
+                Color(AppBackground.toArgb()),
+            ),
+        )
+    }
+    val popular = remember(tracks, showAllPopular) { tracks.take(if (showAllPopular) 10 else 5) }
+    val popularKeys = remember(popular) { rowKeys("pop", popular) { it.song.spotifyTrackId.ifBlank { it.song.title } } }
+    val popularReleases = remember(overview.popularReleases) { overview.popularReleases.take(4) }
+    val popularReleaseKeys = remember(popularReleases) { rowKeys("release", popularReleases) { it.spotifyId.ifBlank { it.name } } }
+    val relatedKeys = remember(overview.relatedArtists) { rowKeys("related", overview.relatedArtists) { it.id.ifBlank { it.name } } }
+    val appearsOnKeys = remember(overview.appearsOn) { rowKeys("appears", overview.appearsOn) { it.spotifyId.ifBlank { it.name } } }
 
     fun playTrackAt(index: Int) {
         if (index !in tracks.indices) return
@@ -217,7 +234,7 @@ private fun ArtistOverviewContent(
             .background(com.music.spotui.ui.theme.PageFill)
     ) {
         // ── Header: big artist image with scrim + name ──
-        item {
+        item(key = "artist_header", contentType = "header") {
             // 340 dp, but never more than 45 % of the window's height where the window is not a
             // portrait phone: on a phone on its side it was the whole screen.
             val window = com.music.spotui.ui.components.windowSize()
@@ -237,15 +254,7 @@ private fun ArtistOverviewContent(
                 )
                 Box(modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.35f),
-                                Color.Transparent,
-                                Color(AppBackground.toArgb()),
-                            ),
-                        )
-                    )
+                    .background(headerScrim)
                 )
                 Box(
                     contentAlignment = Alignment.Center,
@@ -289,11 +298,13 @@ private fun ArtistOverviewContent(
         }
 
         // ── Monthly listeners (compact, like "4,3 M auditeurs et auditrices par mois") ──
-        item {
+        item(key = "monthly_listeners", contentType = "meta") {
             overview.monthlyListeners?.let {
-                val compact = android.icu.text.CompactDecimalFormat
-                    .getInstance(java.util.Locale.US, android.icu.text.CompactDecimalFormat.CompactStyle.SHORT)
-                    .format(it)
+                val compact = remember(it) {
+                    android.icu.text.CompactDecimalFormat
+                        .getInstance(java.util.Locale.US, android.icu.text.CompactDecimalFormat.CompactStyle.SHORT)
+                        .format(it)
+                }
                 Text(
                     text = stringResource(R.string.monthly_listeners_text, compact),
                     color = AppText.copy(alpha = 0.7f),
@@ -304,10 +315,10 @@ private fun ArtistOverviewContent(
         }
 
         // ── "Your #3 artist of the past 4 weeks", from the account's Spotify top artists ──
-        if (onSpotify) item { ArtistTopBadge(overview.id) }
+        if (onSpotify) item(key = "top_badge", contentType = "badge") { ArtistTopBadge(overview.id) }
 
         // ── Action row: Follow + shuffle + play ──
-        item {
+        item(key = "action_row", contentType = "actions") {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -399,7 +410,7 @@ private fun ArtistOverviewContent(
 
         // ── Liked songs by this artist ──
         if (likedByArtist.isNotEmpty()) {
-            item(key = "liked-by-artist") {
+            item(key = "liked-by-artist", contentType = "liked_row") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
@@ -409,7 +420,7 @@ private fun ArtistOverviewContent(
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.size(52.dp).clip(RoundedCornerShape(4.dp))
-                            .background(Brush.linearGradient(listOf(Color(0xFF450AF5), Color(0xFF8E8EE5), Color(0xFFC4EFD9)))),
+                            .background(LIKED_ICON_BRUSH),
                     ) {
                         androidx.compose.material3.Icon(Icons.Default.Favorite, contentDescription = null, tint = AppText, modifier = Modifier.size(22.dp))
                     }
@@ -427,7 +438,7 @@ private fun ArtistOverviewContent(
 
         // ── Popular tracks ──
         if (tracks.isNotEmpty()) {
-            item {
+            item(key = "popular_header", contentType = "section_header") {
                 Text(
                     text = stringResource(R.string.artist_popular_tracks),
                     color = AppText,
@@ -436,9 +447,7 @@ private fun ArtistOverviewContent(
                     modifier = Modifier.padding(16.dp, 8.dp, 16.dp, 4.dp),
                 )
             }
-            val popular = tracks.take(if (showAllPopular) 10 else 5)
-            val popularKeys = rowKeys("pop", popular) { it.song.spotifyTrackId.ifBlank { it.song.title } }
-            itemsIndexed(popular, key = { i, _ -> popularKeys[i] }) { index, item ->
+            itemsIndexed(popular, key = { i, _ -> popularKeys[i] }, contentType = { _, _ -> "popular_track" }) { index, item ->
                 com.music.spotui.ui.components.SwipeToQueue(item.song) {
                 PopularTrackRow(
                     item, index, artistViewModel,
@@ -451,7 +460,7 @@ private fun ArtistOverviewContent(
                 )
                 }
             }
-            if (tracks.size > 5) item {
+            if (tracks.size > 5) item(key = "popular_more", contentType = "button") {
                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
                     Box(
                         modifier = Modifier
@@ -468,16 +477,14 @@ private fun ArtistOverviewContent(
 
         // ── Popular releases (discography) — vertical list, first few + "Show all" ──
         if (overview.popularReleases.isNotEmpty()) {
-            item { SectionHeader(stringResource(R.string.popular_releases_section_title)) }
-            val popularReleases = overview.popularReleases.take(4)
-            val popularReleaseKeys = rowKeys("release", popularReleases) { it.spotifyId.ifBlank { it.name } }
-            itemsIndexed(popularReleases, key = { i, _ -> popularReleaseKeys[i] }) { _, album ->
+            item(key = "releases_header", contentType = "section_header") { SectionHeader(stringResource(R.string.popular_releases_section_title)) }
+            itemsIndexed(popularReleases, key = { i, _ -> popularReleaseKeys[i] }, contentType = { _, _ -> "release_row" }) { _, album ->
                 ReleaseRow(album) {
                     navController.navigate(albumRoute(album.name, album.artists.ifBlank { displayName }, album.spotifyId))
                 }
             }
             if (overview.popularReleases.size > 4) {
-                item {
+                item(key = "releases_show_all", contentType = "button") {
                     ShowAllButton {
                         navController.navigate("${Routes.ArtistReleases.route}/${android.net.Uri.encode(artistName)}?id=${android.net.Uri.encode(overview.id)}")
                     }
@@ -487,8 +494,8 @@ private fun ArtistOverviewContent(
 
         // ── About ──
         if (!overview.biography.isNullOrBlank()) {
-            item { SectionHeader(stringResource(R.string.creator_biography_section_title)) }
-            item {
+            item(key = "about_header", contentType = "section_header") { SectionHeader(stringResource(R.string.creator_biography_section_title)) }
+            item(key = "about_card", contentType = "about") {
                 Box(modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp, 4.dp)
@@ -529,13 +536,12 @@ private fun ArtistOverviewContent(
 
         // ── Fans also like ──
         if (overview.relatedArtists.isNotEmpty()) {
-            item { SectionHeader(stringResource(R.string.fans_also_like_section_title)) }
-            item {
+            item(key = "related_header", contentType = "section_header") { SectionHeader(stringResource(R.string.fans_also_like_section_title)) }
+            item(key = "related_row", contentType = "horizontal_row") {
                 LazyRow(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp, 0.dp),
                 ) {
-                    val relatedKeys = rowKeys("related", overview.relatedArtists) { it.id.ifBlank { it.name } }
-                    items(overview.relatedArtists.size, key = { relatedKeys[it] }) { i ->
+                    items(overview.relatedArtists.size, key = { relatedKeys[it] }, contentType = { "related_artist" }) { i ->
                         RelatedArtistCard(overview.relatedArtists[i]) {
                             navController.navigate(artistRoute(overview.relatedArtists[i].name, overview.relatedArtists[i].id))
                         }
@@ -546,13 +552,12 @@ private fun ArtistOverviewContent(
 
         // ── Appears on ──
         if (overview.appearsOn.isNotEmpty()) {
-            item { SectionHeader(stringResource(R.string.appears_on_section_title)) }
-            item {
+            item(key = "appears_header", contentType = "section_header") { SectionHeader(stringResource(R.string.appears_on_section_title)) }
+            item(key = "appears_row", contentType = "horizontal_row") {
                 LazyRow(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp, 0.dp),
                 ) {
-                    val appearsOnKeys = rowKeys("appears", overview.appearsOn) { it.spotifyId.ifBlank { it.name } }
-                    items(overview.appearsOn.size, key = { appearsOnKeys[it] }) { i ->
+                    items(overview.appearsOn.size, key = { appearsOnKeys[it] }, contentType = { "release_card" }) { i ->
                         ReleaseCard(overview.appearsOn[i]) {
                             navController.navigate(albumRoute(overview.appearsOn[i].name, overview.appearsOn[i].artists, overview.appearsOn[i].spotifyId))
                         }
@@ -793,10 +798,21 @@ fun ArtistReleasesScreen(navController: NavController, artistName: String, artis
         // Spotify's Releases view: filter chips + a "Latest release" spotlight,
         // then releases grouped by kind, newest first.
         // Spotify names the kinds in capitals ("ALBUM", "SINGLE"…): compared without case.
-        val albums = releases.filter { it.type.lowercase() == "album" || it.type.lowercase() == "compilation" }
-        val singles = releases.filter { it.type.lowercase() == "single" || it.type.lowercase() == "ep" }
-        val untyped = releases.filter { it.type.lowercase() !in setOf("album", "compilation", "single", "ep") }
-        val latest = releases.maxByOrNull { it.time }
+        val albums = remember(releases) { releases.filter { it.type.equals("album", ignoreCase = true) || it.type.equals("compilation", ignoreCase = true) } }
+        val singles = remember(releases) { releases.filter { it.type.equals("single", ignoreCase = true) || it.type.equals("ep", ignoreCase = true) } }
+        val untyped = remember(releases) {
+            releases.filter {
+                !it.type.equals("album", ignoreCase = true) &&
+                    !it.type.equals("compilation", ignoreCase = true) &&
+                    !it.type.equals("single", ignoreCase = true) &&
+                    !it.type.equals("ep", ignoreCase = true)
+            }
+        }
+        val latest = remember(releases) { releases.maxByOrNull { it.time } }
+        val albumKeys = remember(albums) { rowKeys("album", albums) { it.spotifyId.ifBlank { it.name } } }
+        val singleKeys = remember(singles) { rowKeys("single", singles) { it.spotifyId.ifBlank { it.name } } }
+        val featuredKeys = remember(featuredOn) { rowKeys("featured", featuredOn) { it.spotifyId.ifBlank { it.name } } }
+        val untypedKeys = remember(untyped) { rowKeys("untyped", untyped) { it.spotifyId.ifBlank { it.name } } }
         var filter by remember { mutableStateOf("") } // "" | "albums" | "singles" | "featured"
 
         fun openAlbum(album: AlbumsModel) {
@@ -809,7 +825,7 @@ fun ArtistReleasesScreen(navController: NavController, artistName: String, artis
                 .fillMaxSize()
                 .background(com.music.spotui.ui.theme.PageFill)
         ) {
-            item {
+            item(key = "releases_topbar", contentType = "topbar") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -819,7 +835,7 @@ fun ArtistReleasesScreen(navController: NavController, artistName: String, artis
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "",
+                        contentDescription = stringResource(R.string.accessibility_navigate_back),
                         tint = AppText,
                         modifier = Modifier.widePressable(horizontal = 16.dp, vertical = 12.dp, pressedScale = 0.96f) { navController.navigateUp() }
                             .size(26.dp),
@@ -833,7 +849,7 @@ fun ArtistReleasesScreen(navController: NavController, artistName: String, artis
                     )
                 }
             }
-            item {
+            item(key = "releases_chips", contentType = "chips") {
                 Row(modifier = Modifier.padding(12.dp, 0.dp, 12.dp, 8.dp)) {
                     ReleaseFilterChip(stringResource(R.string.artist_releases_albums), filter == "albums") {
                         filter = if (filter == "albums") "" else "albums"
@@ -851,35 +867,30 @@ fun ArtistReleasesScreen(navController: NavController, artistName: String, artis
                 }
             }
             if (overview is Response.Loading) {
-                item { Loader() }
+                item(key = "releases_loader", contentType = "loader") { Loader() }
             }
-            // One key per row across the whole list (the latest release is also among the albums).
-            val albumKeys = rowKeys("album", albums) { it.spotifyId.ifBlank { it.name } }
-            val singleKeys = rowKeys("single", singles) { it.spotifyId.ifBlank { it.name } }
-            val featuredKeys = rowKeys("featured", featuredOn) { it.spotifyId.ifBlank { it.name } }
-            val untypedKeys = rowKeys("untyped", untyped) { it.spotifyId.ifBlank { it.name } }
             when (filter) {
-                "albums" -> items(albums.size, key = { albumKeys[it] }) { i -> ReleaseRow(albums[i]) { openAlbum(albums[i]) } }
-                "singles" -> items(singles.size, key = { singleKeys[it] }) { i -> ReleaseRow(singles[i]) { openAlbum(singles[i]) } }
-                "featured" -> items(featuredOn.size, key = { featuredKeys[it] }) { i -> ReleaseRow(featuredOn[i]) { openAlbum(featuredOn[i]) } }
+                "albums" -> items(albums.size, key = { albumKeys[it] }, contentType = { "release_row" }) { i -> ReleaseRow(albums[i]) { openAlbum(albums[i]) } }
+                "singles" -> items(singles.size, key = { singleKeys[it] }, contentType = { "release_row" }) { i -> ReleaseRow(singles[i]) { openAlbum(singles[i]) } }
+                "featured" -> items(featuredOn.size, key = { featuredKeys[it] }, contentType = { "release_row" }) { i -> ReleaseRow(featuredOn[i]) { openAlbum(featuredOn[i]) } }
                 else -> {
                     latest?.let {
-                        item { ReleaseSectionHeader(stringResource(R.string.latest_release_title)) }
-                        item(key = "latest") { ReleaseRow(it) { openAlbum(it) } }
+                        item(key = "latest_header", contentType = "section_header") { ReleaseSectionHeader(stringResource(R.string.latest_release_title)) }
+                        item(key = "latest", contentType = "release_row") { ReleaseRow(it) { openAlbum(it) } }
                     }
                     if (albums.isNotEmpty()) {
-                        item { ReleaseSectionHeader(stringResource(R.string.artist_releases_albums)) }
-                        items(albums.size, key = { albumKeys[it] }) { i -> ReleaseRow(albums[i]) { openAlbum(albums[i]) } }
+                        item(key = "albums_header", contentType = "section_header") { ReleaseSectionHeader(stringResource(R.string.artist_releases_albums)) }
+                        items(albums.size, key = { albumKeys[it] }, contentType = { "release_row" }) { i -> ReleaseRow(albums[i]) { openAlbum(albums[i]) } }
                     }
                     if (singles.isNotEmpty()) {
-                        item { ReleaseSectionHeader(stringResource(R.string.artist_releases_singles)) }
-                        items(singles.size, key = { singleKeys[it] }) { i -> ReleaseRow(singles[i]) { openAlbum(singles[i]) } }
+                        item(key = "singles_header", contentType = "section_header") { ReleaseSectionHeader(stringResource(R.string.artist_releases_singles)) }
+                        items(singles.size, key = { singleKeys[it] }, contentType = { "release_row" }) { i -> ReleaseRow(singles[i]) { openAlbum(singles[i]) } }
                     }
                     if (untyped.isNotEmpty()) {
                         if (albums.isEmpty() && singles.isEmpty()) {
-                            item { ReleaseSectionHeader(stringResource(R.string.popular_releases_section_title)) }
+                            item(key = "untyped_header", contentType = "section_header") { ReleaseSectionHeader(stringResource(R.string.popular_releases_section_title)) }
                         }
-                        items(untyped.size, key = { untypedKeys[it] }) { i -> ReleaseRow(untyped[i]) { openAlbum(untyped[i]) } }
+                        items(untyped.size, key = { untypedKeys[it] }, contentType = { "release_row" }) { i -> ReleaseRow(untyped[i]) { openAlbum(untyped[i]) } }
                     }
                 }
             }

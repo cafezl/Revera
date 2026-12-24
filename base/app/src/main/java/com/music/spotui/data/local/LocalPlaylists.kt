@@ -50,6 +50,9 @@ object LocalPlaylists {
     private const val VERSION = 1
     private lateinit var file: File
     private val lock = Any()
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "LocalPlaylists-IO").apply { isDaemon = true }
+    }
 
     val playlists: SnapshotStateMap<String, LocalPlaylist> = mutableStateMapOf()
     /** Spotify playlist id → phone files added to it on this phone. */
@@ -101,11 +104,22 @@ object LocalPlaylists {
     }
 
     private fun update(change: () -> Unit) {
+        val target: File?
+        val payload: String?
         synchronized(lock) {
             ensureLoaded()
             change()
             if (::file.isInitialized) {
-                runCatching { com.music.spotui.data.writeTextSafely(file, write()) }
+                target = file
+                payload = write()
+            } else {
+                target = null
+                payload = null
+            }
+        }
+        if (target != null && payload != null) {
+            ioExecutor.execute {
+                runCatching { com.music.spotui.data.writeTextSafely(target, payload) }
                     .onFailure { AppLog.d("local playlists not saved: ${it.message}") }
             }
         }

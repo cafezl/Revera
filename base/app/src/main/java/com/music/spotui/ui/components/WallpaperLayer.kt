@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -18,6 +17,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -75,7 +75,7 @@ fun WallpaperLayer() {
 private fun WallpaperVideo(uri: Uri) {
     val ctx = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val energy by EnergySettings.state.collectAsState()
+    val energy by EnergySettings.state.collectAsStateWithLifecycle()
     val policy = energy.policy
     val exo = remember(uri) {
         ExoPlayer.Builder(ctx).build().apply {
@@ -105,7 +105,7 @@ private fun WallpaperVideo(uri: Uri) {
     DisposableEffect(exo) { onDispose { exo.release() } }
     AndroidView(
         modifier = Modifier.fillMaxSize(),
-        update = { it.player = exo },
+        update = { if (it.player !== exo) it.player = exo },
         factory = { c ->
             // Inflated: the surface type (texture view, so the pages can be over it) can only be set from XML.
             (android.view.LayoutInflater.from(c).inflate(R.layout.canvas_player_view, null) as androidx.media3.ui.PlayerView).apply {

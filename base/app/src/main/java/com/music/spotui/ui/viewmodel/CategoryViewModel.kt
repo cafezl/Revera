@@ -7,6 +7,7 @@ import com.music.spotui.data.api.Response
 import com.music.spotui.data.entity.LibraryEntry
 import com.music.spotui.ui.repository.AppRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -17,12 +18,18 @@ class CategoryViewModel constructor(private val repository: AppRepository = Grap
     val playlists: StateFlow<Response<List<LibraryEntry>>> = _playlists
 
     private var genreKey: String? = null
+    private var loadJob: Job? = null
 
     fun load(genre: String) {
         if (genreKey == genre) return
         genreKey = genre
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.provideCategoryPlaylists(genre).collect { _playlists.value = it }
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch(Dispatchers.IO) {
+            repository.provideCategoryPlaylists(genre).collect { response ->
+                if (response !is Response.Loading || _playlists.value !is Response.Loading) {
+                    _playlists.value = response
+                }
+            }
         }
     }
 }

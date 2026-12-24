@@ -121,57 +121,64 @@ class CacheMirror {
         val end = start + len
         if (prev == null || prev.isEmpty()) return longArrayOf(start, len)
 
-        val pairs = ArrayList<LongArray>(prev.size / 2 + 1)
+        // prev is already sorted and non-overlapping as [s0, l0, s1, l1, ...].
+        val out = LongArray(prev.size + 2)
+        var outIdx = 0
         var i = 0
+        var newStart = start
+        var newEnd = end
+        var inserted = false
+
         while (i + 1 < prev.size) {
-            pairs.add(longArrayOf(prev[i], prev[i] + prev[i + 1]))
+            val s = prev[i]
+            val e = s + prev[i + 1]
+            if (e < newStart) {
+                out[outIdx++] = s
+                out[outIdx++] = prev[i + 1]
+            } else if (s > newEnd) {
+                if (!inserted) {
+                    out[outIdx++] = newStart
+                    out[outIdx++] = newEnd - newStart
+                    inserted = true
+                }
+                out[outIdx++] = s
+                out[outIdx++] = prev[i + 1]
+            } else {
+                if (s < newStart) newStart = s
+                if (e > newEnd) newEnd = e
+            }
             i += 2
         }
-        pairs.add(longArrayOf(start, end))
-        pairs.sortBy { it[0] }
-
-        val merged = ArrayList<Long>(pairs.size * 2)
-        var curStart = pairs[0][0]
-        var curEnd = pairs[0][1]
-        for (idx in 1 until pairs.size) {
-            val s = pairs[idx][0]
-            val e = pairs[idx][1]
-            if (s <= curEnd) {
-                if (e > curEnd) curEnd = e
-            } else {
-                merged.add(curStart)
-                merged.add(curEnd - curStart)
-                curStart = s
-                curEnd = e
-            }
+        if (!inserted) {
+            out[outIdx++] = newStart
+            out[outIdx++] = newEnd - newStart
         }
-        merged.add(curStart)
-        merged.add(curEnd - curStart)
-        return merged.toLongArray()
+        return if (outIdx == out.size) out else out.copyOf(outIdx)
     }
 
     private fun subtractSpan(prev: LongArray, remStart: Long, remLen: Long): LongArray {
         val remEnd = remStart + remLen
-        val out = ArrayList<Long>(prev.size + 2)
+        val out = LongArray(prev.size + 2)
+        var outIdx = 0
         var i = 0
         while (i + 1 < prev.size) {
             val s = prev[i]
             val e = s + prev[i + 1]
             if (e <= remStart || s >= remEnd) {
-                out.add(s)
-                out.add(e - s)
+                out[outIdx++] = s
+                out[outIdx++] = e - s
             } else {
                 if (s < remStart) {
-                    out.add(s)
-                    out.add(remStart - s)
+                    out[outIdx++] = s
+                    out[outIdx++] = remStart - s
                 }
                 if (e > remEnd) {
-                    out.add(remEnd)
-                    out.add(e - remEnd)
+                    out[outIdx++] = remEnd
+                    out[outIdx++] = e - remEnd
                 }
             }
             i += 2
         }
-        return out.toLongArray()
+        return if (outIdx == out.size) out else out.copyOf(outIdx)
     }
 }

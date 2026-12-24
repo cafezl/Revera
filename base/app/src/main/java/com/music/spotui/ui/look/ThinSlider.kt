@@ -37,13 +37,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.unit.Dp
@@ -230,41 +237,61 @@ private const val LOADING_MIN_MS = 600L
 
 @Composable
 private fun LoadingSheen(height: Dp, color: Color) {
-    val transition = rememberInfiniteTransition(label = "loadingSheen")
-    val phase by transition.animateFloat(
-        initialValue = -SHEEN_BAND_FRACTION,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1000, easing = LinearEasing),
-            // Reverses rather than restarting: a restart teleports the band
-            // back to the far edge every second, which is a hitch the eye
-            // catches each time. Ping-pong has no edge to fall off.
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "loadingSheenPhase",
-    )
-    Canvas(
-        Modifier
-            .fillMaxWidth()
-            .height(height),
-    ) {
-        val band = size.width * SHEEN_BAND_FRACTION
-        val x = phase * size.width
-        drawRoundRect(
-            brush = Brush.horizontalGradient(
-                colorStops = arrayOf(
-                    0f to Color.Transparent,
-                    0.5f to color,
-                    1f to Color.Transparent,
-                ),
-                startX = x,
-                endX = x + band,
+    val reduceMotion = rememberReduceMotion()
+    val phase = if (reduceMotion) {
+        null
+    } else {
+        rememberInfiniteTransition(label = "loadingSheen").animateFloat(
+            initialValue = -SHEEN_BAND_FRACTION,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1000, easing = LinearEasing),
+                // Reverses rather than restarting: a restart teleports the band
+                // back to the far edge every second, which is a hitch the eye
+                // catches each time. Ping-pong has no edge to fall off.
+                repeatMode = RepeatMode.Reverse,
             ),
-            size = Size(size.width, size.height),
-            // The band is clipped to the same capsule the track is drawn
-            // with: a plain rect bared square corners wherever the sweep
-            // crossed the rounded ends.
-            cornerRadius = CornerRadius(size.height / 2f),
+            label = "loadingSheenPhase",
         )
     }
+    Spacer(
+        Modifier
+            .fillMaxWidth()
+            .height(height)
+            .drawWithCache {
+                val radius = CornerRadius(size.height / 2f)
+                val band = size.width * SHEEN_BAND_FRACTION
+                val clip = Path().apply {
+                    addRoundRect(RoundRect(0f, 0f, size.width, size.height, radius))
+                }
+                val brush = Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0f to Color.Transparent,
+                        0.5f to color,
+                        1f to Color.Transparent,
+                    ),
+                    startX = 0f,
+                    endX = band,
+                )
+                onDrawBehind {
+                    if (phase == null) {
+                        drawRoundRect(
+                            color = color.copy(alpha = color.alpha * 0.45f),
+                            cornerRadius = radius,
+                        )
+                    } else {
+                        val x = phase.value * size.width
+                        clipPath(clip) {
+                            translate(left = x) {
+                                drawRect(
+                                    brush = brush,
+                                    topLeft = Offset.Zero,
+                                    size = Size(band, size.height),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+    )
 }

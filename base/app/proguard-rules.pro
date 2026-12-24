@@ -25,23 +25,10 @@
 -keep class com.google.protos.** { *; }
 -keep class ** extends com.google.protobuf.GeneratedMessageLite { *; }
 -keep class ** extends com.google.protobuf.GeneratedMessage { *; }
--keepclassmembers class ** extends com.google.protobuf.GeneratedMessageLite {
-    <fields>;
-}
--keepclassmembers class ** extends com.google.protobuf.GeneratedMessage {
-    <fields>;
-}
 
-# NewPipe / Rhino - java.beans.* not available on Android on device
--dontwarn java.beans.BeanDescriptor
--dontwarn java.beans.BeanInfo
--dontwarn java.beans.IntrospectionException
--dontwarn java.beans.Introspector
--dontwarn java.beans.PropertyDescriptor
+# NewPipe / Rhino: java.beans.* and javax.script.* are absent on Android.
+-dontwarn java.beans.**
 -dontwarn javax.script.**
-# do not add -keep class org.mozilla.javascript.** - it pulls in classes
-# referencing java.beans.* which breaks ART install-time verification
-
 -dontwarn java.lang.instrument.**
 
 -keep class * extends androidx.room.RoomDatabase {
@@ -65,8 +52,6 @@
 -keep class org.mozilla.javascript.** { *; }
 -keep class org.mozilla.classfile.ClassFileWriter
 -dontwarn org.mozilla.javascript.tools.**
--dontwarn javax.script.**
--dontwarn java.beans.**
 -dontwarn org.jsoup.**
 -dontwarn com.google.re2j.**
 -dontwarn jdk.dynalink.**
@@ -94,3 +79,12 @@
 # fields by name over JNI (OnnxTensor, TensorInfo, OnnxJavaType, OrtException...). Renamed by R8,
 # the first analysis aborted the process (native crash, dev 3135, the first minified build with it).
 -keep class ai.onnxruntime.** { *; }
+
+# Strip verbose logs and Kotlin parameter null-check string constants in release builds.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+}
+-assumenosideeffects class kotlin.jvm.internal.Intrinsics {
+    public static void checkNotNullParameter(java.lang.Object, java.lang.String);
+    public static void checkParameterIsNotNull(java.lang.Object, java.lang.String);
+}

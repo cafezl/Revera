@@ -124,20 +124,28 @@ object SpotifyCode {
                 val codeH = side * code.height / code.width.coerceAtLeast(1)
                 val h = pad + (if (cover != null) side + 60 else 0) + codeH + pad
                 val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                val c = Canvas(out)
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                c.drawColor(background.toArgb())
-                var y = pad.toFloat()
-                if (cover != null) {
-                    val src = if (cover.config == Bitmap.Config.HARDWARE) cover.copy(Bitmap.Config.ARGB_8888, false) else cover
-                    c.drawBitmap(src, null, RectF(((w - side) / 2).toFloat(), y, ((w + side) / 2).toFloat(), y + side), paint)
-                    y += side + 60
+                var coverCopy: Bitmap? = null
+                var codeCopy: Bitmap? = null
+                try {
+                    val c = Canvas(out)
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                    c.drawColor(background.toArgb())
+                    var y = pad.toFloat()
+                    if (cover != null) {
+                        val src = if (cover.config == Bitmap.Config.HARDWARE) cover.copy(Bitmap.Config.ARGB_8888, false).also { coverCopy = it } else cover
+                        c.drawBitmap(src, null, RectF(((w - side) / 2).toFloat(), y, ((w + side) / 2).toFloat(), y + side), paint)
+                        y += side + 60
+                    }
+                    val codeSrc = if (code.config == Bitmap.Config.HARDWARE) code.copy(Bitmap.Config.ARGB_8888, false).also { codeCopy = it } else code
+                    c.drawBitmap(codeSrc, null, RectF(((w - side) / 2).toFloat(), y, ((w + side) / 2).toFloat(), y + codeH), paint)
+                    val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+                    dir.listFiles()?.forEach { it.delete() }
+                    File(dir, "spotify_code.png").also { f -> f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+                } finally {
+                    out.recycle()
+                    coverCopy?.recycle()
+                    codeCopy?.recycle()
                 }
-                val codeSrc = if (code.config == Bitmap.Config.HARDWARE) code.copy(Bitmap.Config.ARGB_8888, false) else code
-                c.drawBitmap(codeSrc, null, RectF(((w - side) / 2).toFloat(), y, ((w + side) / 2).toFloat(), y + codeH), paint)
-                val dir = File(context.cacheDir, "shared").apply { mkdirs() }
-                dir.listFiles()?.forEach { it.delete() }
-                File(dir, "spotify_code.png").also { f -> f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) } }
             }.getOrNull()
         } ?: return
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -153,6 +161,10 @@ object SpotifyCode {
         context.startActivity(Intent.createChooser(send, context.getString(R.string.action_share_label)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
+
+private val CodeCardShape = RoundedCornerShape(16.dp)
+private val CodeCoverShape = RoundedCornerShape(6.dp)
+private val CodeActionShape = RoundedCornerShape(8.dp)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalGlideComposeApi::class)
 @Composable
@@ -171,11 +183,11 @@ fun SpotifyCodeSheet(target: ShareTarget, onDismiss: () -> Unit) {
             // The card: cover, name, and the code under them, all on the cover's colour.
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth(0.82f).clip(RoundedCornerShape(16.dp)).background(background).padding(20.dp),
+                modifier = Modifier.fillMaxWidth(0.82f).clip(CodeCardShape).background(background).padding(20.dp),
             ) {
                 if (target.coverUri.isNotBlank()) GlideImage(
                     model = app.myspoti.host.android.Covers.large(target.coverUri), contentDescription = null, contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(6.dp)),
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(CodeCoverShape),
                 )
                 Text(target.title, color = text, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
@@ -194,7 +206,7 @@ fun SpotifyCodeSheet(target: ShareTarget, onDismiss: () -> Unit) {
             }
             // The link itself, under the code.
             Text(target.link, color = AppText.copy(alpha = 0.85f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 14.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(tone(0xFF2A2A2A))
+                modifier = Modifier.padding(top = 14.dp).fillMaxWidth().clip(CodeActionShape).background(tone(0xFF2A2A2A))
                     .clickable { copy(context, target.link) }.padding(horizontal = 14.dp, vertical = 12.dp))
             Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 16.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 ShareAction(Icons.Outlined.ContentCopy, stringResource(R.string.copy_link)) { copy(context, target.link); onDismiss() }
@@ -217,7 +229,7 @@ private fun copy(context: Context, link: String) {
 
 @Composable
 private fun ShareAction(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(96.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(vertical = 6.dp)) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(96.dp).clip(CodeActionShape).clickable(onClick = onClick).padding(vertical = 6.dp)) {
         Box(contentAlignment = Alignment.Center, modifier = Modifier.size(52.dp).clip(CircleShape).background(tone(0xFF2A2A2A))) {
             Icon(icon, contentDescription = null, tint = AppText, modifier = Modifier.size(24.dp))
         }

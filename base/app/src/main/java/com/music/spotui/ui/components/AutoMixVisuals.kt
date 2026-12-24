@@ -108,22 +108,21 @@ class MixPulse internal constructor() {
         val now = maxOf(at, clock.longValue)
         // The same ease whatever the screen's rate (a share per frame was twice as quick at 120 Hz).
         val dt = if (clock.longValue == 0L) 0f else ((now - clock.longValue) / 1e9f).coerceIn(0f, 0.1f)
-        val ease = { tau: Float -> 1f - kotlin.math.exp(-dt / tau) }
         if (target != null) {
             this.beat = beat
             // Eased towards the mix's own progress, never jumping on a skip or a seek.
-            squeeze += (target - squeeze) * ease(0.13f)
+            squeeze += (target - squeeze) * easeStep(dt, 0.13f)
             held = true; releaseAt = 0L
         } else {
             // After the mix the cover's beat fades out (it fell back to its size at once).
-            this.beat = if (beat >= this.beat) beat else (this.beat + (beat - this.beat) * ease(0.12f)).let { if (it < 0.002f) 0f else it }
+            this.beat = if (beat >= this.beat) beat else (this.beat + (beat - this.beat) * easeStep(dt, 0.12f)).let { if (it < 0.002f) 0f else it }
             if (held) {
                 // The mix is over (or was left): let go from where it is.
                 held = false
                 if (squeeze > 0.15f) { releaseAt = now; releaseFrom = squeeze; squeeze = 0f }
             }
             // A slight draw-in (a short mix) eases back instead of snapping to its size.
-            if (squeeze != 0f) squeeze = (squeeze * (1f - ease(0.13f))).let { if (kotlin.math.abs(it) < 0.002f) 0f else it }
+            if (squeeze != 0f) squeeze = (squeeze * (1f - easeStep(dt, 0.13f))).let { if (kotlin.math.abs(it) < 0.002f) 0f else it }
         }
         if (releaseAt != 0L && now - releaseAt >= RELEASE_NS) releaseAt = 0L
         clock.longValue = now
@@ -132,6 +131,9 @@ class MixPulse internal constructor() {
 
 private const val WAVE_NS = 1_300_000_000L
 private const val RELEASE_NS = 1_400_000_000L
+private val SpeedNoteShape = RoundedCornerShape(50)
+
+private fun easeStep(dt: Float, tau: Float): Float = 1f - kotlin.math.exp(-dt / tau)
 
 @Composable
 fun rememberMixPulse(cue: LocalPlayer.MixCue?): MixPulse? {
@@ -193,18 +195,19 @@ fun Modifier.mixWave(pulse: MixPulse?, color: Color, center: Offset = Offset(0.5
         drawContent()
         val t = pulse.wave() ?: return@drawWithContent
         val c = Offset(size.width * center.x, size.height * center.y)
-        val reach = kotlin.math.hypot(size.width.toDouble(), size.height.toDouble()).toFloat()
+        val reach = kotlin.math.hypot(size.width, size.height)
         val r = reach * easeOut(t)
-        val band = 140.dp.toPx() * (0.6f + 0.4f * t)
+        val halfBand = 70.dp.toPx() * (0.6f + 0.4f * t)
         val alpha = 0.22f * (1f - t) * (1f - t)
         if (r <= 1f || alpha <= 0.005f) return@drawWithContent
-        val outer = r + band / 2
-        val stop = { d: Float -> (d / outer).coerceIn(0f, 1f) }
+        val outer = r + halfBand
+        val innerStop = ((r - halfBand) / outer).coerceIn(0f, 1f)
+        val midStop = (r / outer).coerceIn(0f, 1f)
         drawCircle(
             Brush.radialGradient(
                 0f to Color.Transparent,
-                stop(r - band / 2) to Color.Transparent,
-                stop(r) to color.copy(alpha = alpha),
+                innerStop to Color.Transparent,
+                midStop to color.copy(alpha = alpha),
                 1f to Color.Transparent,
                 center = c, radius = outer,
             ),
@@ -235,7 +238,7 @@ fun PlaybackSpeedNote(tint: Color, accent: Color, modifier: Modifier = Modifier)
         stringResource(R.string.playback_speed_note, if (speed % 1f == 0f) "%.0f".format(speed) else "%.2f".format(speed).trimEnd('0')),
         color = tint, fontSize = 12.sp,
         modifier = modifier
-            .background(accent.copy(alpha = 0.16f), RoundedCornerShape(50))
+            .background(accent.copy(alpha = 0.16f), SpeedNoteShape)
             .clickable { com.music.spotui.data.preferences.EqualizerPref.setSpeed(ctx, 1f) }
             .padding(horizontal = 10.dp, vertical = 4.dp),
     )

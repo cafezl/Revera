@@ -38,12 +38,16 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.palette.graphics.Palette
 import kotlinx.coroutines.launch
 import com.bumptech.glide.Glide
@@ -130,10 +134,13 @@ fun MeshGradientBackground(
     colorFadeMillis: Int = 1400,
 ) {
     val reduceAnimation = rememberReduceMotion()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
 
-    val tuned = (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
-        .take(4)
-        .map { it.tuned() }
+    val tuned = remember(palette) {
+        (palette.colors.ifEmpty { FallbackColors } + FallbackColors)
+            .take(4)
+            .map { it.tuned() }
+    }
 
     // Each colour slot crossfades independently when the track (palette) changes,
     // unless animations are off, in which case colours snap straight to target.
@@ -146,25 +153,33 @@ fun MeshGradientBackground(
     // Read in the draw lambda, not here: an Animatable read during draw
     // invalidates only the drawing, leaving composition out of the loop.
     val phase = remember { Animatable(0f) }
-    LaunchedEffect(trackKey, reduceAnimation, continuous, animated) {
-        when {
-            !animated || reduceAnimation -> phase.snapTo(0f)
-            // A full turn at a time, restarted rather than looped with an
-            // infinite spec: the blobs' speeds are irrational multiples of each
-            // other, so the pattern never repeats, and a linear phase keeps the
-            // orbit even instead of easing to a halt each lap.
-            continuous -> while (isActive) {
-                phase.animateTo(
-                    targetValue = phase.value + (2 * PI).toFloat(),
-                    animationSpec = tween(driftMillis * 4, easing = LinearEasing),
+    LaunchedEffect(trackKey, reduceAnimation, continuous, animated, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            when {
+                !animated || reduceAnimation -> phase.snapTo(0f)
+                // A full turn at a time, restarted rather than looped with an
+                // infinite spec: the blobs' speeds are irrational multiples of each
+                // other, so the pattern never repeats, and a linear phase keeps the
+                // orbit even instead of easing to a halt each lap.
+                continuous -> while (isActive) {
+                    phase.animateTo(
+                        targetValue = phase.value + (2 * PI).toFloat(),
+                        animationSpec = tween(driftMillis * 4, easing = LinearEasing),
+                    )
+                }
+                else -> phase.animateTo(
+                    targetValue = phase.value + DRIFT_RADIANS,
+                    animationSpec = tween(driftMillis, easing = FastOutSlowInEasing),
                 )
             }
-            else -> phase.animateTo(
-                targetValue = phase.value + DRIFT_RADIANS,
-                animationSpec = tween(driftMillis, easing = FastOutSlowInEasing),
-            )
         }
     }
+
+    // Cache radial gradient brushes per blob keyed by (color, radius) and translate
+    // the canvas per frame so settled-color drift frames allocate no Brush or Shader.
+    val cachedColors = remember { LongArray(4) { -1L } }
+    val cachedRadii = remember { FloatArray(4) { Float.NaN } }
+    val cachedBrushes = remember { arrayOfNulls<Brush>(4) }
 
     // Scale up slightly so the blur's clamped edges never show, then blur the
     // whole layer (RenderEffect, API 31+; a no-op below — the radial falloff
@@ -186,24 +201,32 @@ fun MeshGradientBackground(
             .blur(blurRadius),
     ) {
         val drift = phase.value
+        val radius = size.maxDimension * 0.68f
 
         animatedColors.forEachIndexed { index, colorState ->
             val color = colorState.value
-            val anchor = MeshAnchors[index]
-            val center = Offset(
-                x = (anchor.x + 0.16f * cos(drift * MeshSpeeds[index] + index * 1.7f)) * size.width,
-                y = (anchor.y + 0.16f * sin(drift * MeshSpeeds[index] * 0.9f + index * 2.3f)) * size.height,
-            )
-            val radius = size.maxDimension * 0.68f
-            drawCircle(
+            val colorBits = color.value.toLong()
+            var brush = cachedBrushes[index]
+            if (brush == null || cachedColors[index] != colorBits || cachedRadii[index] != radius) {
                 brush = Brush.radialGradient(
                     colors = listOf(color.copy(alpha = 0.94f), color.copy(alpha = 0f)),
-                    center = center,
+                    center = Offset.Zero,
                     radius = radius,
-                ),
-                radius = radius,
-                center = center,
-            )
+                )
+                cachedColors[index] = colorBits
+                cachedRadii[index] = radius
+                cachedBrushes[index] = brush
+            }
+            val anchor = MeshAnchors[index]
+            val cx = (anchor.x + 0.16f * cos(drift * MeshSpeeds[index] + index * 1.7f)) * size.width
+            val cy = (anchor.y + 0.16f * sin(drift * MeshSpeeds[index] * 0.9f + index * 2.3f)) * size.height
+            translate(left = cx, top = cy) {
+                drawCircle(
+                    brush = brush,
+                    radius = radius,
+                    center = Offset.Zero,
+                )
+            }
         }
 
         // Gentle scrim so white text stays legible over bright art.
@@ -226,12 +249,15 @@ const val MESH_CYCLE_MILLIS = 3_600
 @Composable
 fun cyclingMeshPalette(palettes: List<MeshPalette>, stepMillis: Int = MESH_CYCLE_MILLIS): MeshPalette {
     val reduceAnimation = rememberReduceMotion()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var step by remember { mutableIntStateOf(0) }
-    LaunchedEffect(reduceAnimation, stepMillis) {
+    LaunchedEffect(reduceAnimation, stepMillis, lifecycle) {
         if (reduceAnimation) return@LaunchedEffect
-        while (isActive) {
-            delay(stepMillis.toLong())
-            step++
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (isActive) {
+                delay(stepMillis.toLong())
+                step++
+            }
         }
     }
     return palettes[step % palettes.size]
@@ -257,7 +283,11 @@ fun rememberArtworkColors(imageUrl: String?): MeshPalette {
             // small copy of its own: Glide may recycle its bitmap once the target is cleared.
             val small = Bitmap.createScaledBitmap(bitmap, PALETTE_PX, PALETTE_PX, true)
             job = scope.launch(kotlinx.coroutines.Dispatchers.Default) {
-                val colors = artworkMeshColors(small)
+                val colors = try {
+                    artworkMeshColors(small)
+                } finally {
+                    if (small !== bitmap) small.recycle()
+                }
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { palette = MeshPalette(colors) }
             }
         }

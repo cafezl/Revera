@@ -7,7 +7,9 @@ private val OLD_PLAYLIST_URI = Regex("^spotify:user:[^:]+:playlist:([A-Za-z0-9]+
  * (older playlists, some of Spotify's own): that was read as a user, and the playlist left out of
  * the library and the pickers (reported: playlists, Wrapped among them, missing).
  */
-fun canonicalUri(uri: Uri): Uri = OLD_PLAYLIST_URI.find(uri)?.let { "spotify:playlist:" + it.groupValues[1] } ?: uri
+fun canonicalUri(uri: Uri): Uri =
+    if (!uri.startsWith("spotify:user:")) uri
+    else OLD_PLAYLIST_URI.find(uri)?.let { "spotify:playlist:" + it.groupValues[1] } ?: uri
 
 /** What a uri points to. */
 enum class MediaKind {

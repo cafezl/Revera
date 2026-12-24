@@ -120,23 +120,31 @@ class PlaybackCache(context: Context) {
 
     private fun trimIntroDirLocked() {
         val introCap = (settings.current.maxBytes / 4L).coerceAtLeast(32L * 1024L * 1024L)
-        val files = introDir.listFiles()?.filter { it.isFile } ?: return
-        var total = files.sumOf { it.length() }
+        val rawFiles = introDir.listFiles() ?: return
+        var total = 0L
+        val entries = ArrayList<IntroEntry>(rawFiles.size)
+        for (file in rawFiles) {
+            if (!file.isFile) continue
+            val len = file.length()
+            total += len
+            entries.add(IntroEntry(file, len, file.lastModified(), signals.score(file.nameWithoutExtension)))
+        }
         if (total <= introCap) return
 
         // Drop lowest-affinity intros first, oldest modified time breaks ties.
-        val sorted = files.sortedWith(
-            compareBy<File>(
-                { signals.score(it.nameWithoutExtension) },
-                { it.lastModified() },
-            )
-        )
-        for (file in sorted) {
+        entries.sortWith(compareBy<IntroEntry>({ it.score }, { it.lastModified }))
+        for (entry in entries) {
             if (total <= introCap) break
-            val len = file.length()
-            if (file.delete()) total -= len
+            if (entry.file.delete()) total -= entry.length
         }
     }
+
+    private class IntroEntry(
+        val file: File,
+        val length: Long,
+        val lastModified: Long,
+        val score: Double,
+    )
 
     private fun dirSizeBytes(dir: File): Long {
         if (!dir.exists()) return 0L

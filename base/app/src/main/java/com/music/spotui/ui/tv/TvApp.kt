@@ -25,6 +25,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
@@ -182,14 +183,22 @@ fun TvApp() {
 /** The page of [tab] under the floating bar of tabs. */
 @Composable
 internal fun TvFrame(tab: TvTab, onSelect: (TvTab) -> Unit, page: @Composable () -> Unit) {
-    val labels = mapOf(
-        TvTab.Home to stringResource(R.string.navigationbar_musicappitems_home_title),
-        TvTab.Library to stringResource(R.string.aa_library),
-        TvTab.Search to stringResource(R.string.navigationbar_musicappitems_search_title),
-        TvTab.Extensions to stringResource(R.string.extensions_title),
-        TvTab.NowPlaying to stringResource(R.string.immersive_shell_now_playing),
-        TvTab.Settings to stringResource(R.string.tv_tab_settings),
-    )
+    val homeLabel = stringResource(R.string.navigationbar_musicappitems_home_title)
+    val libraryLabel = stringResource(R.string.aa_library)
+    val searchLabel = stringResource(R.string.navigationbar_musicappitems_search_title)
+    val extensionsLabel = stringResource(R.string.extensions_title)
+    val nowPlayingLabel = stringResource(R.string.immersive_shell_now_playing)
+    val settingsLabel = stringResource(R.string.tv_tab_settings)
+    val labels = remember(homeLabel, libraryLabel, searchLabel, extensionsLabel, nowPlayingLabel, settingsLabel) {
+        mapOf(
+            TvTab.Home to homeLabel,
+            TvTab.Library to libraryLabel,
+            TvTab.Search to searchLabel,
+            TvTab.Extensions to extensionsLabel,
+            TvTab.NowPlaying to nowPlayingLabel,
+            TvTab.Settings to settingsLabel,
+        )
+    }
     Box(Modifier.fillMaxSize().background(TvBg)) {
         // The player runs under the bar to the top of the screen; the other pages start below it.
         Box(Modifier.fillMaxSize().padding(top = if (tab == TvTab.NowPlaying) 0.dp else TvBarHeight)) { page() }
@@ -215,24 +224,37 @@ private fun TvHome(onOpen: (TvPage) -> Unit) {
  * then the shelves as Jetcaster's Catalog: the first one in big cards, an untitled one named
  * [greeting]; each row gives the focus back to the card it last had (focusRestorer).
  */
+private data class TvHomeEntry(val item: HomeItem, val page: TvPage)
+private data class TvHomeSection(val title: String, val entries: List<TvHomeEntry>)
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvHomeShelves(greeting: String, feedSections: List<HomeSection>, onOpen: (TvPage) -> Unit) {
     val likedName = stringResource(R.string.collection_liked_songs_title)
     val homeName = stringResource(R.string.navigationbar_musicappitems_home_title)
-    val kinds = TvKinds(stringResource(R.string.album), stringResource(R.string.assisted_curation_search_playlist),
-        stringResource(R.string.artist_subtitle), stringResource(R.string.album_type_podcast))
+    val albumKind = stringResource(R.string.album)
+    val playlistKind = stringResource(R.string.assisted_curation_search_playlist)
+    val artistKind = stringResource(R.string.artist_subtitle)
+    val podcastKind = stringResource(R.string.album_type_podcast)
+    val kinds = remember(albumKind, playlistKind, artistKind, podcastKind) {
+        TvKinds(albumKind, playlistKind, artistKind, podcastKind)
+    }
     val sections = remember(feedSections, likedName) {
         feedSections.withoutDj()
-            .map { s -> s.copy(items = s.items.filter { it.page(likedName) != null }) }
-            .filter { it.items.isNotEmpty() }
+            .mapNotNull { s ->
+                val resolved = s.items.mapNotNull { item -> item.page(likedName)?.let { TvHomeEntry(item, it) } }
+                if (resolved.isEmpty()) null else TvHomeSection(s.title, resolved)
+            }
     }
-    val featured = remember(sections) { sections.firstOrNull()?.items?.take(5).orEmpty() }
+    val featured = remember(sections) { sections.firstOrNull()?.entries?.take(5).orEmpty() }
+    val heroItems = remember(featured, kinds) {
+        featured.map { (item, _) -> TvHeroItem(item.name, item.subtitleText(), kinds.of(item), item.imageUrl) }
+    }
     val first = remember { FocusRequester() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 16.dp, bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(TvSpace.section - 12.dp)) {
-        if (featured.isNotEmpty()) item(key = "featured") {
-            TvHero(featured.map { TvHeroItem(it.name, it.subtitleText(), kinds.of(it), it.imageUrl) },
-                Modifier.padding(horizontal = TvSpace.start).focusRequester(first)) { i -> featured.getOrNull(i)?.page(likedName)?.let(onOpen) }
+        if (heroItems.isNotEmpty()) item(key = "featured") {
+            TvHero(heroItems,
+                Modifier.padding(horizontal = TvSpace.start).focusRequester(first)) { i -> featured.getOrNull(i)?.page?.let(onOpen) }
         }
         itemsIndexed(sections, key = { i, s -> "$i:${s.title}" }) { i, section ->
             val lead = i == 0
@@ -241,9 +263,8 @@ internal fun TvHomeShelves(greeting: String, feedSections: List<HomeSection>, on
                 TvSectionTitle(title, Modifier.padding(start = TvSpace.start))
                 LazyRow(Modifier.focusRestorer(), contentPadding = PaddingValues(horizontal = TvSpace.start, vertical = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(TvSpace.item)) {
-                    itemsIndexed(section.items, key = { j, it -> "$j:${it.name}:${it.imageUrl}" }) { j, item ->
-                        val focus = if (featured.isEmpty() && lead && j == 0) Modifier.focusRequester(first) else Modifier
-                        val page = item.page(likedName) ?: return@itemsIndexed
+                    itemsIndexed(section.entries, key = { j, e -> "$j:${e.item.name}:${e.item.imageUrl}" }) { j, (item, page) ->
+                        val focus = if (heroItems.isEmpty() && lead && j == 0) Modifier.focusRequester(first) else Modifier
                         if (lead) TvGradientCard(item.name, item.subtitleText(), item.imageUrl, TvSpace.cardMedium, focus) { onOpen(page) }
                         else TvAlbumCard(item.name, item.subtitleText(), item.imageUrl, 156.dp, round = item is HomeItem.Artist, modifier = focus) { onOpen(page) }
                     }
@@ -388,6 +409,9 @@ private fun SearchResults.isEmpty() = songs.isEmpty() && albums.isEmpty() && art
 
 @Composable
 internal fun TvSearchResults(f: SearchResults, onOpen: (TvPage) -> Unit, onSong: (SongsModel) -> Unit) {
+    val artists = remember(f) { f.artists.filter { it.id.isNotBlank() } }
+    val albums = remember(f) { f.albums.filter { it.spotifyId.isNotBlank() } }
+    val shows = remember(f) { if (Features.PODCASTS) f.shows.filter { it.id.isNotBlank() } else emptyList() }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 60.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         if (f.songs.isNotEmpty()) item("songs") {
             Column(Modifier.padding(horizontal = TvSpace.start)) {
@@ -400,7 +424,6 @@ internal fun TvSearchResults(f: SearchResults, onOpen: (TvPage) -> Unit, onSong:
                 }
             }
         }
-        val artists = f.artists.filter { it.id.isNotBlank() }
         if (artists.isNotEmpty()) item("artists") {
             TvShelf(stringResource(R.string.assisted_curation_search_filter_artists)) {
                 itemsIndexed(artists, key = { i, a -> "$i:${a.id}" }) { _, a ->
@@ -408,7 +431,6 @@ internal fun TvSearchResults(f: SearchResults, onOpen: (TvPage) -> Unit, onSong:
                 }
             }
         }
-        val albums = f.albums.filter { it.spotifyId.isNotBlank() }
         if (albums.isNotEmpty()) item("albums") {
             TvShelf(stringResource(R.string.assisted_curation_search_filter_albums)) {
                 itemsIndexed(albums, key = { i, a -> "$i:${a.spotifyId}" }) { _, a ->
@@ -425,7 +447,6 @@ internal fun TvSearchResults(f: SearchResults, onOpen: (TvPage) -> Unit, onSong:
                 }
             }
         }
-        val shows = if (Features.PODCASTS) f.shows.filter { it.id.isNotBlank() } else emptyList()
         if (shows.isNotEmpty()) item("shows") {
             TvShelf(stringResource(R.string.assisted_curation_search_filter_podcasts)) {
                 itemsIndexed(shows, key = { i, sh -> "$i:${sh.id}" }) { _, sh ->
@@ -507,6 +528,10 @@ internal fun TvSongsPage(entry: LibraryEntry, p: ContextPageModel, onPlay: () ->
 /** The cover of a detail page: Jetcaster's thumbnail, a little smaller to fit a 540 dp high TV. */
 internal val TvDetailCover = 232.dp
 
+internal val TvRowFocusSpec = tween<Float>(150)
+private val TvButtonFillSpec = tween<Color>(150)
+private val TvPillButtonShape = RoundedCornerShape(50)
+
 /**
  * Play or Shuffle, as Jetcaster's ButtonWithIcon on tv-material's Button: a pill (Play in the
  * accent), light with dark words and a little larger when focused.
@@ -514,12 +539,17 @@ internal val TvDetailCover = 232.dp
 @Composable
 internal fun TvPillButton(icon: ImageVector, label: String, filled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "buttonFocus")
-    val container by animateColorAsState(when { focused -> TvOnSurface; filled -> TvAccent; else -> Color(0x29FFFFFF) }, tween(150), label = "buttonFill")
+    val fState = animateFloatAsState(if (focused) 1f else 0f, TvRowFocusSpec, label = "buttonFocus")
+    val containerState = animateColorAsState(when { focused -> TvOnSurface; filled -> TvAccent; else -> Color(0x29FFFFFF) }, TvButtonFillSpec, label = "buttonFill")
     val content = if (focused) TvInverseOnSurface else Color.White
     Row(
-        modifier.graphicsLayer { val sc = 1f + 0.1f * f; scaleX = sc; scaleY = sc }
-            .clip(RoundedCornerShape(50)).background(container)
+        modifier.graphicsLayer {
+                val sc = 1f + 0.1f * fState.value
+                scaleX = sc
+                scaleY = sc
+            }
+            .clip(TvPillButtonShape)
+            .drawBehind { drawRect(containerState.value) }
             .onFocusChanged { focused = it.isFocused }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
             .padding(start = 16.dp, end = 20.dp, top = 10.dp, bottom = 10.dp),
@@ -528,38 +558,6 @@ internal fun TvPillButton(icon: ImageVector, label: String, filled: Boolean, mod
         Icon(icon, null, tint = content, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(6.dp))
         Text(label, style = TvType.titleSmall, color = content, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-/**
- * One song as tv-material's ListItem: its number (or cover), title and artist, and its length;
- * focused, the row turns light with dark words and the number becomes a play sign.
- */
-@Composable
-internal fun TvSongRow(s: SongsModel, number: Int?, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    val f by animateFloatAsState(if (focused) 1f else 0f, tween(150), label = "rowFocus")
-    val fg = if (focused) TvInverseOnSurface else Color.White
-    val sub = if (focused) TvInverseOnSurface.copy(alpha = 0.7f) else TvSubtle
-    Row(
-        Modifier.fillMaxWidth()
-            .graphicsLayer { val sc = 1f + 0.02f * f; scaleX = sc; scaleY = sc }
-            .clip(RoundedCornerShape(8.dp)).background(TvOnSurface.copy(alpha = f))
-            .onFocusChanged { focused = it.isFocused }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (number != null) Box(Modifier.width(36.dp)) {
-            if (focused) Icon(Icons.Default.PlayArrow, null, tint = fg, modifier = Modifier.size(20.dp))
-            else Text("$number", style = TvType.bodyMedium, color = TvSubtle)
-        }
-        else TvCover(s.coverUri, Modifier.size(44.dp), RoundedCornerShape(6.dp), seed = s.title)
-        Column(Modifier.weight(1f).padding(start = if (number == null) 14.dp else 0.dp)) {
-            Text(s.title, style = TvType.bodyLarge, fontWeight = FontWeight.Medium, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(s.singer, style = TvType.bodySmall, color = sub, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (s.durationMs > 0) Text(formatMs(s.durationMs.toLong()), style = TvType.bodySmall, color = sub, modifier = Modifier.padding(start = 16.dp))
     }
 }
 
@@ -587,7 +585,9 @@ private fun LibraryEntry.page(): TvPage = when {
 
 internal fun formatMs(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
-    return "%d:%02d".format(s / 60, s % 60)
+    val m = s / 60
+    val sec = s % 60
+    return if (sec < 10) "$m:0$sec" else "$m:$sec"
 }
 
 private fun play(song: SongsModel, contextUri: String?, songs: List<SongsModel>) {

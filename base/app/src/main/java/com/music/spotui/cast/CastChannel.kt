@@ -29,11 +29,11 @@ class CastChannel(
     private val onClosed: (Throwable?) -> Unit,
 ) {
     /** The id Myspoti speaks under on this connection. */
-    val sender = "sender-myspoti-" + Integer.toHexString(java.security.SecureRandom().nextInt())
+    val sender = "sender-myspoti-" + Integer.toHexString(sharedRandom.nextInt())
     private lateinit var socket: SSLSocket
     private lateinit var out: BufferedOutputStream
     @Volatile private var closed = false
-    @Volatile private var lastHeard = 0L
+    @Volatile private var lastHeardNs = 0L
     private val beat = Executors.newSingleThreadScheduledExecutor { Thread(it, "cast-heartbeat").apply { isDaemon = true } }
     private var beating: ScheduledFuture<*>? = null
 
@@ -42,8 +42,7 @@ class CastChannel(
 
     /** Connects (blocks, at most [timeoutMs]), says CONNECT to the device and starts reading and the heartbeat. */
     fun open(timeoutMs: Int = 5000) {
-        val ctx = SSLContext.getInstance("TLS").apply { init(null, arrayOf(AnyCertificate), java.security.SecureRandom()) }
-        val s = ctx.socketFactory.createSocket() as SSLSocket
+        val s = sharedSslContext.socketFactory.createSocket() as SSLSocket
         try {
             s.connect(InetSocketAddress(host, port), timeoutMs)
             // The handshake is bounded too: a device that accepts and stays silent must not hold the caller.
@@ -58,32 +57,39 @@ class CastChannel(
         }
         socket = s
         out = BufferedOutputStream(s.outputStream)
-        lastHeard = System.currentTimeMillis()
+        lastHeardNs = System.nanoTime()
         send(CastProtocol.RECEIVER, CastProtocol.NS_CONNECTION, CastProtocol.connect())
         Thread({ readLoop(DataInputStream(s.inputStream.buffered())) }, "cast-read").apply { isDaemon = true }.start()
         beating = beat.scheduleWithFixedDelay({
             if (closed) return@scheduleWithFixedDelay
-            // Nothing heard for long (each PING is answered): the device or the Wi-Fi is gone.
-            if (System.currentTimeMillis() - lastHeard > 20_000) { close(java.io.IOException("no answer for 20 s")); return@scheduleWithFixedDelay }
-            runCatching { send(CastProtocol.RECEIVER, CastProtocol.NS_HEARTBEAT, CastProtocol.type("PING")) }
+            if (System.nanoTime() - lastHeardNs > HEARTBEAT_TIMEOUT_NS) {
+                close(java.io.IOException("no answer for 20 s"))
+                return@scheduleWithFixedDelay
+            }
+            runCatching { sendRaw(CastProtocol.RECEIVER, CastProtocol.NS_HEARTBEAT, PING_PAYLOAD) }
         }, 5, 5, TimeUnit.SECONDS)
     }
 
     fun send(destination: String, namespace: String, json: JSONObject) {
+        sendRaw(destination, namespace, json.toString())
+    }
+
+    private fun sendRaw(destination: String, namespace: String, payload: String) {
         if (closed) throw java.io.IOException("cast: connection closed")
-        val m = CastMessage(sender, destination, namespace, json.toString())
+        val m = CastMessage(sender, destination, namespace, payload)
         synchronized(this) { CastMessage.write(out, m) }
     }
 
     private fun readLoop(input: DataInputStream) {
+        val scratch = ByteArray(4096)
         try {
             while (!closed) {
-                val m = CastMessage.read(input)
-                lastHeard = System.currentTimeMillis()
+                val m = CastMessage.read(input, scratch)
+                lastHeardNs = System.nanoTime()
                 if (m.binary != null) continue
                 val json = runCatching { JSONObject(m.payload) }.getOrNull() ?: continue
                 if (m.namespace == CastProtocol.NS_HEARTBEAT) {
-                    if (json.optString("type") == "PING") runCatching { send(m.source, CastProtocol.NS_HEARTBEAT, CastProtocol.type("PONG")) }
+                    if (json.optString("type") == "PING") runCatching { sendRaw(m.source, CastProtocol.NS_HEARTBEAT, PONG_PAYLOAD) }
                     continue
                 }
                 onMessage(m, json)
@@ -99,7 +105,7 @@ class CastChannel(
         closed = true
         beating?.cancel(false)
         beat.shutdown()
-        if (why == null) runCatching { synchronized(this) { CastMessage.write(out, CastMessage(sender, CastProtocol.RECEIVER, CastProtocol.NS_CONNECTION, CastProtocol.type("CLOSE").toString())) } }
+        if (why == null) runCatching { synchronized(this) { CastMessage.write(out, CastMessage(sender, CastProtocol.RECEIVER, CastProtocol.NS_CONNECTION, CLOSE_PAYLOAD)) } }
         runCatching { socket.close() }
         onClosed(why)
     }
@@ -109,5 +115,16 @@ class CastChannel(
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+    }
+
+    private companion object {
+        const val HEARTBEAT_TIMEOUT_NS = 20_000_000_000L
+        const val PING_PAYLOAD = "{\"type\":\"PING\"}"
+        const val PONG_PAYLOAD = "{\"type\":\"PONG\"}"
+        const val CLOSE_PAYLOAD = "{\"type\":\"CLOSE\"}"
+        val sharedRandom = java.security.SecureRandom()
+        val sharedSslContext: SSLContext by lazy {
+            SSLContext.getInstance("TLS").apply { init(null, arrayOf(AnyCertificate), sharedRandom) }
+        }
     }
 }

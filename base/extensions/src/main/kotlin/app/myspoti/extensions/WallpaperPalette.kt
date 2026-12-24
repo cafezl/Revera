@@ -33,7 +33,7 @@ object WallpaperPalette {
             val s = (mx - mn).toDouble() / mx
             if (s < MIN_SATURATION || v < MIN_VALUE) continue
             val w = s * v
-            val bucket = (hue(r, g, b) / (360.0 / BUCKETS)).toInt().coerceIn(0, BUCKETS - 1)
+            val bucket = (hue(r, g, b, mx, mn) / (360.0 / BUCKETS)).toInt().coerceIn(0, BUCKETS - 1)
             weight[bucket] += w; sumR[bucket] += r * w; sumG[bucket] += g * w; sumB[bucket] += b * w
         }
         if (seen == 0) return null
@@ -72,7 +72,16 @@ object WallpaperPalette {
     /** Less coloured than this share of the sample: the wallpaper has no colour to follow. */
     private const val MIN_COLOURFUL = 0.02
 
-    private fun hue(r: Int, g: Int, b: Int): Double = hsl(r, g, b).first
+    private fun hue(r: Int, g: Int, b: Int, mx: Int, mn: Int): Double {
+        val d = (mx - mn).toDouble()
+        if (d == 0.0) return 0.0
+        val h = when (mx) {
+            r -> ((g - b) / d) % 6.0
+            g -> (b - r) / d + 2.0
+            else -> (r - g) / d + 4.0
+        } * 60.0
+        return if (h < 0.0) h + 360.0 else h
+    }
 
     private fun hsl(r: Int, g: Int, b: Int): Triple<Double, Double, Double> {
         val rf = r / 255.0; val gf = g / 255.0; val bf = b / 255.0

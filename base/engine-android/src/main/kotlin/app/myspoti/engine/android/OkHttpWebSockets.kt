@@ -56,6 +56,7 @@ class OkHttpWebSockets(client: OkHttpClient? = null) : WebSockets {
             opened.await()
         } catch (t: Throwable) {
             ws.cancel()
+            frames.close()
             throw t
         }
         return object : WebSocketConnection {

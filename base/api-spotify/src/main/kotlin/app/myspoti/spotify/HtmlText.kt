@@ -1,15 +1,19 @@
 package app.myspoti.spotify
 
+private val HTML_BREAK = Regex("<br\\s*/?>|</p\\s*>|</div\\s*>|</li\\s*>", RegexOption.IGNORE_CASE)
+private val HTML_TAG = Regex("<[^>]+>")
+private val MULTI_NEWLINE = Regex("\n{3,}")
+
 /**
  * Spotify sends some descriptions (artist biographies, audiobooks) as small HTML snippets. This is
  * the pure-Kotlin counterpart of Android's `Html.fromHtml(...).toString()`, which this module cannot
  * use: line breaks keep their place, other tags go, and entities are decoded.
  */
-fun stripHtml(html: String): String =
-    decodeHtmlEntities(
-        html.replace(Regex("<br\\s*/?>|</p\\s*>|</div\\s*>|</li\\s*>", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("<[^>]+>"), ""),
-    ).replace(Regex("\n{3,}"), "\n\n").trim()
+fun stripHtml(html: String): String {
+    val noTags = if ('<' in html) html.replace(HTML_BREAK, "\n").replace(HTML_TAG, "") else html
+    val decoded = decodeHtmlEntities(noTags)
+    return (if ("\n\n\n" in decoded) decoded.replace(MULTI_NEWLINE, "\n\n") else decoded).trim()
+}
 
 private val ENTITY = Regex("&(#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[A-Za-z][A-Za-z0-9]{1,9});")
 
@@ -21,7 +25,7 @@ fun decodeHtmlEntities(text: String): String {
         if (body[0] == '#') {
             val code = if (body[1] == 'x' || body[1] == 'X') body.substring(2).toIntOrNull(16) else body.substring(1).toIntOrNull()
             if (code != null && code in 1..0x10FFFF && code !in 0xD800..0xDFFF) String(Character.toChars(code)) else m.value
-        } else NAMED[body]?.let { String(Character.toChars(it)) } ?: m.value
+        } else NAMED[body] ?: m.value
     }
 }
 
@@ -35,13 +39,14 @@ private val GREEK_UPPER = "Alpha Beta Gamma Delta Epsilon Zeta Eta Theta Iota Ka
 private val GREEK_UPPER_2 = "Sigma Tau Upsilon Phi Chi Psi Omega".split(' ')
 private val GREEK_LOWER = "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigmaf sigma tau upsilon phi chi psi omega".split(' ')
 
-private val NAMED: Map<String, Int> = buildMap {
-    put("quot", 34); put("amp", 38); put("apos", 39); put("lt", 60); put("gt", 62)
-    LATIN1.forEachIndexed { i, n -> put(n, 0xA0 + i) }
-    GREEK_UPPER.forEachIndexed { i, n -> put(n, 913 + i) }
-    GREEK_UPPER_2.forEachIndexed { i, n -> put(n, 931 + i) }
-    GREEK_LOWER.forEachIndexed { i, n -> put(n, 945 + i) }
-    putAll(mapOf(
+private val NAMED: Map<String, String> = buildMap {
+    fun putCode(name: String, code: Int) { put(name, String(Character.toChars(code))) }
+    putCode("quot", 34); putCode("amp", 38); putCode("apos", 39); putCode("lt", 60); putCode("gt", 62)
+    LATIN1.forEachIndexed { i, n -> putCode(n, 0xA0 + i) }
+    GREEK_UPPER.forEachIndexed { i, n -> putCode(n, 913 + i) }
+    GREEK_UPPER_2.forEachIndexed { i, n -> putCode(n, 931 + i) }
+    GREEK_LOWER.forEachIndexed { i, n -> putCode(n, 945 + i) }
+    mapOf(
         "OElig" to 338, "oelig" to 339, "Scaron" to 352, "scaron" to 353, "Yuml" to 376, "fnof" to 402, "circ" to 710, "tilde" to 732,
         "ensp" to 8194, "emsp" to 8195, "thinsp" to 8201, "zwnj" to 8204, "zwj" to 8205, "lrm" to 8206, "rlm" to 8207,
         "ndash" to 8211, "mdash" to 8212, "lsquo" to 8216, "rsquo" to 8217, "sbquo" to 8218, "ldquo" to 8220, "rdquo" to 8221,
@@ -50,5 +55,5 @@ private val NAMED: Map<String, Int> = buildMap {
         "larr" to 8592, "uarr" to 8593, "rarr" to 8594, "darr" to 8595, "harr" to 8596, "minus" to 8722, "infin" to 8734,
         "asymp" to 8776, "ne" to 8800, "equiv" to 8801, "le" to 8804, "ge" to 8805, "radic" to 8730, "sum" to 8721, "part" to 8706,
         "spades" to 9824, "clubs" to 9827, "hearts" to 9829, "diams" to 9830, "loz" to 9674, "thetasym" to 977, "upsih" to 978, "piv" to 982,
-    ))
+    ).forEach { (k, v) -> putCode(k, v) }
 }

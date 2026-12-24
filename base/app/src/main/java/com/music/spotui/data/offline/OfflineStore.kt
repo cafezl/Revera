@@ -156,6 +156,8 @@ object OfflineStore {
 
     /** Downloaded songs by Spotify track id; every screen reads this. */
     val tracks: SnapshotStateMap<String, OfflineTrack> = mutableStateMapOf()
+    private val localIdToTrackId = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    @Volatile private var indexKnownComplete = false
     /** Songs in the download queue, or whose last attempt did not succeed. */
     val status: SnapshotStateMap<String, OfflineStatus> = mutableStateMapOf()
     /** The download sources a [OfflineStatus.Failed] song waits for (not answering, inactive, still starting), by track id. */
@@ -205,6 +207,8 @@ object OfflineStore {
     internal fun load(dir: File): List<File> {
         root = dir
         tracks.clear()
+        localIdToTrackId.clear()
+        indexKnownComplete = false
         audioDir.mkdirs(); coverDir.mkdirs()
         // The index lists only finished files; anything else in the folders is a leftover.
         // An index that cannot be read fully is never trusted to delete anything: the last
@@ -223,11 +227,15 @@ object OfflineStore {
         // A public file cannot be checked without All files access: the entry is kept rather
         // than dropped from the index (it comes back when access is granted again).
         val kept = list.filter { t -> (t.public && !isPublicAudio) || audioFile(t).isFile }
-        kept.forEach { tracks[it.trackId] = it }
+        kept.forEach {
+            tracks[it.trackId] = it
+            localIdToTrackId[localIdOf(it.trackId)] = it.trackId
+        }
         val names = kept.filter { !it.public }.map { it.file }.toSet()
         val publicNames = kept.filter { it.public }.map { it.file }.toSet()
         val covers = kept.map { it.cover }.toSet()
         if (read != null && read.complete && read.file == indexFile) {
+            indexKnownComplete = true
             if (kept.size != list.size) writeIndex()
             audioDir.listFiles()?.forEach { if (it.name !in names) it.delete() }
             if (isPublicAudio) publicSongDir.listFiles()?.forEach { if (it.name !in publicNames) it.delete() }
@@ -285,6 +293,7 @@ object OfflineStore {
     fun add(t: OfflineTrack) {
         synchronized(lock) {
             tracks[t.trackId] = t
+            localIdToTrackId[localIdOf(t.trackId)] = t.trackId
             status.remove(t.trackId)
             writeIndex()
         }
@@ -293,6 +302,7 @@ object OfflineStore {
     fun remove(trackId: String) {
         synchronized(lock) {
             val t = tracks.remove(trackId) ?: return
+            localIdToTrackId.remove(localIdOf(trackId))
             audioFile(t).delete()
             if (t.cover.isNotBlank()) File(coverDir, t.cover).delete()
             lyricsFile(trackId)?.delete()
@@ -305,6 +315,7 @@ object OfflineStore {
         synchronized(lock) {
             val all = tracks.values.toList()
             tracks.clear()
+            localIdToTrackId.clear()
             status.clear()
             audioDir.listFiles()?.forEach { it.delete() }
             // The indexed public files go even with the setting off; strays go when public mode is on.
@@ -365,7 +376,7 @@ object OfflineStore {
 
     /** The downloaded track a local id plays, or null for files outside the downloads. */
     fun byLocalId(id: Long): OfflineTrack? =
-        tracks.values.firstOrNull { localIdOf(it.trackId) == id }
+        localIdToTrackId[id]?.let { tracks[it] } ?: tracks.values.firstOrNull { localIdOf(it.trackId) == id }
 
     /** An index read from [file]; [complete] is false when some entries could not be read. */
     internal class IndexRead(val file: File, val tracks: List<OfflineTrack>, val complete: Boolean)
@@ -383,9 +394,13 @@ object OfflineStore {
     private fun writeIndex() {
         val a = JSONArray()
         tracks.values.forEach { a.put(it.toJson()) }
-        if (indexFile.exists() && readIndex(indexFile)?.complete == true) indexFile.copyTo(backupFile, overwrite = true)
+        if (indexFile.exists() && (indexKnownComplete || readIndex(indexFile)?.complete == true)) {
+            indexFile.copyTo(backupFile, overwrite = true)
+        }
         // A failed write keeps the last good index (and its backup) rather than a half-moved one.
-        runCatching { com.music.spotui.data.writeTextSafely(indexFile, a.toString()) }
-            .onFailure { AppLog.d("offline: index not saved: ${it.message}") }
+        runCatching {
+            com.music.spotui.data.writeTextSafely(indexFile, a.toString())
+            indexKnownComplete = true
+        }.onFailure { AppLog.d("offline: index not saved: ${it.message}") }
     }
 }

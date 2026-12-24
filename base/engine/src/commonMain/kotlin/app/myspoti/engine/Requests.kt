@@ -6,7 +6,6 @@ package app.myspoti.engine
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -18,6 +17,20 @@ import kotlinx.serialization.json.putJsonObject
  * compare them with the anonymised fixtures.
  */
 internal object Bodies {
+    private val EMPTY_ARRAY = JsonArray(emptyList())
+    private val MANIFEST_FORMATS_JSON = JsonArray(EngineConfig.MANIFEST_FORMATS.map(::JsonPrimitive))
+    private val HOBS_BODY = buildJsonObject {
+        put("member_type", "CONNECT_STATE")
+        putJsonObject("device") {
+            putJsonObject("device_info") {
+                putJsonObject("capabilities") {
+                    put("can_be_player", false)
+                    put("hidden", true)
+                    put("needs_full_player_state", true)
+                }
+            }
+        }
+    }
 
     /** `POST {spclient}/track-playback/v1/devices`. */
     fun register(config: EngineConfig, deviceId: String, connectionId: String, correlationId: String): JsonObject = buildJsonObject {
@@ -31,14 +44,14 @@ internal object Bodies {
                 put("disable_connect", false)
                 put("audio_podcasts", true)
                 put("video_playback", true)
-                putJsonArray("manifest_formats") { EngineConfig.MANIFEST_FORMATS.forEach { add(JsonPrimitive(it)) } }
+                put("manifest_formats", MANIFEST_FORMATS_JSON)
                 put("supports_preferred_media_type", true)
                 put("supports_playback_offsets", true)
                 put("supports_playback_speed", true)
             }
             put("device_id", deviceId)
             put("device_type", "computer")
-            putJsonObject("metadata") {}
+            put("metadata", EmptyJsonObject)
             put("model", "web_player")
             put("name", config.deviceName)
             put("platform_identifier", config.platformIdentifier)
@@ -54,18 +67,7 @@ internal object Bodies {
     }
 
     /** `PUT {spclient}/connect-state/v1/devices/hobs_{dev35}`: a hidden observer next to the player. */
-    fun hobs(): JsonObject = buildJsonObject {
-        put("member_type", "CONNECT_STATE")
-        putJsonObject("device") {
-            putJsonObject("device_info") {
-                putJsonObject("capabilities") {
-                    put("can_be_player", false)
-                    put("hidden", true)
-                    put("needs_full_player_state", true)
-                }
-            }
-        }
-    }
+    fun hobs(): JsonObject = HOBS_BODY
 
     class SubState(
         val speed: Int,
@@ -117,12 +119,12 @@ internal object Bodies {
     }
 
     /** `POST connect-state/v1/player/command/from/{dev}/to/{dev}` envelope. */
-    fun command(endpoint: String, commandId: String, fields: JsonObject = JsonObject(emptyMap())): JsonObject = buildJsonObject {
+    fun command(endpoint: String, commandId: String, fields: JsonObject = EmptyJsonObject): JsonObject = buildJsonObject {
         putJsonObject("command") {
             fields.forEach { (k, v) -> put(k, v) }
             putJsonObject("logging_params") {
-                putJsonArray("page_instance_ids") {}
-                putJsonArray("interaction_ids") {}
+                put("page_instance_ids", EMPTY_ARRAY)
+                put("interaction_ids", EMPTY_ARRAY)
                 put("command_id", commandId)
             }
             put("endpoint", endpoint)
@@ -146,7 +148,7 @@ internal object Bodies {
             else {
                 putJsonArray("pages") { add(buildJsonObject { putJsonArray("tracks") { order.forEach { u -> add(buildJsonObject { put("uri", u) }) } } }) }
             }
-            putJsonObject("metadata") {}
+            put("metadata", EmptyJsonObject)
         }
         putJsonObject("play_origin") {
             put("feature_identifier", feature)
@@ -186,5 +188,5 @@ internal object Bodies {
         put("message", message)
     }
 
-    fun emptyArray(): JsonArray = buildJsonArray {}
+    fun emptyArray(): JsonArray = EMPTY_ARRAY
 }

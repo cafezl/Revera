@@ -142,7 +142,17 @@ object RadioBrowserApi {
     suspend fun randomStations(limit: Int = 20): List<RadioStation> = withContext(Dispatchers.IO) {
         // is_https: only what plays is asked for, a few more than shown to make up for the duplicates dropped.
         val array = getArray(randomPath(limit + 15))
-        stations(array).distinctBy { it.stationUuid }.distinctBy { it.name.trim().lowercase() }.take(limit)
+        val out = ArrayList<RadioStation>(limit)
+        val seenIds = HashSet<String>(limit * 2)
+        val seenNames = HashSet<String>(limit * 2)
+        for (el in array) {
+            val st = station(el) ?: continue
+            if (seenIds.add(st.stationUuid) && seenNames.add(st.name.trim().lowercase())) {
+                out.add(st)
+                if (out.size >= limit) break
+            }
+        }
+        out
     }
 
     /**
@@ -256,7 +266,9 @@ object RadioBrowserApi {
             streamUrl = streamUrl,
             homepage = o.str("homepage").orEmpty(),
             favicon = o.str("favicon").orEmpty(),
-            tags = o.str("tags").orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() },
+            tags = o.str("tags").orEmpty().let { raw ->
+                if (raw.isBlank()) emptyList() else raw.split(',').mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+            },
             country = o.str("country").orEmpty(),
             countryCode = o.str("countrycode").orEmpty(),
             language = o.str("language").orEmpty(),

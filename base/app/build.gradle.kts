@@ -159,6 +159,16 @@ android {
             }
             excludes += "lib/x86/**"
         }
+        resources {
+            // Strip JVM debug probes, Gradle tooling metadata, and unused protobuf schemas from APKs.
+            excludes += setOf(
+                "DebugProbesKt.bin",
+                "kotlin-tooling-metadata.json",
+                "META-INF/INDEX.LIST",
+                "META-INF/DEPENDENCIES",
+                "**/*.proto",
+            )
+        }
     }
     compileOptions {
         // NewPipe uses Java 9–11 library APIs absent on Android 10–12L (e.g. toUnmodifiableList).
@@ -166,6 +176,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+composeCompiler {
+    stabilityConfigurationFiles.add(rootProject.layout.projectDirectory.file("compose-stability.conf"))
 }
 
 dependencies {

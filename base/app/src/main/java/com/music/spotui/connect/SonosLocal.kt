@@ -40,7 +40,7 @@ object SonosLocal {
 
     /** What to do once Spotify moved the song: press play only when the speaker stands still and the song played here. */
     fun needsPlay(state: String?, wanted: Boolean): Boolean =
-        wanted && state in setOf("PAUSED_PLAYBACK", "STOPPED")
+        wanted && (state == "PAUSED_PLAYBACK" || state == "STOPPED")
 
     /**
      * Once the song was moved to [d]: reads its transport for a few seconds (it says TRANSITIONING
@@ -64,8 +64,9 @@ object SonosLocal {
 
     /** After a transfer to [id] / [name]: [startIfSilent] when it is a Sonos found on the network. */
     suspend fun afterTransfer(id: String, name: String, wanted: Boolean) {
-        val d = LanDiscovery.devices.toList().firstOrNull { it.info.deviceId == id }
-            ?: LanDiscovery.devices.toList().firstOrNull { name.isNotBlank() && it.info.name == name } ?: return
+        val snapshot = LanDiscovery.devices.toList()
+        val d = snapshot.firstOrNull { it.info.deviceId == id }
+            ?: snapshot.firstOrNull { name.isNotBlank() && it.info.name == name } ?: return
         startIfSilent(d, wanted)
     }
 

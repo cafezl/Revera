@@ -20,14 +20,20 @@ class YtmActions(private val api: InnerTube, private val changed: () -> Unit = {
     private val memberships = java.util.concurrent.ConcurrentHashMap<String, Pair<Boolean, Long>>()
     private fun membershipKey(uri: String, playlist: String) = "${key(uri)}|$playlist"
     private fun rememberMembership(uri: String, playlist: String, selected: Boolean) {
-        memberships[membershipKey(uri, playlist)] = selected to System.currentTimeMillis()
+        val now = System.currentTimeMillis()
+        if (memberships.size >= MEMBERSHIP_CACHE_MAX) {
+            val cutoff = now - MEMBERSHIP_TTL_MS
+            memberships.entries.removeIf { it.value.second < cutoff }
+            if (memberships.size >= MEMBERSHIP_CACHE_MAX) memberships.clear()
+        }
+        memberships[membershipKey(uri, playlist)] = selected to now
     }
     suspend fun contains(uri: String, playlist: PlaylistOption): Boolean {
         if (playlist.id == "LM") return (ratings.value[key(uri)] ?: rating(uri)) == Rating.LIKE
         if (!playlist.canRemove) return false
         val cacheKey = membershipKey(uri, playlist.id)
         val previous = memberships[cacheKey]
-        if (previous != null && System.currentTimeMillis() - previous.second < 60_000) return previous.first
+        if (previous != null && System.currentTimeMillis() - previous.second < MEMBERSHIP_TTL_MS) return previous.first
         val wanted = key(uri)
         var answer = api.browse("VL${playlist.id}")
         val seen = mutableSetOf<String>()
@@ -52,7 +58,7 @@ class YtmActions(private val api: InnerTube, private val changed: () -> Unit = {
     private fun key(uri: String) = "ytmusic:track:${video(uri)}"
     private suspend fun readRating(uri: String): Rating {
         val id = video(uri)
-        val button = YtmParse.deep(api.next(id), "likeButtonRenderer").firstOrNull {
+        val button = YtmParse.deepFirst(api.next(id), "likeButtonRenderer") {
             (it["target"] as? JsonObject)?.get("videoId")?.jsonPrimitive?.contentOrNull == id
         } ?: error("YouTube Music did not return this track's rating")
         return Rating.valueOf(button["likeStatus"]!!.jsonPrimitive.content).also { rating ->
@@ -71,7 +77,7 @@ class YtmActions(private val api: InnerTube, private val changed: () -> Unit = {
     }
     suspend fun editablePlaylist(uri: String): Boolean {
         val id = YtmLibrary.idOf(uri, "playlist")
-        return id.startsWith("PL") && YtmParse.deep(api.browse("VL$id"), "musicEditablePlaylistDetailHeaderRenderer").any {
+        return id.startsWith("PL") && YtmParse.deepAny(api.browse("VL$id"), "musicEditablePlaylistDetailHeaderRenderer") {
             it["playlistId"]?.jsonPrimitive?.contentOrNull == id
         }
     }
@@ -83,7 +89,7 @@ class YtmActions(private val api: InnerTube, private val changed: () -> Unit = {
             val remove = row["removeFromPlaylistServiceEndpoint"] as? JsonObject
             if (add == null && remove == null) return@mapNotNull null
             PlaylistOption(id, YtmParse.text(row["title"] as? JsonObject).orEmpty(), YtmParse.images(row["thumbnailRenderer"] as? JsonObject),
-                row["containsSelectedVideos"]?.jsonPrimitive?.contentOrNull in setOf("ALL", "SOME", "true") ||
+                row["containsSelectedVideos"]?.jsonPrimitive?.contentOrNull in CONTAINS_SELECTED ||
                     row["isSelected"]?.jsonPrimitive?.booleanOrNull == true, add, remove)
         }
     }
@@ -122,8 +128,14 @@ class YtmActions(private val api: InnerTube, private val changed: () -> Unit = {
         val id = video(uri)
         val answer = api.request("next", buildJsonObject { put("videoId", id); put("playlistId", "RDAMVM$id"); put("isAudioOnly", true) })
         return YtmParse.deep(answer, "playlistPanelVideoRenderer").mapNotNull { row ->
-            row["videoId"]?.jsonPrimitive?.contentOrNull?.let { YtmParse.watchNextTrack(it, buildJsonObject { put("playlistPanelVideoRenderer", row) }) }
+            row["videoId"]?.jsonPrimitive?.contentOrNull?.let { YtmParse.watchNextTrackFromRenderer(it, row) }
         }
     }
     fun clear() { _ratings.value = emptyMap(); memberships.clear() }
+
+    private companion object {
+        const val MEMBERSHIP_TTL_MS = 60_000L
+        const val MEMBERSHIP_CACHE_MAX = 512
+        val CONTAINS_SELECTED = setOf("ALL", "SOME", "true")
+    }
 }

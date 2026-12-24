@@ -68,6 +68,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -95,6 +97,12 @@ import com.music.spotui.ui.screens.ExplicitBadge
 
 private val Green: Color get() = com.music.spotui.ui.theme.AppAccent
 private val SheetColor: androidx.compose.ui.graphics.Color get() = tone(0xFF282828)
+private val CoverShape4 = RoundedCornerShape(4.dp)
+private val BadgeShape6 = RoundedCornerShape(6.dp)
+private val ActionShape8 = RoundedCornerShape(8.dp)
+private val CardShape12 = RoundedCornerShape(12.dp)
+private val CardShape16 = RoundedCornerShape(16.dp)
+private val PillShape = RoundedCornerShape(50)
 
 /**
  * The ground of a queue row at rest: the sheet's own colour, nothing on the Immersive glass
@@ -233,7 +241,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(tone(0xFF333333)).padding(16.dp),
+                    .clip(CardShape16).background(tone(0xFF333333)).padding(16.dp),
             ) {
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -242,7 +250,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
                         if (remote == null) Text(
                             stringResource(streamingLabel(com.music.spotui.data.preferences.getStreamingQuality(context, com.music.spotui.data.DataSaver.metered))),
                             color = Color(0xFFDDDDDD), fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(6.dp)).background(Color(0xFF4A4A4A))
+                            modifier = Modifier.padding(start = 8.dp).clip(BadgeShape6).background(Color(0xFF4A4A4A))
                                 .clickable { quality = true }.padding(horizontal = 6.dp, vertical = 2.dp),
                         )
                     }
@@ -302,7 +310,7 @@ fun DevicesSheet(onDismiss: () -> Unit) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(12.dp)).background(tone(0xFF333333))
+                    .clip(CardShape12).background(tone(0xFF333333))
                     .clickable { AudioRoute.openBluetooth(context) }.padding(14.dp),
             ) {
                 Icon(Icons.Default.Bluetooth, null, tint = Green, modifier = Modifier.size(26.dp))
@@ -497,11 +505,14 @@ private fun joinJam(context: android.content.Context, raw: String, onDismiss: ()
 /** Jam invite codes: `open.spotify.com/socialsession/<token>`, or a spotify.link short link to it. */
 private object JamLinks {
     private val http = okhttp3.OkHttpClient.Builder().followRedirects(true).build()
+    private val SocialSessionUrlRegex = Regex("socialsession/([A-Za-z0-9_-]+)")
+    private val SocialSessionUriRegex = Regex("spotify:socialsession:([A-Za-z0-9_-]+)")
+    private val SocialSessionHtmlRegex = Regex("https://open\\.spotify\\.com/socialsession/[A-Za-z0-9_-]+")
 
     suspend fun token(raw: String): String? {
         val url = if (raw.contains("spotify.link") || raw.contains("spoti.fi")) resolve(raw) ?: raw else raw
-        Regex("socialsession/([A-Za-z0-9_-]+)").find(url)?.let { return it.groupValues[1] }
-        Regex("spotify:socialsession:([A-Za-z0-9_-]+)").find(url)?.let { return it.groupValues[1] }
+        SocialSessionUrlRegex.find(url)?.let { return it.groupValues[1] }
+        SocialSessionUriRegex.find(url)?.let { return it.groupValues[1] }
         return null
     }
 
@@ -512,7 +523,7 @@ private object JamLinks {
                 val final = r.request.url.toString()
                 // Some short links answer with a page that holds the target in a meta refresh / link.
                 if (final.contains("socialsession")) final
-                else Regex("https://open\\.spotify\\.com/socialsession/[A-Za-z0-9_-]+").find(r.body.string())?.value ?: final
+                else SocialSessionHtmlRegex.find(r.body.string())?.value ?: final
             }
         }.getOrNull()
     }
@@ -648,7 +659,7 @@ private fun PillButton(label: String, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(PillShape)
             .background(tone(0xFF3E3E3E))
             .clickable(onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 8.dp),
@@ -695,16 +706,18 @@ internal fun queueDropGap(firstRow: Int, rowCount: Int, sourceRow: Int, slot: In
 
 private fun dropLineY(
     from: Int, fromQueued: Boolean, centerY: Float, queuedCount: Int, nextCount: Int,
-    nextHeaderIndex: Int, headerPx: Float, rowPx: Float, topOf: (Int) -> Float,
+    nextHeaderIndex: Int, headerPx: Float, rowPx: Float, tops: FloatArray,
 ): Float? {
-    val nextHeaderMid = if (nextHeaderIndex >= 0) topOf(nextHeaderIndex) + headerPx / 2 else Float.MAX_VALUE
+    val last = tops.lastIndex
+    val nextHeaderMid = if (nextHeaderIndex >= 0) tops[nextHeaderIndex.coerceIn(0, last)] + headerPx / 2 else Float.MAX_VALUE
     val toQueue = centerY < nextHeaderMid
     val firstRow = if (toQueue) 1 else nextHeaderIndex + 1
     val count = if (toQueue) queuedCount else nextCount
     if (count == 0) return if (toQueue && !fromQueued) 0f else null
-    val startY = if (toQueue) headerPx else topOf(nextHeaderIndex) + headerPx
+    val startY = if (toQueue) headerPx else tops[nextHeaderIndex.coerceIn(0, last)] + headerPx
     val slot = ((centerY - startY) / rowPx).toInt()
-    return queueDropGap(firstRow, count, from, slot)?.let(topOf)
+    val gap = queueDropGap(firstRow, count, from, slot) ?: return null
+    return tops[gap.coerceIn(0, last)]
 }
 
 private sealed class QEntry {
@@ -735,8 +748,8 @@ private fun QueueList(
     var queued by remember(q.queued) { mutableStateOf(q.queued) }
     var nextUp by remember(q.nextUp) { mutableStateOf(q.nextUp) }
     var dragging by remember { mutableStateOf<SongPlayer.QueueItem?>(null) }
-    var dragOffset by remember { mutableStateOf(0f) }
-    var lastSlot by remember { mutableStateOf(-1) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+    var lastSlot by remember { mutableIntStateOf(-1) }
     var autoScrollJob by remember { mutableStateOf<Job?>(null) }
 
     // Kept while the drag moves: dragOffset recomposes this on every pointer move.
@@ -887,16 +900,17 @@ private fun QueueList(
     val nextHeader = remember(entries) { entries.indexOfFirst { it is QEntry.Header && !it.queuedSection } }
     val rowIndices = remember(entries) { buildMap { entries.forEachIndexed { index, entry -> if (entry is QEntry.Row && !containsKey(entry.item)) put(entry.item, index) } } }
     val accent = com.music.spotui.ui.theme.AppAccent
+    val dropBarColor = remember(accent) { androidx.compose.ui.graphics.lerp(accent, Color.Black, 0.35f).copy(alpha = 0.8f) }
     val dropBar = Modifier.drawWithContent {
         drawContent()
         val item = dragging ?: return@drawWithContent
         val from = rowIndices[item] ?: return@drawWithContent
         if (from < 0) return@drawWithContent
-        val y = dropLineY(from, (entries[from] as QEntry.Row).queued, topOf(from) + dragOffset + rowPx / 2, queued.size, nextUp.size, nextHeader, headerPx, rowPx, ::topOf)
+        val y = dropLineY(from, (entries[from] as QEntry.Row).queued, topOf(from) + dragOffset + rowPx / 2, queued.size, nextUp.size, nextHeader, headerPx, rowPx, tops)
             ?: return@drawWithContent
         val inset = 20.dp.toPx()
         val h = 1.5.dp.toPx()
-        drawRoundRect(androidx.compose.ui.graphics.lerp(accent, Color.Black, 0.35f).copy(alpha = 0.8f), topLeft = androidx.compose.ui.geometry.Offset(inset, y - h / 2),
+        drawRoundRect(dropBarColor, topLeft = androidx.compose.ui.geometry.Offset(inset, y - h / 2),
             size = androidx.compose.ui.geometry.Size(size.width - inset * 2, h), cornerRadius = androidx.compose.ui.geometry.CornerRadius(h / 2))
     }
     val rowKeys = remember(entries) {
@@ -1092,7 +1106,7 @@ private fun QueueSheetRow(
         leading()
         GlideImage(
             model = song.coverUri, contentDescription = "", contentScale = ContentScale.Crop,
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
+            modifier = Modifier.size(48.dp).clip(CoverShape4),
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -1128,7 +1142,7 @@ private fun QueueAction(icon: ImageVector, label: String, active: Boolean, modif
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(ActionShape8)
             .background(tone(0xFF3E3E3E))
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp),

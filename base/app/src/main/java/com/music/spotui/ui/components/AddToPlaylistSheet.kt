@@ -55,6 +55,7 @@ import com.music.spotui.data.entity.SongsModel
 
 // the most a picker waits for its full list before showing the last one.
 private const val PICKER_LOAD_MS = 15_000L
+private val PickCoverShape = RoundedCornerShape(4.dp)
 
 /**
  * "Add to another playlist": one tap copies the track into a playlist the user picks.
@@ -138,7 +139,7 @@ fun AddToPlaylistSheet(
                     modifier = Modifier.padding(20.dp, 12.dp),
                 )
                 else -> LazyColumn(modifier = Modifier.heightIn(max = 420.dp).padding(top = 4.dp)) {
-                    items(shown.size) { i ->
+                    items(shown.size, key = { i -> shown[i].id }) { i ->
                         val pl = shown[i]
                         PickRow(pl) { addTo(pl) }
                     }
@@ -157,7 +158,7 @@ internal fun PickRow(playlist: EditablePlaylist, onClick: () -> Unit) {
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 8.dp),
     ) {
         GlideImage(
-            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(4.dp)),
+            modifier = Modifier.size(48.dp).clip(PickCoverShape),
             model = playlist.imageUrl,
             contentScale = ContentScale.Crop,
             failure = placeholder(R.drawable.placeholder),

@@ -50,6 +50,29 @@ class Features private constructor(
         private val chromaFft = Fft(CHROMA_N)
         private val onsetWindow = hann(N)
         private val chromaWindow = hann(CHROMA_N)
+        private const val BIN_HZ = RATE.toDouble() / N
+        private const val INV_POWER_NORM = 1.0 / POWER_NORM
+        private const val FLUX_SCALE = 1000.0 / (N / 4.0)
+        private const val CHROMA_SCALE = 100.0 / (CHROMA_N / 4.0)
+        private val edges = IntArray(BANDS + 1) { i ->
+            val hz = 30.0 * (10_000.0 / 30.0).pow(i.toDouble() / BANDS)
+            (hz / BIN_HZ).roundToInt().coerceIn(1, N / 2)
+        }.also { e ->
+            for (i in 1..BANDS) if (e[i] <= e[i - 1]) e[i] = minOf(e[i - 1] + 1, N / 2)
+        }
+        private val bassBands = (0 until BANDS).count { edges[it + 1] * BIN_HZ <= 150.0 }.coerceAtLeast(2)
+        private val lowBin = (LOW_HZ / BIN_HZ).toInt()
+        private val highBin = (HIGH_HZ / BIN_HZ).toInt()
+        private val bassFrom = ceil(app.myspoti.automix.segue.SegueTuning.BASS_LOW_HZ / BIN_HZ).toInt().coerceAtLeast(1)
+        private val bassTo = floor(app.myspoti.automix.segue.SegueTuning.BASS_HIGH_HZ / BIN_HZ).toInt()
+        private const val CHROMA_BIN_HZ = RATE.toDouble() / CHROMA_N
+        private val chromaFirst = (65.0 / CHROMA_BIN_HZ).toInt()
+        private val chromaLast = (2100.0 / CHROMA_BIN_HZ).toInt()
+        private val chromaPc = IntArray(chromaLast + 1) { k ->
+            if (k < chromaFirst) -1 else Math.floorMod((12 * log2(k * CHROMA_BIN_HZ / 440.0)).roundToInt() + 9, 12)
+        }
+        private val voiceLo = (300 / CHROMA_BIN_HZ).toInt()
+        private val voiceHi = (3400 / CHROMA_BIN_HZ).toInt()
 
         /**
          * [threads] is the total worker budget, including the chroma task and the calling thread.
@@ -60,18 +83,6 @@ class Features private constructor(
             if (cancelled()) throw InterruptedException("analysis cancelled")
             val win = onsetWindow
             val frames = max(1, (length - N) / HOP + 1)
-            val binHz = RATE.toDouble() / N
-            // Log-spaced bands, 30 Hz to 10 kHz, each at least one bin wide.
-            val edges = IntArray(BANDS + 1) { i ->
-                val hz = 30.0 * (10_000.0 / 30.0).pow(i.toDouble() / BANDS)
-                (hz / binHz).roundToInt().coerceIn(1, N / 2)
-            }
-            for (i in 1..BANDS) if (edges[i] <= edges[i - 1]) edges[i] = minOf(edges[i - 1] + 1, N / 2)
-            val bassBands = (0 until BANDS).count { edges[it + 1] * binHz <= 150.0 }.coerceAtLeast(2)
-            val lowBin = (LOW_HZ / binHz).toInt()
-            val highBin = (HIGH_HZ / binHz).toInt()
-            val bassFrom = ceil(app.myspoti.automix.segue.SegueTuning.BASS_LOW_HZ / binHz).toInt().coerceAtLeast(1)
-            val bassTo = floor(app.myspoti.automix.segue.SegueTuning.BASS_HIGH_HZ / binHz).toInt()
 
             val onset = FloatArray(frames)
             val bassOnset = FloatArray(frames)
@@ -84,26 +95,33 @@ class Features private constructor(
               if (task == 0) chromaResult = chromaAndCentre(mid, side, cancelled, length) else {
               val f0 = frames.toLong() * (task - 1) / slices; val f1 = frames.toLong() * task / slices
               val fft = onsetFft
-              val frame = DoubleArray(N); val mag = DoubleArray(N / 2 + 1)
+              val mag = DoubleArray(N / 2 + 1)
               val re = DoubleArray(N); val im = DoubleArray(N)
               var prev = DoubleArray(BANDS); var cur = DoubleArray(BANDS)
               for (f in max(0, f0.toInt() - 1) until f1.toInt()) {
                 if (f and 1023 == 0 && cancelled()) throw InterruptedException("analysis cancelled")
                 val start = f * HOP
-                for (i in 0 until N) frame[i] = sample(mid, start + i, length) * win[i]
-                fft.magnitudes(frame, mag, re, im)
+                if (start + N <= length) {
+                    for (i in 0 until N) re[i] = mid[start + i] * win[i]
+                } else {
+                    for (i in 0 until N) re[i] = sample(mid, start + i, length) * win[i]
+                }
+                java.util.Arrays.fill(im, 0.0)
+                fft.transform(re, im)
                 var low = 0.0; var mi = 0.0; var hi = 0.0; var ba = 0.0
                 for (k in 1..N / 2) {
-                    val p = mag[k] * mag[k]
+                    val rk = re[k]; val ik = im[k]
+                    val p = rk * rk + ik * ik
+                    mag[k] = Math.sqrt(p)
                     when { k < lowBin -> low += p; k < highBin -> mi += p; else -> hi += p }
                     if (k in bassFrom..bassTo) ba += p
                 }
                 // Power to dB of a full-scale sine ~ 0 dB (Hann window sum N/2, one-sided spectrum).
-                lowDb[f] = db(low / POWER_NORM); midDb[f] = db(mi / POWER_NORM); highDb[f] = db(hi / POWER_NORM); rmsDb[f] = db((low + mi + hi) / POWER_NORM); bassDb[f] = db(ba / POWER_NORM)
+                lowDb[f] = db(low * INV_POWER_NORM); midDb[f] = db(mi * INV_POWER_NORM); highDb[f] = db(hi * INV_POWER_NORM); rmsDb[f] = db((low + mi + hi) * INV_POWER_NORM); bassDb[f] = db(ba * INV_POWER_NORM)
                 for (b in 0 until BANDS) {
                     var s = 0.0
                     for (k in edges[b] until edges[b + 1]) s += mag[k]
-                    cur[b] = ln(1.0 + 1000.0 * s / (N / 4.0))
+                    cur[b] = ln(1.0 + FLUX_SCALE * s)
                 }
                 if (f > 0 && f >= f0) {
                     var all = 0.0; var bass = 0.0
@@ -129,33 +147,52 @@ class Features private constructor(
             val fft = chromaFft
             val win = chromaWindow
             val frames = max(1, (length - CHROMA_N) / CHROMA_HOP + 1)
-            val binHz = RATE.toDouble() / CHROMA_N
-            // Pitch class of each bin from 65 Hz (C2) to 2.1 kHz (C7); weights favour the bins near a semitone centre.
-            val first = (65.0 / binHz).toInt(); val last = (2100.0 / binHz).toInt()
-            val pc = IntArray(last + 1) { k -> if (k < first) -1 else Math.floorMod((12 * log2(k * binHz / 440.0)).roundToInt() + 9, 12) }
-            val voiceLo = (300 / binHz).toInt(); val voiceHi = (3400 / binHz).toInt()
+            val first = chromaFirst; val last = chromaLast
+            val pc = chromaPc
             val chroma = Array(frames) { FloatArray(12) }
             val centre = FloatArray(frames)
-            val frame = DoubleArray(CHROMA_N); val mag = DoubleArray(CHROMA_N / 2 + 1); val smag = DoubleArray(CHROMA_N / 2 + 1)
             val re = DoubleArray(CHROMA_N); val im = DoubleArray(CHROMA_N)
             // A decoder can supply a zero side buffer for a mono file: no second FFT is needed.
-            val sideSignal = side?.takeIf { samples -> (0 until length).any { samples[it] != 0f } }
+            val sideSignal = if (side != null) {
+                var nonZero = false
+                for (i in 0 until length) if (side[i] != 0f) { nonZero = true; break }
+                if (nonZero) side else null
+            } else null
             var sideEnergy = 0.0; var midEnergy = 0.0
             for (f in 0 until frames) {
                 if (f and 255 == 0 && cancelled()) throw InterruptedException("analysis cancelled")
                 val start = f * CHROMA_HOP
-                for (i in 0 until CHROMA_N) frame[i] = sample(mid, start + i, length) * win[i]
-                fft.magnitudes(frame, mag, re, im)
+                if (start + CHROMA_N <= length) {
+                    for (i in 0 until CHROMA_N) re[i] = mid[start + i] * win[i]
+                } else {
+                    for (i in 0 until CHROMA_N) re[i] = sample(mid, start + i, length) * win[i]
+                }
+                java.util.Arrays.fill(im, 0.0)
+                fft.transform(re, im)
                 val c = chroma[f]
-                for (k in first..last) c[pc[k]] += ln(1.0 + 100.0 * mag[k] / (CHROMA_N / 4.0)).toFloat()
+                for (k in first..last) {
+                    val rk = re[k]; val ik = im[k]
+                    c[pc[k]] += ln(1.0 + CHROMA_SCALE * Math.sqrt(rk * rk + ik * ik)).toFloat()
+                }
                 var m = 0.0
-                for (k in voiceLo..voiceHi) m += mag[k] * mag[k]
+                for (k in voiceLo..voiceHi) {
+                    val rk = re[k]; val ik = im[k]
+                    m += rk * rk + ik * ik
+                }
                 midEnergy += m
                 if (sideSignal != null) {
-                    for (i in 0 until CHROMA_N) frame[i] = sample(sideSignal, start + i, length) * win[i]
-                    fft.magnitudes(frame, smag, re, im)
+                    if (start + CHROMA_N <= length) {
+                        for (i in 0 until CHROMA_N) re[i] = sideSignal[start + i] * win[i]
+                    } else {
+                        for (i in 0 until CHROMA_N) re[i] = sample(sideSignal, start + i, length) * win[i]
+                    }
+                    java.util.Arrays.fill(im, 0.0)
+                    fft.transform(re, im)
                     var s = 0.0
-                    for (k in voiceLo..voiceHi) s += smag[k] * smag[k]
+                    for (k in voiceLo..voiceHi) {
+                        val rk = re[k]; val ik = im[k]
+                        s += rk * rk + ik * ik
+                    }
                     sideEnergy += s
                     centre[f] = (db(m + 1e-9) - db(s + 1e-9)).toFloat()
                 }

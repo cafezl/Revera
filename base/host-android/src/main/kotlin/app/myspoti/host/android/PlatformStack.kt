@@ -46,8 +46,8 @@ private class BytesUpload(private val bytes: ByteArray) : UploadDataProvider() {
 @RequiresApi(34)
 internal object PlatformStack {
     @Volatile private var engine: HttpEngine? = null
-    private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "relay-platform").apply { isDaemon = true } }
-    private val scheduler = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "relay-platform-timeout").apply { isDaemon = true } }
+    private val executor by lazy { Executors.newSingleThreadExecutor { r -> Thread(r, "relay-platform").apply { isDaemon = true } } }
+    private val scheduler by lazy { Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "relay-platform-timeout").apply { isDaemon = true } } }
 
     private const val DEFAULT_TIMEOUT_MS = 20_000L
     private const val DEFAULT_MAX_BYTES = 8 * 1024 * 1024
@@ -70,6 +70,7 @@ internal object PlatformStack {
         done: (code: Int, headers: List<Pair<String, String>>, text: String, protocol: String, error: String?) -> Unit,
     ) {
         val out = ByteArrayOutputStream()
+        val scratch = ByteArray(32 * 1024)
         val finished = AtomicBoolean(false)
         val activeRequest = AtomicReference<UrlRequest?>(null)
         val timeout = scheduler.schedule({
@@ -109,9 +110,8 @@ internal object PlatformStack {
                     request.cancel()
                     return
                 }
-                val bytes = ByteArray(n)
-                buffer.get(bytes)
-                out.write(bytes)
+                buffer.get(scratch, 0, n)
+                out.write(scratch, 0, n)
                 buffer.clear()
                 request.read(buffer)
             }

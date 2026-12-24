@@ -20,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -67,7 +68,10 @@ fun CastDeviceRows(onDismiss: () -> Unit) {
         }
     }
     val waking = CastSpotify.waking.value
-    val connectNames = MyspotiRuntime.spotify.devices.devices.collectAsState().value.filter { !it.local }.map { it.name }.toSet()
+    val spotifyDevices = MyspotiRuntime.spotify.devices.devices.collectAsState().value
+    val connectNames = remember(spotifyDevices) {
+        spotifyDevices.mapNotNullTo(HashSet(spotifyDevices.size)) { if (!it.local) it.name else null }
+    }
     CastDiscovery.devices.filter { it.id != casting?.id && (ownSong || it.name !in connectNames) }.forEach { d ->
         val detail = when {
             waking?.id == d.id -> stringResource(R.string.cast_connecting)

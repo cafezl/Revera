@@ -1,11 +1,12 @@
 package com.music.spotui.lossless
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
  * Clean-room spectral cutoff detector for distinguishing genuine Lossless / Hi-Res audio
@@ -19,6 +20,37 @@ object SpectrumCheck {
         val ultrasonicBandDb: Float,
     )
 
+    private class FftPlan(val n: Int) {
+        val hann = FloatArray(n) { i ->
+            (0.5 - 0.5 * cos(2.0 * PI * i / (n - 1))).toFloat()
+        }
+        val bitRev = IntArray(n).also { table ->
+            var j = 0
+            for (i in 1 until n) {
+                var bit = n shr 1
+                while (j and bit != 0) {
+                    j = j xor bit
+                    bit = bit shr 1
+                }
+                j = j xor bit
+                table[i] = j
+            }
+        }
+        val twiddleRe = FloatArray(n / 2) { k -> cos(-2.0 * PI * k / n).toFloat() }
+        val twiddleIm = FloatArray(n / 2) { k -> sin(-2.0 * PI * k / n).toFloat() }
+    }
+
+    private val EMPTY_RESULT = Result(0, -120f, -120f, -120f)
+    private val defaultPlan4096: FftPlan by lazy(LazyThreadSafetyMode.PUBLICATION) { FftPlan(4096) }
+    private val extraPlans = ConcurrentHashMap<Int, FftPlan>()
+
+    private fun planFor(n: Int): FftPlan {
+        if (n == 4096) return defaultPlan4096
+        extraPlans[n]?.let { return it }
+        val created = FftPlan(n)
+        return extraPlans.putIfAbsent(n, created) ?: created
+    }
+
     fun analyzePcm(
         monoSamples: FloatArray,
         sampleRateHz: Int,
@@ -26,12 +58,12 @@ object SpectrumCheck {
     ): Result {
         val n = fftSize
         require(n >= 512 && (n and (n - 1)) == 0) { "fftSize must be a power of 2 >= 512" }
+        if (monoSamples.size < n) return EMPTY_RESULT
+
+        val plan = planFor(n)
+        val hann = plan.hann
         val bins = n / 2
         val avgPower = DoubleArray(bins)
-
-        val hann = FloatArray(n) { i ->
-            (0.5 - 0.5 * cos(2.0 * PI * i / (n - 1))).toFloat()
-        }
         val re = FloatArray(n)
         val im = FloatArray(n)
 
@@ -41,21 +73,20 @@ object SpectrumCheck {
         while (offset + n <= monoSamples.size) {
             for (i in 0 until n) {
                 re[i] = monoSamples[offset + i] * hann[i]
-                im[i] = 0f
             }
-            fftInPlace(re, im)
+            im.fill(0f)
+            fftInPlace(re, im, plan)
             for (b in 0 until bins) {
-                val p = (re[b].toDouble() * re[b].toDouble() + im[b].toDouble() * im[b].toDouble()) / (n.toDouble() * n.toDouble())
-                avgPower[b] += p
+                val r = re[b].toDouble()
+                val m = im[b].toDouble()
+                avgPower[b] += r * r + m * m
             }
             frames++
             offset += hop
         }
 
-        if (frames == 0) {
-            return Result(0, -120f, -120f, -120f)
-        }
-        for (b in 0 until bins) avgPower[b] /= frames
+        val invNorm = 1.0 / (frames.toDouble() * n.toDouble() * n.toDouble())
+        for (b in 0 until bins) avgPower[b] *= invNorm
 
         val binHz = sampleRateHz.toDouble() / n.toDouble()
         val midDb = bandDb(avgPower, binHz, 2_000.0, 10_000.0)
@@ -66,14 +97,12 @@ object SpectrumCheck {
             -120f
         }
 
-        // Walk downward from Nyquist to locate where energy rises >= 42 dB above noise floor
-        // relative to the mid-band reference.
-        val thresholdDb = midDb - 42f
+        // Walk downward from Nyquist to locate where energy rises >= 42 dB above floor relative to mid-band.
+        val thresholdPower = exp((midDb - 42f).toDouble() * (LN_10 / 10.0))
         var cutoffHz = 0
         val topBin = ((sampleRateHz * 0.48) / binHz).toInt().coerceAtMost(bins - 1)
         for (b in topBin downTo 1) {
-            val db = powerToDb(avgPower[b])
-            if (db >= thresholdDb) {
+            if (max(avgPower[b], 1e-12) >= thresholdPower) {
                 cutoffHz = (b * binHz).toInt()
                 break
             }
@@ -99,43 +128,38 @@ object SpectrumCheck {
     private fun powerToDb(p: Double): Float =
         (10.0 * ln(max(p, 1e-12)) / LN_10).toFloat()
 
-    private fun fftInPlace(re: FloatArray, im: FloatArray) {
-        val n = re.size
-        var j = 0
+    private fun fftInPlace(re: FloatArray, im: FloatArray, plan: FftPlan) {
+        val n = plan.n
+        val rev = plan.bitRev
         for (i in 1 until n) {
-            var bit = n shr 1
-            while (j and bit != 0) {
-                j = j xor bit
-                bit = bit shr 1
-            }
-            j = j xor bit
+            val j = rev[i]
             if (i < j) {
                 val tr = re[i]; re[i] = re[j]; re[j] = tr
                 val ti = im[i]; im[i] = im[j]; im[j] = ti
             }
         }
+
+        val twRe = plan.twiddleRe
+        val twIm = plan.twiddleIm
         var len = 2
         while (len <= n) {
             val half = len shr 1
-            val angle = -2.0 * PI / len
-            val wStepRe = cos(angle).toFloat()
-            val wStepIm = sin(angle).toFloat()
+            val step = n / len
             var start = 0
             while (start < n) {
-                var wRe = 1f
-                var wIm = 0f
+                var twIdx = 0
                 for (k in 0 until half) {
                     val u = start + k
                     val v = u + half
+                    val wRe = twRe[twIdx]
+                    val wIm = twIm[twIdx]
                     val vRe = re[v] * wRe - im[v] * wIm
                     val vIm = re[v] * wIm + im[v] * wRe
                     re[v] = re[u] - vRe
                     im[v] = im[u] - vIm
                     re[u] += vRe
                     im[u] += vIm
-                    val nextRe = wRe * wStepRe - wIm * wStepIm
-                    wIm = wRe * wStepIm + wIm * wStepRe
-                    wRe = nextRe
+                    twIdx += step
                 }
                 start += len
             }
