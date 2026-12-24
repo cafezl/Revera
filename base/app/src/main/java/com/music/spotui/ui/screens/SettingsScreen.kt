@@ -487,7 +487,8 @@ fun SettingsScreen(navController: NavController) {
                 checked = com.music.spotui.data.preferences.LyricsOfflinePref.on,
                 onChecked = { com.music.spotui.data.preferences.LyricsOfflinePref.set(ctx, it) },
             )
-            // Songs as plain files in the phone's Download folder, visible in the file manager.
+            // Songs as plain files in a chosen folder (SAF / SD card) or the phone's Download folder.
+            com.music.spotui.ui.components.ClassicDownloadFolderSettings()
             val publicDownloads = com.music.spotui.data.preferences.isPublicDownloads(ctx)
             val allFilesGranted = com.music.spotui.data.offline.OfflineStore.canWritePublic(ctx)
             OptionRow(

@@ -367,63 +367,59 @@ object OfflineDownloader {
             val file = resolveAndFetch(r, meta, audioTmp, quality)
             currentCoroutineContext().ensureActive()
 
-            val out: File
-            // Visible files: a readable name ("Artist - Title [trackId].flac") in the Download
-            // folder; private files keep the bare track id as their name, as before.
-            val public = OfflineStore.isPublicAudio
+            // Visible/SAF files use a readable name ("Artist - Title [trackId].flac"); private files keep the bare track id.
+            val safTree = OfflineStore.activeSafTreeUri
+            val public = safTree != null || OfflineStore.isPublicAudio
             val ext = if (file.lossy != null) file.lossy
                 else if (quality == com.music.spotui.data.preferences.DownloadQuality.SMALL) "m4a" else "flac"
             val name = if (public) publicFileName(meta.title, meta.artist, r.trackId, ext) else "${r.trackId}.$ext"
-            out = File(OfflineStore.songAudioDir, name)
-            if (public) OfflineStore.songAudioDir.mkdirs()
+            val out = if (safTree != null) File(tmp, "${r.trackId}.saf.$ext") else File(OfflineStore.songAudioDir, name)
+            if (safTree == null && public) OfflineStore.songAudioDir.mkdirs()
             if (file.lossy != null) {
-                // A small file as the source served it (M4A, MP3): kept as it is.
                 if (!moveFile(audioTmp, out)) throw IOException("could not move the file")
             } else if (quality == com.music.spotui.data.preferences.DownloadQuality.SMALL) {
-                // "Smallest": the checked FLAC becomes AAC, encoded on the phone.
                 val aacTmp = File(OfflineStore.tmpDir, "${r.trackId}.m4apart")
                 try {
-                    // Encoding is long: a few at a time, the other downloads go on meanwhile.
                     encodeSlots.withPermit { runInterruptible(Dispatchers.Default) { AacTranscoder.transcode(audioTmp, aacTmp) } }
                     if (aacTmp.length() < 10_000 || !moveFile(aacTmp, out)) throw IOException("could not encode the small file")
-                } finally {
-                    aacTmp.delete()
-                }
+                } finally { aacTmp.delete() }
             } else {
                 if (!moveFile(audioTmp, out)) throw IOException("could not move the file")
             }
             // The audio is complete on disk from here on: "stop all" must not interrupt this last
             // part, or the file would stay out of the index and be swept as a stray at startup.
             return withContext(NonCancellable) {
-                // The cover, downloaded now: it is embedded in the file below, and kept
-                // beside it as the <trackId>.jpg Orpheon's own screens read.
-                val coverFile = runCatching {
-                    val c = File(OfflineStore.coverDir, "${r.trackId}.jpg")
-                    httpGet(app.myspoti.host.android.Covers.large(meta.coverUrl), c); c
-                }.getOrNull()
-                // Standard metadata, lyrics, and the cover are embedded before encryption
-                // (private) or the MediaStore scan (public), so both see the final file.
-                embedMetadataLyricsAndCoverInFile(r, meta, out, ext, coverFile)
-                if (public) {
-                    // In plain in the Download folder: visible in the file manager, playable by
-                    // other apps. Announced to MediaStore so it shows up right away.
-                    android.media.MediaScannerConnection.scanFile(Graph.app, arrayOf(out.path), arrayOf(mimeForExt(ext)), null)
-                } else {
-                    // Kept encrypted: the file only plays in Myspoti, on this phone.
-                    runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, out) }
-                }
-                OfflineTrack(
-                    trackId = r.trackId, title = meta.title, artist = meta.artist, album = meta.album,
-                    albumId = meta.albumId, durationMs = meta.durationMs, coverUrl = meta.coverUrl,
-                    file = out.name, cover = coverFile?.name ?: "",
-                    source = if (quality == com.music.spotui.data.preferences.DownloadQuality.SMALL && file.lossy == null)
-                        "${providerWithoutQuality(file.providerName)} AAC ${AacTranscoder.BITRATE / 1000} kbit/s" else file.provider,
-                    verified = file.isrcMatched,
-                    bytes = out.length(), addedAt = System.currentTimeMillis(), providerId = file.extensionId,
-                    extensionQuality = com.music.spotui.extensions.Extensions.qualityLine(file.extensionId, app.myspoti.extensions.SettingSection.DOWNLOADS),
-                    public = public,
-                    qualityFallback = quality.name.takeIf { file.qualityFallback },
-                )
+                try {
+                    val coverFile = runCatching {
+                        val c = File(OfflineStore.coverDir, "${r.trackId}.jpg")
+                        httpGet(app.myspoti.host.android.Covers.large(meta.coverUrl), c); c
+                    }.getOrNull()
+                    val embeddedLrc = embedMetadataLyricsAndCoverInFile(r, meta, out, ext, coverFile, writeSidecar = safTree == null && public)
+                    val safDocUri = if (safTree != null) {
+                        val doc = runInterruptible(Dispatchers.IO) { SafDownloadDir.writeFile(Graph.app, safTree, name, mimeForExt(ext), out) }
+                        if (ext.equals("flac", ignoreCase = true) && !embeddedLrc.isNullOrBlank()) {
+                            runInterruptible(Dispatchers.IO) { SafDownloadDir.writeText(Graph.app, safTree, SafDownloadDir.lrcSidecarName(name), "text/plain", embeddedLrc) }
+                        }
+                        doc
+                    } else {
+                        if (public) android.media.MediaScannerConnection.scanFile(Graph.app, arrayOf(out.path), arrayOf(mimeForExt(ext)), null)
+                        else runInterruptible(Dispatchers.IO) { OfflineCrypto.encryptInPlace(Graph.app, out) }
+                        null
+                    }
+                    val bytes = out.length()
+                    OfflineTrack(
+                        trackId = r.trackId, title = meta.title, artist = meta.artist, album = meta.album,
+                        albumId = meta.albumId, durationMs = meta.durationMs, coverUrl = meta.coverUrl,
+                        file = name, cover = coverFile?.name ?: "",
+                        source = if (quality == com.music.spotui.data.preferences.DownloadQuality.SMALL && file.lossy == null)
+                            "${providerWithoutQuality(file.providerName)} AAC ${AacTranscoder.BITRATE / 1000} kbit/s" else file.provider,
+                        verified = file.isrcMatched, bytes = bytes, addedAt = System.currentTimeMillis(),
+                        providerId = file.extensionId,
+                        extensionQuality = com.music.spotui.extensions.Extensions.qualityLine(file.extensionId, app.myspoti.extensions.SettingSection.DOWNLOADS),
+                        public = public, qualityFallback = quality.name.takeIf { file.qualityFallback },
+                        contentUri = safDocUri?.toString(), treeUri = safTree?.toString(),
+                    )
+                } finally { if (safTree != null) out.delete() }
             }
         } finally {
             audioTmp.delete()
@@ -438,7 +434,9 @@ object OfflineDownloader {
      * The lyrics lookup is shared with [LyricsApi.keepForOffline], which runs
      * right after and finds it in the cache.
      */
-    private suspend fun embedMetadataLyricsAndCoverInFile(r: Request, meta: Meta, file: File, ext: String, coverFile: File?) {
+    private suspend fun embedMetadataLyricsAndCoverInFile(
+        r: Request, meta: Meta, file: File, ext: String, coverFile: File?, writeSidecar: Boolean,
+    ): String? {
         val cover = coverFile?.takeIf { it.isFile }?.let { runCatching { it.readBytes() }.getOrNull() }
         var lyrics: com.music.spotui.data.entity.Lyrics? = null
         if (com.music.spotui.data.preferences.LyricsOfflinePref.on) {
@@ -449,9 +447,11 @@ object OfflineDownloader {
             }?.takeIf { com.music.spotui.data.api.LyricsApi.keepable(it) }
         }
         val tags = LyricsEmbedder.TrackMetadata(meta.title, meta.artist, meta.album)
-        runCatching { LyricsEmbedder.embed(file, ext, lyrics, cover, OfflineStore.isPublicAudio, tags) }
+        val ok = runCatching { LyricsEmbedder.embed(file, ext, lyrics, cover, writeSidecar, tags) }
             .onSuccess { if (it) Log.i(TAG, "${meta.title}: metadata, lyrics and cover embedded in the file") }
             .onFailure { Log.w(TAG, "${meta.title}: metadata/lyrics/cover not embedded: ${it.message}") }
+            .getOrDefault(false)
+        return if (ok) lyrics?.let(LyricsEmbedder::lrcText) else null
     }
 
     private class QualityUnavailable(val quality: String) : IOException("no source delivered the required $quality quality")
