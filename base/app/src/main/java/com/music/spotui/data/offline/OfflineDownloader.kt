@@ -700,7 +700,7 @@ object OfflineDownloader {
     private suspend fun httpGet(url: String, out: File) = runInterruptible {
         InterruptibleHttp.read(plainHttp.newCall(okhttp3.Request.Builder().url(url).build())) { res ->
             if (!res.isSuccessful) throw IOException("HTTP ${res.code}")
-            val body = res.body ?: throw IOException("empty body")
+            val body = res.body
             out.outputStream().use { body.byteStream().copyTo(it) }
         }
     }

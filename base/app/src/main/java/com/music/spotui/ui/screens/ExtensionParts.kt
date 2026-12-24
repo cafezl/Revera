@@ -218,7 +218,7 @@ internal fun InstallPrompt() {
                 Text(stringResource(R.string.extensions_prompt_sha, p.pkg.sha256.take(16) + "…"), color = AppMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 6.dp))
                 when {
                     plan is InstallPlan.NotNewer -> Text(stringResource(R.string.extensions_prompt_not_newer, plan.installed.version), color = Warning, modifier = Modifier.padding(top = 10.dp))
-                    silentUpdate -> Text(stringResource(R.string.extensions_prompt_update_same_rights, (plan as InstallPlan.Update).from.version, m.version), color = AppText, modifier = Modifier.padding(top = 10.dp))
+                    silentUpdate -> Text(stringResource(R.string.extensions_prompt_update_same_rights, plan.from.version, m.version), color = AppText, modifier = Modifier.padding(top = 10.dp))
                     else -> {
                         PromptHeader(R.string.actions_title)
                         // An update lists only what changes: what it asks anew, and what was unticked before.

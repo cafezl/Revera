@@ -277,7 +277,7 @@ internal fun CurrentLyricStrip(
     CurrentLyricLine(
         lyricsState = lyricsState,
         playing = state.playing && !state.buffering,
-        position = { if (hold && state.blend != null) state.blend.positionMs() else state.positionMs() },
+        position = { if (hold) state.blend.positionMs() else state.positionMs() },
         onOpenLyrics = onOpenLyrics,
         modifier = modifier,
     )

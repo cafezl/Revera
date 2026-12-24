@@ -33,11 +33,14 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
 
-      # Unit tests of every module that has them: the Android modules (app, host-android) run
-      # testDebugUnitTest, the JVM modules (extensions, api-spotify, host-cdp) run test.
+      - name: Compile guards and invariants
+        run: ./gradlew slopGuardAll
+
+      # Unit tests of every module that has them: the Android modules (app, host-android, engine-android, wear)
+      # run testDebugUnitTest, KMP (:engine) runs jvmTest, and the JVM modules run test.
       # The live tests in host-cdp skip themselves without a browser to drive.
       - name: Unit tests
-        run: ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :extensions:test :api-spotify:test :host-cdp:test
+        run: ./gradlew :app:testDebugUnitTest :host-android:testDebugUnitTest :engine-android:testDebugUnitTest :wear:testDebugUnitTest :api:test :automix:test :catalog:test :engine:jvmTest :extensions:test :extensions-cli:test :api-spotify:test :api-web:test :api-ytmusic:test :host-cdp:test :pass:test
 
       - name: Test reports
         if: ${{ failure() }}

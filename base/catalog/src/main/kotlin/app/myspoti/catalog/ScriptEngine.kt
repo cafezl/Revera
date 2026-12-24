@@ -204,7 +204,7 @@ internal class ScriptEngine(
                     .mapValues { it.value.jsonPrimitive.content }
                     .filterKeys { it.lowercase() !in FORBIDDEN_HEADERS }
             }.getOrDefault(emptyMap())
-            val body = args.getOrNull(3)?.takeUnless { it == null || Undefined(it) }?.let { Context.toString(it) }
+            val body = args.getOrNull(3)?.takeUnless { Undefined(it) }?.let { Context.toString(it) }
             if (cancelled.get()) throw TooLong()
             return try {
                 val r = http.request(method, url, mapOf("User-Agent" to userAgent) + headers, body)

@@ -55,7 +55,7 @@ private suspend fun loadArtwork(context: Context, url: String): File? = withCont
         try {
             ExtensionMediaHttp().open(url).use { opened ->
                 check(opened.response.isSuccessful)
-                val body = opened.response.body ?: error("no image")
+                val body = opened.response.body
                 require(body.contentLength() <= 8 * 1024 * 1024)
                 body.byteStream().use { input -> temp.outputStream().use { output ->
                     val buffer = ByteArray(8192)

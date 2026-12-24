@@ -43,7 +43,7 @@ internal class MediaProxy(private val client: OkHttpClient, private val identity
         }
         val response = client.newCall(builder.build()).execute()
         val body = response.body
-        if (body == null || (response.code != 200 && response.code != 206)) {
+        if (response.code != 200 && response.code != 206) {
             response.close()
             return null
         }

@@ -8,9 +8,12 @@ Requirements: JDK 17+ and the Android SDK (compileSdk 37). The Android project i
 
 ```bash
 cd base
+./gradlew slopGuardAll
 ./gradlew assembleDebug
 ./gradlew :app:testDebugUnitTest :api-spotify:test :api-ytmusic:test :api-web:test
 ```
+
+Compilation enforces strict Kotlin compiler error diagnostics (`-Xwarning-level=...:error`, `-Xjsr305=strict`, progressive mode, and `allWarningsAsErrors` on clean JVM modules), Android Lint fatal checks, `SlopGuardTask` (anti-slop source checks wired before every Kotlin compilation), and `BuildInvariantTask` (`applicationId`, `strings.xml`, and repo-root hygiene). Legacy exceptions are ratcheted in `base/config/slop-guard-baseline.properties` and cannot increase.
 
 Put your SDK path in `base/local.properties` (`sdk.dir=...`). The live API tests (`:host-cdp:test`) need a desktop Chrome signed in to the Web Player; see the README.
 

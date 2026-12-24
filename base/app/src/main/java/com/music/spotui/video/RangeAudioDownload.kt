@@ -47,7 +47,7 @@ internal object RangeAudioDownload {
                 try {
                     val count = response.use { r ->
                         if (!r.isSuccessful) throw IOException("Audio HTTP ${r.code}")
-                        val body = r.body ?: throw IOException("Empty audio response")
+                        val body = r.body
                         body.byteStream().use { input ->
                             val buffer = ByteArray(8192)
                             var copied = 0L
