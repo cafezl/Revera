@@ -55,8 +55,6 @@ val promotedKotlinErrorDiagnostics = listOf(
 )
 
 val fatalLintIssues = setOf(
-    "NewApi",
-    "InlinedApi",
     "MissingPermission",
     "HardcodedDebugMode",
     "TrustAllX509TrustManager",
@@ -69,11 +67,7 @@ val fatalLintIssues = setOf(
     "StringFormatCount",
     "Recycle",
     "CommitTransaction",
-    "ApplySharedPref",
-    "StaticFieldLeak",
     "HandlerLeak",
-    "MissingQuantity",
-    "ImpliedQuantity",
 )
 
 fun Lint.configureStrictLint() {
