@@ -32,7 +32,7 @@ class SpotifyListenSyncTest {
     private val b = "spotify:track:$idB"
     private val list = "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M"
 
-    private class Page : SyncPage {
+    private class Page(private val clock: () -> Long) : SyncPage {
         val calls = ArrayList<String>()
         override val ready = MutableStateFlow(true)
         override val adPlaying = MutableStateFlow(false)
@@ -47,7 +47,8 @@ class SpotifyListenSyncTest {
         override val devices = MutableStateFlow<List<Device>>(emptyList())
         override var ownStates = false
         override fun licenceLimited() = false
-        override fun licenceRefusedWithin(ms: Long) = false
+        var licenceRefusedAt: Long? = null
+        override fun licenceRefusedWithin(ms: Long) = licenceRefusedAt?.let { clock() - it < ms } == true
         override suspend fun refreshDevices() { calls += "devices" }
         override suspend fun pullHere() { calls += "pull" }
         override suspend fun setMirroring(on: Boolean) { calls += "mirroring $on" }
@@ -103,8 +104,8 @@ class SpotifyListenSyncTest {
     private class Rig(val page: Page, val host: Host, val sync: SpotifyListenSync)
 
     private fun TestScope.rig(own: Boolean = false): Rig {
-        val page = Page().apply { ownStates = own }
         val clock = { testScheduler.currentTime }
+        val page = Page(clock).apply { ownStates = own }
         val host = Host(clock)
         val sync = SpotifyListenSync(page, host, backgroundScope, clock = clock, wallClock = clock)
         sync.attach()
@@ -389,5 +390,136 @@ class SpotifyListenSyncTest {
         r.page.state.value = state(a, paused = false, at = 199_000, time = testScheduler.currentTime)
         r.sync.onProviderState(r.page.state.value!!); runCurrent()
         assertEquals(2, r.page.calls.count { it.startsWith("play ") && b in it }, r.page.calls.toString())
+    }
+
+    // ── Widevine licence errors (4xx / 5xx): never hijack the local player, pause and back off ──
+
+    @Test fun `a licence 5xx skip 4 seconds later does not hijack the local player, pauses the page and backs off`() = runTest {
+        val r = started()
+        advanceTimeBy(SpotifyListenSync.PLAY_ECHO_MS + 1_000); runCurrent()
+        r.page.calls.clear()
+
+        // Spotify returns 500 on /widevine-license/v1/audio/license; 4 s later the hidden WebView skips to B.
+        r.page.licenceRefusedAt = testScheduler.currentTime
+        advanceTimeBy(4_000); runCurrent()
+        r.page.state.value = state(b, paused = false, at = 0, time = testScheduler.currentTime)
+        r.sync.onProviderState(r.page.state.value!!); runCurrent()
+
+        assertEquals(emptyList<String>(), r.host.calls, "local player must not be skipped or hijacked")
+        assertEquals(listOf("pause"), r.page.calls, "hidden page is paused instead of skip-chaining")
+        assertFalse(r.sync.status().landed)
+
+        // No retry before the 15 s backoff expires.
+        advanceTimeBy(MirrorLicenceGuard.BACKOFF_MS[0] - 1_000); runCurrent()
+        assertTrue(r.page.calls.none { it.startsWith("play ") }, r.page.calls.toString())
+
+        // Once backoff expires, the mirrored song is tried once in its playlist context.
+        advanceTimeBy(1_100); runCurrent()
+        assertEquals(1, r.page.calls.count { it.startsWith("play $list $a ") }, r.page.calls.toString())
+    }
+
+    @Test fun `a self-pause on the last track 8 seconds after a licence 5xx does not pause the local player`() = runTest {
+        val r = started()
+        advanceTimeBy(SpotifyListenSync.PLAY_ECHO_MS + 1_000); runCurrent()
+        r.page.calls.clear()
+
+        r.page.licenceRefusedAt = testScheduler.currentTime
+        advanceTimeBy(8_000); runCurrent()
+        r.page.state.value = state(a, paused = true, at = r.host.local()!!.positionMs, time = testScheduler.currentTime)
+        r.sync.onProviderState(r.page.state.value!!); runCurrent()
+
+        assertEquals(emptyList<String>(), r.host.calls, "self-pause on the last track must not pause local playback")
+        // Already paused on the page, so no redundant pause command is sent.
+        assertEquals(emptyList<String>(), r.page.calls)
+        assertFalse(r.sync.status().landed)
+    }
+
+    @Test fun `a stalled clock after a licence error does not seek the local player backwards`() = runTest {
+        val r = started()
+        advanceTimeBy(SpotifyListenSync.PLAY_ECHO_MS + 1_000); runCurrent()
+        r.page.calls.clear()
+
+        r.page.licenceRefusedAt = testScheduler.currentTime
+        advanceTimeBy(7_000); runCurrent()
+        // Page failed to decrypt so its position remained at 0 while the predicted clock advanced.
+        r.page.state.value = state(a, paused = false, at = 0, time = testScheduler.currentTime)
+        r.sync.onProviderState(r.page.state.value!!); runCurrent()
+
+        assertEquals(emptyList<String>(), r.host.calls, "stalled decryption clock must not seek local player")
+    }
+
+    @Test fun `a play rejected after a licence error backs off without poisoning the playlist context`() = runTest {
+        val r = rig()
+        r.host.now = live(idA, at = 0)
+        r.sync.onLocal(r.host.now!!)
+        advanceTimeBy(SpotifyListenSync.START_COALESCE_MS + 1); runCurrent()
+        r.page.calls.clear()
+
+        // Track A never landed because its licence returned 500 and the page stayed on B.
+        r.page.licenceRefusedAt = testScheduler.currentTime
+        advanceTimeBy(SpotifyListenSync.PLAY_ECHO_MS + 500); runCurrent()
+        r.page.state.value = state(b, paused = false, at = 0, time = testScheduler.currentTime)
+        r.sync.onProviderState(r.page.state.value!!); runCurrent()
+
+        assertEquals(emptyList<String>(), r.host.calls)
+        assertEquals(listOf("pause"), r.page.calls, "must pause and back off instead of immediately retrying")
+
+        advanceTimeBy(MirrorLicenceGuard.BACKOFF_MS[0] + 100); runCurrent()
+        assertEquals(1, r.page.calls.count { it.startsWith("play $list $a ") }, "playlist context must not be marked missed: ${r.page.calls}")
+    }
+
+    @Test fun `repeated licence 5xx failures escalate to a cross-track storm hold and recover once healthy`() = runTest {
+        val r = started()
+        advanceTimeBy(SpotifyListenSync.PLAY_ECHO_MS + 1_000); runCurrent()
+        r.page.calls.clear()
+
+        // Failure #1 on track A -> 15 s single-track backoff.
+        r.page.licenceRefusedAt = testScheduler.currentTime
+        advanceTimeBy(4_000); runCurrent()
+        r.page.state.value = state(b, paused = false, at = 0, time = testScheduler.currentTime)
+        r.sync.onProviderState(r.page.state.value!!); runCurrent()
+        assertEquals(emptyList<String>(), r.host.calls)
+
+        // Retry after 15 s -> page reports A briefly, then 500 again and skips to B -> Failure #2 (30 s storm hold).
+        advanceTimeBy(MirrorLicenceGuard.BACKOFF_MS[0] + 100); runCurrent()
+        r.page.state.value = state(a, paused = false, at = r.host.local()!!.positionMs, time = testScheduler.currentTime)
+        r.sync.onProviderState(r.page.state.value!!); runCurrent()
+        r.page.licenceRefusedAt = testScheduler.currentTime
+        advanceTimeBy(4_000); runCurrent()
+        r.page.calls.clear()
+        r.page.state.value = state(b, paused = false, at = 0, time = testScheduler.currentTime)
+        r.sync.onProviderState(r.page.state.value!!); runCurrent()
+        assertEquals(emptyList<String>(), r.host.calls)
+        assertEquals(listOf("pause"), r.page.calls)
+        r.page.state.value = state(b, paused = true, at = 0, time = testScheduler.currentTime)
+        r.page.calls.clear()
+
+        // Switching local playback to track B during the 30 s storm hold must NOT hammer Spotify.
+        advanceTimeBy(5_000); runCurrent()
+        r.host.now = live(idB, at = 0)
+        r.sync.onLocal(r.host.now!!)
+        advanceTimeBy(10_000); runCurrent()
+        assertTrue(r.page.calls.none { it.startsWith("play ") }, "storm hold must defer new tracks: ${r.page.calls}")
+
+        // Once the remaining storm hold expires (30 s total since failure #2), track B plays once.
+        advanceTimeBy(16_000); runCurrent()
+        assertEquals(1, r.page.calls.count { it.startsWith("play $list $b ") }, r.page.calls.toString())
+
+        // Track B plays cleanly past LICENCE_SKIP_MS -> storm guard resets cleanly.
+        r.page.licenceRefusedAt = null
+        r.page.state.value = state(b, paused = false, at = r.host.local()!!.positionMs, time = testScheduler.currentTime)
+        r.sync.onProviderState(r.page.state.value!!); runCurrent()
+        advanceTimeBy(SpotifyListenSync.LICENCE_SKIP_MS + 1_000); runCurrent()
+        r.page.state.value = state(b, paused = false, at = r.host.local()!!.positionMs, time = testScheduler.currentTime)
+        r.sync.onProviderState(r.page.state.value!!); runCurrent()
+
+        // A later failure starts back at the 15 s step (not 60 s).
+        r.page.calls.clear()
+        r.page.licenceRefusedAt = testScheduler.currentTime
+        advanceTimeBy(3_000); runCurrent()
+        r.page.state.value = state(a, paused = false, at = 0, time = testScheduler.currentTime)
+        r.sync.onProviderState(r.page.state.value!!); runCurrent()
+        advanceTimeBy(MirrorLicenceGuard.BACKOFF_MS[0] + 100); runCurrent()
+        assertEquals(1, r.page.calls.count { it.startsWith("play $list $b ") }, "backoff should reset to 15 s after healthy playback: ${r.page.calls}")
     }
 }

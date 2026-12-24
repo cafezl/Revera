@@ -16,6 +16,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebViewClient
+import app.myspoti.spotify.LicenceRefusals
 import app.myspoti.spotify.bridge.AdBlock
 import app.myspoti.spotify.bridge.BridgeHost
 import kotlinx.coroutines.CompletableDeferred
@@ -72,9 +73,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
     fun licenseLimited(): Boolean = android.os.SystemClock.elapsedRealtime() < _licenseLimitedUntil.value
 
     /**
-     * When Spotify last refused this page an audio licence (403 and the like, not a 429 limit). The
-     * page then skips the song by itself, and on to the next one, a second or so each: those moves are
-     * not the user's (see the listen sync, app.myspoti.spotify.sync.SpotifyListenSync).
+     * When Spotify last failed to issue this page an audio licence (4xx or 5xx, excluding a 429
+     * rate limit). The page then skips songs by itself or pauses: those moves are not the user's
+     * (see the listen sync, app.myspoti.spotify.sync.SpotifyListenSync).
      */
     @Volatile private var licenceRefusedAt = 0L
     fun licenceRefusedWithin(ms: Long): Boolean =
@@ -437,8 +438,12 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
                 if (request.isForMainFrame && _loginLoad.value != LoginLoad.NONE && LoginLoad.isSpotifyAccounts(request.url.toString()) && response.statusCode >= 500)
                     loginFailed("http ${response.statusCode}")
                 if (request.url.path?.contains("widevine-license") == true) {
-                    if (response.statusCode == 429) onLicenseLimited()
-                    else if (response.statusCode in 400..499) licenceRefusedAt = android.os.SystemClock.elapsedRealtime()
+                    when (classifyLicenceHttpError(request.url.path, response.statusCode)) {
+                        LicenceRefusals.HttpOutcome.RATE_LIMITED -> onLicenseLimited()
+                        LicenceRefusals.HttpOutcome.CLIENT_REFUSED,
+                        LicenceRefusals.HttpOutcome.SERVER_ERROR -> licenceRefusedAt = android.os.SystemClock.elapsedRealtime()
+                        LicenceRefusals.HttpOutcome.NONE -> {}
+                    }
                     response.responseHeaders.entries.firstOrNull { it.key.equals("retry-after", true) }
                         ?.let { app.myspoti.spotify.report.Refusal402.licenceRetryAfter(it.value) }
                     // A refused licence (403 seen on a new sign-in, 429 on others) says why in its
@@ -1105,6 +1110,9 @@ class WebPlayerHost(private val context: Context) : BridgeHost {
         private const val DRM_REBUILDS_MAX = 2
         private const val DRM_REBUILD_WINDOW_MS = 600_000L
         private const val LICENSE_PATH = "/widevine-license/v1/audio/license"
+        internal fun classifyLicenceHttpError(path: String?, statusCode: Int): LicenceRefusals.HttpOutcome =
+            if (path?.contains("widevine-license") == true) LicenceRefusals.classifyHttpStatus(statusCode)
+            else LicenceRefusals.HttpOutcome.NONE
         private const val LICENSE_ANSWERS_LOGGED = 6
         private val CONSOLE_NOISE = listOf(Regex("^The resource .* was preloaded"), Regex("^requestStorageAccess: Permission denied"))
         private val LICENSE_HEADERS = setOf("retry-after", "content-type", "server", "via", "x-ratelimit-remaining", "x-ratelimit-reset", "cf-ray", "x-envoy-upstream-service-time")
