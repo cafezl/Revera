@@ -84,10 +84,24 @@ uniform float depthEffect;
 uniform float hasColorControls;
 uniform float colorSaturation;
 uniform float colorBrightness;
+uniform float blurRadius;
 
 $RoundedRectSDF
 
 $ApplyColorControls
+
+half4 sampleBackdrop(float2 p) {
+    if (blurRadius <= 0.0) {
+        return content.eval(p);
+    }
+    float2 d = float2(blurRadius, blurRadius);
+    half4 c = content.eval(p) * 0.28;
+    c += content.eval(p + float2(-d.x, -d.y)) * 0.18;
+    c += content.eval(p + float2( d.x, -d.y)) * 0.18;
+    c += content.eval(p + float2(-d.x,  d.y)) * 0.18;
+    c += content.eval(p + float2( d.x,  d.y)) * 0.18;
+    return c;
+}
 
 float circleMap(float x) {
     return 1.0 - sqrt(max(0.0, 1.0 - x * x));
@@ -99,7 +113,7 @@ half4 main(float2 coord) {
 
     float sd = sdRoundedRect(centeredCoord, halfSize, radius);
     if (-sd >= refractionHeight) {
-        return applyColorControls(content.eval(coord));
+        return applyColorControls(sampleBackdrop(coord));
     }
     sd = min(sd, 0.0);
 
@@ -114,7 +128,7 @@ half4 main(float2 coord) {
     }
 
     float2 refractedCoord = coord + d * grad;
-    return applyColorControls(content.eval(refractedCoord));
+    return applyColorControls(sampleBackdrop(refractedCoord));
 }"""
 
 @Language("AGSL")
@@ -133,10 +147,24 @@ uniform float dispersionScale;
 uniform float hasColorControls;
 uniform float colorSaturation;
 uniform float colorBrightness;
+uniform float blurRadius;
 
 $RoundedRectSDF
 
 $ApplyColorControls
+
+half4 sampleBackdrop(float2 p) {
+    if (blurRadius <= 0.0) {
+        return content.eval(p);
+    }
+    float2 d = float2(blurRadius, blurRadius);
+    half4 c = content.eval(p) * 0.28;
+    c += content.eval(p + float2(-d.x, -d.y)) * 0.18;
+    c += content.eval(p + float2( d.x, -d.y)) * 0.18;
+    c += content.eval(p + float2(-d.x,  d.y)) * 0.18;
+    c += content.eval(p + float2( d.x,  d.y)) * 0.18;
+    return c;
+}
 
 float circleMap(float x) {
     return 1.0 - sqrt(max(0.0, 1.0 - x * x));
@@ -148,7 +176,7 @@ half4 main(float2 coord) {
 
     float sd = sdRoundedRect(centeredCoord, halfSize, radius);
     if (-sd >= refractionHeight) {
-        return applyColorControls(content.eval(coord));
+        return applyColorControls(sampleBackdrop(coord));
     }
     sd = min(sd, 0.0);
 
@@ -168,29 +196,26 @@ half4 main(float2 coord) {
     float2 dispersedCoord = refractedDelta * dispersionIntensity;
 
     if (dot(dispersedCoord, dispersedCoord) < 1e-4) {
-        return applyColorControls(content.eval(refractedCoord));
+        return applyColorControls(sampleBackdrop(refractedCoord));
     }
 
-    float2 step1 = dispersedCoord * (1.0 / 3.0);
-    float2 step2 = dispersedCoord * (2.0 / 3.0);
+    if (blurRadius > 0.0) {
+        half4 base = sampleBackdrop(refractedCoord);
+        half red = content.eval(refractedCoord + dispersedCoord).r;
+        half blue = content.eval(refractedCoord - dispersedCoord).b;
+        return applyColorControls(half4(mix(base.r, red, half(0.75)), base.g, mix(base.b, blue, half(0.75)), base.a));
+    }
 
-    const half INV_3_5 = 2.0 / 7.0;
-    const half INV_7 = 1.0 / 7.0;
     const half INV_3 = 1.0 / 3.0;
-
     half4 red = content.eval(refractedCoord + dispersedCoord);
-    half4 orange = content.eval(refractedCoord + step2);
-    half4 yellow = content.eval(refractedCoord + step1);
     half4 green = content.eval(refractedCoord);
-    half4 cyan = content.eval(refractedCoord - step1);
-    half4 blue = content.eval(refractedCoord - step2);
-    half4 purple = content.eval(refractedCoord - dispersedCoord);
+    half4 blue = content.eval(refractedCoord - dispersedCoord);
 
     half4 color = half4(
-        (red.r + orange.r + yellow.r) * INV_3_5 + purple.r * INV_7,
-        (yellow.g + green.g + cyan.g) * INV_3_5 + orange.g * INV_7,
-        (cyan.b + blue.b + purple.b) * INV_3,
-        (red.a + orange.a + yellow.a + green.a + cyan.a + blue.a + purple.a) * INV_7
+        red.r,
+        green.g,
+        blue.b,
+        (red.a + green.a + blue.a) * INV_3
     );
 
     return applyColorControls(color);
