@@ -105,7 +105,7 @@ class ExtensionRuntime(
 
     private val id = manifest.id
     private val thread: ExecutorService? = if (raceChild) null else Executors.newSingleThreadExecutor { r ->
-        Thread(r, "ext-$id").apply { isDaemon = true; priority = Thread.NORM_PRIORITY - 1 }
+        Thread(r, "ext-$id").apply { isDaemon = true; priority = Thread.MIN_PRIORITY }
     }
     @Volatile private var stopped = false
     private var precompiled: Script? = null

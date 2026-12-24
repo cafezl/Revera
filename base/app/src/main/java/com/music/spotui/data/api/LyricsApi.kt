@@ -133,14 +133,9 @@ object LyricsApi {
         }
     }
 
-    // The song to warm once a song's lyrics are found ([prefetch]'s `then`), by that song's key.
     private val after = java.util.concurrent.ConcurrentHashMap<String, Track>()
+    private val tier2Limiter = kotlinx.coroutines.sync.Semaphore(2)
 
-    /**
-     * Warm the cache in the background: [track] (the current one), then [then] (the next one) once
-     * [track]'s are found. An extension answers one call at a time: the next song's asked together
-     * with the playing one's went first at times, and the playing one's were cut short.
-     */
     fun prefetch(track: Track, then: Track? = null) {
         if (!wanted(track)) { after.remove(track.key); then?.let { prefetch(it) }; return }
         if (then != null) after[track.key] = then
@@ -577,11 +572,11 @@ object LyricsApi {
             val aligned = alignTo(amllWords, sp)?.copy(colors = sp?.colors)
             if (aligned != null) return@coroutineScope aligned
         }
-        val better = async { within(WORD_WAIT_MS) { asking("betterlyrics", track) { fromBetterLyrics(asked, artist, durationMs) } } }
-        val plus = async { within(WORD_WAIT_MS) { asking("lyricsplus", track) { fromLyricsPlus(asked, title, artist, durationMs) } } }
-        val red = async { within(WORD_WAIT_MS) { asking("lrcred", track) { fromLrcRed(asked, title, artist, durationMs) } } }
-        val kugou = async { within(WORD_WAIT_MS) { asking("kugou", track) { fromKugou(title, artist, durationMs) } } }
-        val netease = async { within(WORD_WAIT_MS) { asking("netease", track) { fromNetEaseWords(title, artist, durationMs) } } }
+        val better = async { tier2Limiter.acquire(); try { within(WORD_WAIT_MS) { asking("betterlyrics", track) { fromBetterLyrics(asked, artist, durationMs) } } } finally { tier2Limiter.release() } }
+        val plus = async { tier2Limiter.acquire(); try { within(WORD_WAIT_MS) { asking("lyricsplus", track) { fromLyricsPlus(asked, title, artist, durationMs) } } } finally { tier2Limiter.release() } }
+        val red = async { tier2Limiter.acquire(); try { within(WORD_WAIT_MS) { asking("lrcred", track) { fromLrcRed(asked, title, artist, durationMs) } } } finally { tier2Limiter.release() } }
+        val kugou = async { tier2Limiter.acquire(); try { within(WORD_WAIT_MS) { asking("kugou", track) { fromKugou(title, artist, durationMs) } } } finally { tier2Limiter.release() } }
+        val netease = async { tier2Limiter.acquire(); try { within(WORD_WAIT_MS) { asking("netease", track) { fromNetEaseWords(title, artist, durationMs) } } } finally { tier2Limiter.release() } }
 
         val candidates = listOf(
             "spotify" to sp?.takeIf { it.wordSynced && it.uncapped },

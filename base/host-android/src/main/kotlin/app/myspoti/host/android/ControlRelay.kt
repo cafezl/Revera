@@ -867,12 +867,7 @@ internal class ControlRelay(private val view: WebView, private val fingerprint: 
               };
               window.__mspSilence = silence;
               const play = HTMLMediaElement.prototype.play;
-              HTMLMediaElement.prototype.play = function () {
-                media.add(this);
-                silence(this);
-                if (window.__mspQuiet) { this.muted = false; this.volume = 0.001; }
-                return play.apply(this, arguments);
-              };
+${EmeAudioSync.SCRIPT}
               const relayed = /^https:\/\/([a-z0-9-]+\.)*spotify\.com\/(connect-state|track-playback)\/v1\//;
               const notRelayed = /^https:\/\/(accounts|challenge|www)\.spotify\.com\//;
               // The play reports (REPORTS on the host side), relayed only once this page's device
