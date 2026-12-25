@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.music.spotui.ui.immersive.lyrics.BlurEffectCache
+import com.music.spotui.ui.immersive.shell.backdrop.effects.blur
 import com.music.spotui.ui.immersive.shell.backdrop.highlight.HighlightRecordCache
 import com.music.spotui.ui.immersive.shell.backdrop.highlight.HighlightStyle
 import com.music.spotui.ui.immersive.shell.backdrop.internal.AmbientHighlightShaderString
@@ -96,7 +97,25 @@ class BackdropOptimizationTest {
 
         val changed = cache.get(12f)
         assertNotSame(first, changed)
+        assertNull(cache.get(Float.NaN))
+        assertNull(cache.get(Float.POSITIVE_INFINITY))
         assertNull(cache.get(0f))
+    }
+
+    @Test fun unspecifiedSizeAndNonFiniteBlurRadiusAreRejectedBeforeCreatingRenderEffect() {
+        assertFalse(hasValidBackdropSize(Size.Unspecified))
+        assertFalse(hasValidBackdropSize(Size.Zero))
+        assertFalse(hasValidBackdropSize(Size(Float.NaN, 100f)))
+        assertFalse(hasValidBackdropSize(Size(100f, Float.POSITIVE_INFINITY)))
+        assertTrue(hasValidBackdropSize(Size(100f, 48f)))
+
+        val scope = object : BackdropEffectScopeImpl() {
+            override val shape: androidx.compose.ui.graphics.Shape = androidx.compose.ui.graphics.RectangleShape
+        }
+        scope.apply { blur(Float.NaN) }
+        assertNull("blur(NaN) must not produce a BlurEffect", scope.renderEffect)
+        scope.apply { blur(Float.POSITIVE_INFINITY) }
+        assertNull("blur(Infinity) must not produce a BlurEffect", scope.renderEffect)
     }
 
     @Test fun shadersKeepFp32GeometryAndFixRadiusAtCenteredCoord() {
