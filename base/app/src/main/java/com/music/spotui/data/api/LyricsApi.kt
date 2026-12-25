@@ -467,6 +467,8 @@ object LyricsApi {
      * read when there is no connection or no source had any, and written again when found anew.
      * Shown as a [Partial]: the song is looked up again a while later, when there may be a connection.
      */
+    internal fun decodeKept(o: JSONObject): Lyrics? = LyricsDisk.decode(o)
+
     private fun kept(track: Track): Lyrics? = runCatching {
         val f = com.music.spotui.data.offline.OfflineStore.lyricsFile(track.offlineKey)?.takeIf { it.isFile } ?: return null
         LyricsDisk.decode(JSONObject(f.readText()))

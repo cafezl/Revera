@@ -8,7 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.music.spotui.data.api.LyricsDisk
+import com.music.spotui.data.api.LyricsApi
 import com.music.spotui.data.local.MediaLibrary
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -107,7 +107,7 @@ object OfflineMigration {
 
             val lrcText = runCatching {
                 OfflineStore.lyricsFile(t.trackId)?.takeIf { it.isFile }?.readText()
-                    ?.let { LyricsDisk.decode(JSONObject(it)) }
+                    ?.let { LyricsApi.decodeKept(JSONObject(it)) }
                     ?.let(LyricsEmbedder::lrcText)
             }.getOrNull()?.takeIf { it.isNotBlank() }
 
