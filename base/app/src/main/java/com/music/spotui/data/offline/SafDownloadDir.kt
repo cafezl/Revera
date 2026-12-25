@@ -46,6 +46,23 @@ object SafDownloadDir {
         return "$base.lrc"
     }
 
+    /** Resolves an external-storage SAF tree URI to a direct filesystem [File] when possible. */
+    fun treeToFile(treeUri: Uri): File? {
+        if (treeUri.authority != EXTERNAL_STORAGE_AUTHORITY) return null
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return null
+        val colon = docId.indexOf(':')
+        if (colon < 0) return null
+        val volume = docId.substring(0, colon)
+        val rel = docId.substring(colon + 1).trim('/')
+        val root = when {
+            volume.equals("primary", ignoreCase = true) -> android.os.Environment.getExternalStorageDirectory()
+            volume.matches(Regex("[A-Za-z0-9-]+")) -> File("/storage", volume)
+            else -> return null
+        }.canonicalFile
+        val dir = if (rel.isEmpty()) root else File(root, rel).canonicalFile
+        return dir.takeIf { it.path == root.path || it.path.startsWith(root.path + "/") }
+    }
+
     internal fun extractAuthority(uriString: String): String {
         val afterScheme = uriString.substringAfter("://", "")
         if (afterScheme.isEmpty()) return ""

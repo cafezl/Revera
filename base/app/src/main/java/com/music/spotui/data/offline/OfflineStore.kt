@@ -60,6 +60,8 @@ data class OfflineTrack(
     val contentUri: String? = null,
     /** SAF tree URI of the user-selected folder holding [contentUri], used for access checks and `.lrc` cleanup. */
     val treeUri: String? = null,
+    /** Legacy direct directory path for visible files written outside `Download/Revera`. */
+    val publicDirectory: String? = null,
 ) {
     val isEpisode: Boolean get() = kind == KIND_PODCAST
     val isSaf: Boolean get() = !contentUri.isNullOrBlank()
@@ -75,6 +77,7 @@ data class OfflineTrack(
         .apply { extensionQuality?.let { put("extQuality", it) } }
         .apply { contentUri?.let { put("contentUri", it) } }
         .apply { treeUri?.let { put("treeUri", it) } }
+        .apply { publicDirectory?.let { put("publicDirectory", it) } }
 
     companion object {
         const val KIND_MUSIC = "MUSIC"
@@ -97,6 +100,7 @@ data class OfflineTrack(
             // Absent in an index written before custom SAF folders: file-based storage.
             contentUri = o.optString("contentUri").ifBlank { null },
             treeUri = o.optString("treeUri").ifBlank { null },
+            publicDirectory = o.optString("publicDirectory").ifBlank { null },
         )
     }
 }
@@ -204,6 +208,9 @@ object OfflineStore {
         legacyMusicDir: File,
     ): File {
         if (!t.public) return File(privateDir, t.file)
+        t.publicDirectory?.takeIf { it.isNotBlank() }?.let { dir ->
+            File(dir, t.file).takeIf { it.isFile }?.let { return it }
+        }
         return File(publicDir, t.file).takeIf { it.isFile }
             ?: File(legacyOrpheonDir, t.file).takeIf { it.isFile }
             ?: File(legacyMusicDir, t.file)
@@ -381,6 +388,15 @@ object OfflineStore {
             tracks[t.trackId] = t
             localIdToTrackId[localIdOf(t.trackId)] = t.trackId
             status.remove(t.trackId)
+            writeIndex()
+        }
+    }
+
+    /** Replaces an existing indexed entry in place (used after migrating storage location). */
+    fun replace(t: OfflineTrack) {
+        synchronized(lock) {
+            tracks[t.trackId] = t
+            localIdToTrackId[localIdOf(t.trackId)] = t.trackId
             writeIndex()
         }
     }

@@ -934,4 +934,8 @@
     <string name="download_retry_other_source">Попробовать %1$s</string>
     <string name="download_retrying_with_source">Повтор через %1$s</string>
     <string name="download_open_extension_logs">Логи</string>
+    <string name="settings_download_migrate_title">Перенести существующие загрузки</string>
+    <string name="settings_download_migrate_detail">%1$d треков (%2$s) всё ещё вне выбранной папки</string>
+    <string name="settings_download_migrate_progress">Перенос загрузок… %1$d / %2$d</string>
+    <string name="settings_download_migrate_done">Перенесено треков: %1$d (ошибок: %2$d)</string>
 </resources>

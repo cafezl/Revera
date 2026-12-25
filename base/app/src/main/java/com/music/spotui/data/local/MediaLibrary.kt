@@ -96,6 +96,11 @@ object MediaLibrary {
         val rawTree = DownloadFolderPref.treeUri?.takeIf { it.isNotBlank() }
         if (rawTree != null) {
             val uri = Uri.parse(rawTree)
+            // Prefer direct filesystem + MediaStore scan when the SAF tree maps to a readable path (50x faster than SAF IPC).
+            val direct = SafDownloadDir.treeToFile(uri)
+            if (direct != null && direct.isDirectory && direct.canRead()) {
+                return Source.PublicDir(direct)
+            }
             if (SafDownloadDir.hasReadAccess(context, uri)) return Source.Saf(uri)
         }
         legacyFolder(context)?.takeIf { it.isDirectory && OfflineStore.canWritePublic(context) }?.let {

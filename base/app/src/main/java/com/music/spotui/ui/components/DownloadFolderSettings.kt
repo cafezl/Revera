@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -138,6 +140,37 @@ internal fun ClassicDownloadFolderSettings() {
             Text(stringResource(R.string.settings_download_folder_reset_title), color = AppAccent, fontSize = 15.sp)
             Text(
                 stringResource(R.string.settings_download_folder_reset_detail),
+                color = AppMuted,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 2.dp),
+            )
+        }
+    }
+    val scope = rememberCoroutineScope()
+    val pending = com.music.spotui.data.offline.OfflineMigration.pendingCount(ctx)
+    val running = com.music.spotui.data.offline.OfflineMigration.running
+    if (running || pending > 0) {
+        val pendingSize = android.text.format.Formatter.formatShortFileSize(
+            ctx, com.music.spotui.data.offline.OfflineMigration.pendingBytes(ctx)
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clickable(enabled = !running) {
+                    scope.launch {
+                        val (moved, failed) = com.music.spotui.data.offline.OfflineMigration.migrateAll(ctx)
+                        Toast.makeText(ctx, ctx.getString(R.string.settings_download_migrate_done, moved, failed), Toast.LENGTH_LONG).show()
+                    }
+                }
+                .padding(horizontal = 20.dp, vertical = 10.dp),
+        ) {
+            Text(stringResource(R.string.settings_download_migrate_title), color = AppAccent, fontSize = 15.sp)
+            Text(
+                if (running) stringResource(
+                    R.string.settings_download_migrate_progress,
+                    com.music.spotui.data.offline.OfflineMigration.doneCount,
+                    com.music.spotui.data.offline.OfflineMigration.totalCount,
+                ) else stringResource(R.string.settings_download_migrate_detail, pending, pendingSize),
                 color = AppMuted,
                 fontSize = 12.sp,
                 modifier = Modifier.padding(top = 2.dp),
