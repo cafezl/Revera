@@ -269,11 +269,12 @@ object MediaLibrary {
             val size = file.length()
             val mod = file.lastModified()
             val cacheKey = file.path
-            val track = indexed[file.path]
+            val rawTrack = indexed[file.path]
                 ?: tagCache[cacheKey]?.takeIf { it.sizeBytes == size && it.lastModifiedMs == mod }?.track
                 ?: readTagsFromFile(file, directory)?.also {
                     tagCache[cacheKey] = CachedEntry(size, mod, it)
                 }
+            val track = rawTrack?.let { if (it.fileBytes <= 0L) it.copy(fileBytes = size) else it }
             if (track != null) {
                 val uriKey = track.uri.toString()
                 val lrcFile = File(file.parentFile, "${file.nameWithoutExtension}.lrc").takeIf { it.isFile }

@@ -95,7 +95,14 @@ object LocalAudioQuality {
         val codec = normalizeCodec(format?.sampleMimeType ?: format?.codecs, ext)
         val sampleRate = format?.sampleRate?.takeIf { it > 0 } ?: 0
         val bitDepth = format?.pcmEncoding?.let(::bitDepthOfPcm) ?: 0
-        val bitrate = format?.bitrate?.takeIf { it > 0 } ?: 0
+        val formatBitrate = format?.bitrate?.takeIf { it > 0 } ?: 0
+        val bitrate = if (formatBitrate > 0) {
+            formatBitrate
+        } else {
+            val bytes = t.fileBytes.takeIf { it > 0 } ?: offline?.bytes?.takeIf { it > 0 } ?: 0L
+            val durMs = t.durationMs.takeIf { it > 0 } ?: offline?.durationMs?.takeIf { it > 0 } ?: 0L
+            if (bytes > 0L && durMs > 0L) ((bytes * 8_000L) / durMs).toInt().takeIf { it > 0 } ?: 0 else 0
+        }
         val channels = format?.channelCount?.takeIf { it > 0 } ?: 0
         val isLossless = codec in losslessCodecs ||
             offline?.source?.contains("flac", true) == true ||
