@@ -877,4 +877,21 @@
     <string name="lyrics_hide_translation">Скрыть перевод</string>
     <string name="lyrics_show_translate_button">Показывать кнопку перевода</string>
     <string name="lyrics_button_detail">На экране текста песни</string>
+    <string name="settings_section_media_library">Локальная медиатека</string>
+    <string name="settings_download_folder_title">Папка загрузок и медиатеки</string>
+    <string name="settings_download_folder_footer">Выберите любую папку во внутренней памяти или на SD-карте. Новые загрузки сохраняются туда с тегами и текстами .lrc, а существующее аудио подтягивается в библиотеку без доступа ко всем файлам.</string>
+    <string name="settings_download_folder_default_private">По умолчанию (приватное хранилище приложения)</string>
+    <string name="settings_download_folder_default_public">По умолчанию (Download/Revera)</string>
+    <string name="settings_download_folder_custom_ready">%1$s · Доступ предоставлен</string>
+    <string name="settings_download_folder_custom_lost">%1$s · Доступ потерян (выберите папку заново или сбросьте)</string>
+    <string name="settings_download_folder_badge_default">По умолчанию</string>
+    <string name="settings_download_folder_badge_ready">Готово</string>
+    <string name="settings_download_folder_badge_lost">Нет доступа</string>
+    <string name="settings_download_folder_reset_title">Сбросить на папку по умолчанию</string>
+    <string name="settings_download_folder_reset_detail">Сохранять новые загрузки в папку по умолчанию. Существующие файлы останутся доступны.</string>
+    <string name="settings_download_folder_reset_from">Перестать сохранять в %1$s и вернуться к папке по умолчанию.</string>
+    <string name="settings_download_folder_selected">Папка загрузок: %1$s</string>
+    <string name="settings_download_folder_reset_done">Папка загрузок сброшена на значение по умолчанию</string>
+    <string name="settings_download_folder_permission_failed">Не удалось сохранить доступ к папке. Попробуйте другую папку.</string>
+    <string name="settings_download_folder_picker_unavailable">На устройстве недоступен системный выбор папки.</string>
 </resources>

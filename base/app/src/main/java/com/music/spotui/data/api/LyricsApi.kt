@@ -190,10 +190,14 @@ object LyricsApi {
                 // (see [keepForOffline]) when there is no connection, or when nothing else had any.
                 (LyricsDisk.read(track.key)?.also { cache[track.key] = it }
                     ?: kept(track)
+                    ?: com.music.spotui.data.local.MediaLibraryLyrics.readSidecar(track)?.also { cache[track.key] = Partial(it) }
                     ?: if (com.music.spotui.data.NetworkStatus.awaitOnline()) try {
                         com.music.spotui.data.NetworkStatus.read { resolve(track) }
                     } catch (_: com.music.spotui.data.NoInternetConnection) { null } else null)
-                    ?.also { if (online()) romanizeLater(track, it) }
+                    ?.also {
+                        com.music.spotui.data.local.MediaLibraryLyrics.saveSidecarIfMissing(track, it)
+                        if (online()) romanizeLater(track, it)
+                    }
             }.also { created ->
                 inFlight[track.key] = created
                 created.invokeOnCompletion {
@@ -481,6 +485,7 @@ object LyricsApi {
             f.parentFile?.mkdirs()
             com.music.spotui.data.writeTextSafely(f, LyricsDisk.encode(lyrics).toString(), sync = false)
         }.onFailure { Log.w("LyricsApi", "could not keep lyrics with the download: ${it.javaClass.simpleName}") }
+        com.music.spotui.data.local.MediaLibraryLyrics.saveSidecarIfMissing(track, lyrics)
     }
 
     /** Lyrics found for a downloaded song replace the ones kept with it (the setting on). */

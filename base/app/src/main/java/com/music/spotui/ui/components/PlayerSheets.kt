@@ -349,19 +349,15 @@ internal fun streamingLabel(q: com.music.spotui.data.preferences.StreamingQualit
 fun QualitySheet(onDismiss: () -> Unit) {
     val local = com.music.spotui.di.LocalPlayer.active.value
     val webYtm = com.music.spotui.di.YtmWebPlayback.active
-    val sourceLabel = if (local && com.music.spotui.di.LocalPlayer.current()?.uri?.scheme == "file") playingSourceLabel() else ""
-    // Read again when another source plays the song (picked below, see SourcePicker).
+    val localTrack = if (local) com.music.spotui.di.LocalPlayer.current() else null
+    val isLocalFile = localTrack?.uri?.scheme == "file" || localTrack?.uri?.scheme == "content"
+    val sourceLabel = if (isLocalFile) playingSourceLabel() else ""
     val answers = com.music.spotui.extensions.ExtensionAudio.answers.intValue
     val qualityUri = SongPlayer.nowPlaying.value.uri
+    val localQuality = remember(localTrack, answers, qualityUri) { localTrack?.let(com.music.spotui.extensions.LocalAudioQuality::of) }
     val now by androidx.compose.runtime.produceState<String?>(null, local, webYtm, answers, qualityUri) {
         value = if (webYtm) "YouTube Music" else if (local) {
-            val t = com.music.spotui.di.LocalPlayer.current()
-            val file = t?.let { com.music.spotui.data.offline.OfflineStore.byLocalId(it.id) }
-            file?.let { "${it.file.substringAfterLast('.').uppercase()} · ${it.source}" }
-                // A stream an extension gives: the quality it announced, as it said it.
-                ?: t?.uri?.takeIf { it.scheme == com.music.spotui.extensions.ExtensionAudio.SCHEME }
-                    ?.let { com.music.spotui.extensions.ExtensionAudio.qualityOf(it.lastPathSegment.orEmpty()) }
-                ?: ""
+            com.music.spotui.di.LocalPlayer.current()?.let(com.music.spotui.extensions.LocalAudioQuality::detailedLabel).orEmpty()
         } else {
             val (bitrate, mime) = app.myspoti.host.android.MyspotiRuntime.spotify.player.audioInfo(qualityUri)
             if (bitrate <= 0 || mime.isBlank()) "" else "${codecName(mime)} · ${bitrate / 1000} kbit/s"
@@ -377,8 +373,17 @@ fun QualitySheet(onDismiss: () -> Unit) {
     }
     com.music.spotui.ui.components.LookSheet(onDismissRequest = onDismiss, containerColor = SheetColor) {
         Column(Modifier.fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
-            Text(stringResource(R.string.quality_sheet_title), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                Text(stringResource(R.string.quality_sheet_title), color = AppText, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                if (localQuality?.isLossless == true) {
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        stringResource(if (localQuality.isHiRes) R.string.player_badge_hi_res_lossless else R.string.player_badge_lossless),
+                        color = Green, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clip(BadgeShape6).background(Green.copy(alpha = 0.16f)).padding(horizontal = 7.dp, vertical = 3.dp),
+                    )
+                }
+            }
             val text = now
             Text(
                 when {
